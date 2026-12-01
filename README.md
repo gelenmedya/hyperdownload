@@ -53,6 +53,20 @@ the list left to the browser). A magnet link in a page works the same way.
 Small files, sites you exclude in the extension's pop-up, downloads that answer a posted form and links clicked with **Alt** held
 stay with the browser.
 
+## The browser extension for Firefox
+
+The same extension runs in Firefox 140 or newer. It is **not on addons.mozilla.org yet**, so for now it is loaded as a temporary
+add-on (Firefox forgets it when it closes):
+
+1. Install HyperDownload from rustyfiles, then run `hyperdownload --register` once: Firefox needs its own entry for the program
+   (Chrome and Edge are told by rustyfiles, Firefox is told by this command).
+2. Make the package: `python tools/pack_extension.py --firefox` gives `dist/hyperdownload-firefox-<version>.zip`.
+3. Open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on...** and choose that zip.
+
+What is different in Firefox: it has no hook that holds a download until its name is known, so HyperDownload takes a download
+right after the browser starts it (a small file can finish in the browser before it is taken, and then stays there), and the
+site's cookies come from the window's own store (a container tab's too, for the right-click menu). Everything else is as in Chrome.
+
 <details>
 <summary><b>How it works</b></summary>
 

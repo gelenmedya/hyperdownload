@@ -33,6 +33,17 @@ pub fn places() -> Places {
     }
 }
 
+/// Whether the program was started as a browser's native messaging host: by Chrome or Edge (the extension's origin as the argument,
+/// or `--native-host`), or by Firefox (the path of the host's manifest, then the id of the extension that asked).
+pub fn is_native_host(args: &[String]) -> bool {
+    match args.first().map(String::as_str) {
+        Some("--native-host") => true,
+        Some(a) if a.starts_with("chrome-extension://") => true,
+        Some(a) if a.to_ascii_lowercase().ends_with(".json") => args.get(1).is_some_and(|id| id.contains('@') || id.starts_with('{')),
+        _ => false,
+    }
+}
+
 fn read_message(input: &mut impl Read) -> Option<Value> {
     let mut len = [0u8; 4];
     input.read_exact(&mut len).ok()?;
@@ -183,6 +194,21 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_browsers_start_the_host_in_their_own_ways() {
+        let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<String>>();
+        assert!(is_native_host(&a(&["--native-host"])));
+        assert!(is_native_host(&a(&["chrome-extension://pbnficneolckhnkmpagjimjbhjahcepa/", "--parent-window=0"])));
+        // Firefox: the manifest's path, then the extension's id (an address or a braced id)
+        assert!(is_native_host(&a(&["C:/Program Files/HD/native-host-firefox.json", "hyperdownload@gelenmedya"])));
+        assert!(is_native_host(&a(&["C:/x/native-host-firefox.json", "{8f8d3c2a-0000-4000-8000-000000000000}"])));
+        assert!(!is_native_host(&a(&[])));
+        assert!(!is_native_host(&a(&["serve"])));
+        assert!(!is_native_host(&a(&["continue", "x.hdpart.json"])));
+        assert!(!is_native_host(&a(&["x.hdpart.json"])), "a json file alone is not a browser asking");
+        assert!(!is_native_host(&a(&["magnet:?xt=urn:btih:abc"])));
+    }
 
     #[test]
     fn web_and_magnet_links_may_be_added() {

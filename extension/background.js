@@ -9,6 +9,10 @@
 // "Save as" window does not come up behind HyperDownload. (The way Chromium allows it; learnt from how other download managers'
 // extensions do it, written here anew.)
 //
+// Firefox runs the same code (tools/pack_extension.py --firefox makes its package). It has no onDeterminingFilename, so there the
+// download is decided right after it is created, still held meanwhile; a file that finished before it could be held stays with
+// the browser.
+//
 // A right-click on a link, an image, a video or an audio file offers "Download with HyperDownload": the same hand-over as above, for
 // an address the person picked by hand (the page it was on is its referrer, and the site's cookies go with it).
 //
@@ -72,12 +76,24 @@ function excludedHost(host, list) {
   });
 }
 
-// The site's cookies for the address, from the store of the window the download belongs to (a private window's own).
-async function cookieHeader(url, incognito) {
+// The site's cookies for the address, from the store of the window the download belongs to (a private window's own). Chrome names
+// the stores "0" (the normal windows) and "1", "2"... (private ones); Firefox "firefox-default", "firefox-private" and
+// "firefox-container-N". A menu click in Firefox knows its tab's store, which covers containers too.
+const DEFAULT_STORES = ["0", "firefox-default"];
+function isPrivateStore(id) {
+  return id === "firefox-private" || !(DEFAULT_STORES.includes(id) || String(id).startsWith("firefox-container"));
+}
+
+async function cookieHeader(url, incognito, storeId) {
   try {
-    const stores = await chrome.cookies.getAllCookieStores();
-    const store = stores.find((s) => s.tabIds.length && (incognito ? s.id !== "0" : s.id === "0")) || stores.find((s) => (incognito ? s.id !== "0" : s.id === "0"));
-    const all = await chrome.cookies.getAll(store ? { url, storeId: store.id } : { url });
+    let id = storeId;
+    if (!id) {
+      const stores = await chrome.cookies.getAllCookieStores();
+      const wanted = (s) => (incognito ? isPrivateStore(s.id) : DEFAULT_STORES.includes(s.id));
+      const store = stores.find((s) => s.tabIds.length && wanted(s)) || stores.find(wanted);
+      id = store && store.id;
+    }
+    const all = await chrome.cookies.getAll(id ? { url, storeId: id } : { url });
     return all.map((c) => `${c.name}=${c.value}`).join("; ");
   } catch {
     return "";
@@ -102,6 +118,9 @@ function eligible(item, s) {
   return s.enabled && /^https?:/i.test(url) && item.byExtensionId !== chrome.runtime.id;
 }
 
+// Firefox has no onDeterminingFilename: the download is decided right after it is created, with it held meanwhile.
+const HAS_DETERMINING = !!chrome.downloads.onDeterminingFilename;
+
 // held the moment it exists
 chrome.downloads.onCreated.addListener(async (item) => {
   if (!eligible(item, await settings())) return;
@@ -109,6 +128,15 @@ chrome.downloads.onCreated.addListener(async (item) => {
     await chrome.downloads.pause(item.id);
   } catch {
     // finished already, or not pausable: the decision below handles it
+  }
+  if (HAS_DETERMINING) return;
+  try {
+    const [now] = await chrome.downloads.search({ id: item.id });
+    // a small file can be finished before it was held: it stays with the browser
+    if (now && now.state === "complete") return;
+    await decide(Object.assign({}, item, now));
+  } catch (e) {
+    console.debug(`HyperDownload: ${e}`);
   }
 });
 
@@ -152,16 +180,17 @@ async function decide(item) {
 }
 
 // the decision, before the browser settles the file's place ("Save as" waits for it: returning true holds it)
-chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
-  decide(item)
-    .catch((e) => console.debug(`HyperDownload: ${e}`))
-    .finally(() => {
-      try {
-        suggest();
-      } catch {}
-    });
-  return true;
-});
+if (HAS_DETERMINING)
+  chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+    decide(item)
+      .catch((e) => console.debug(`HyperDownload: ${e}`))
+      .finally(() => {
+        try {
+          suggest();
+        } catch {}
+      });
+    return true;
+  });
 
 // ---- the right-click menu: "Download with HyperDownload" on links, images, video and audio
 
@@ -207,7 +236,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     type: "add",
     url,
     referer: web && /^https?:/i.test(referer) ? referer : undefined,
-    cookie: web ? (await cookieHeader(url, !!(tab && tab.incognito))) || undefined : undefined,
+    cookie: web ? (await cookieHeader(url, !!(tab && tab.incognito), tab && tab.cookieStoreId)) || undefined : undefined,
     userAgent: navigator.userAgent,
   });
   if (!reply.ok) console.debug(`HyperDownload: ${reply.error}`);

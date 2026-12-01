@@ -1,7 +1,8 @@
 //! `hyperdownload --register` / `--unregister`: what the program registers by hand (rustyfiles does it when it installs the add-on;
 //! this is for a copy that was unpacked by hand). For the current Windows account only (HKEY_CURRENT_USER, no administrator):
 //!
-//!   - the browser host: its manifest beside the exe, and the browsers' keys that point at it;
+//!   - the browser host: its manifest beside the exe, and the browsers' keys that point at it (Chrome, Edge, Brave and Chromium
+//!     with `allowed_origins`; Firefox with `allowed_extensions`);
 //!   - "Open with" for `.torrent` files (the app's `SupportedTypes` and a ProgID of its own in `OpenWithProgids`);
 //!   - the `magnet:` link, only when nothing handles it yet.
 //!
@@ -20,7 +21,12 @@ pub const TORRENT_PROGID: &str = "HyperDownload.Torrent";
 pub const MAGNET_PROGID: &str = "HyperDownload.Magnet";
 /// The browser keys, under the layout's `software` key.
 const BROWSER_KEYS: &[&str] = &[r"Google\Chrome\NativeMessagingHosts", r"Microsoft\Edge\NativeMessagingHosts", r"BraveSoftware\Brave-Browser\NativeMessagingHosts", r"Chromium\NativeMessagingHosts"];
+/// Firefox keeps its hosts under Mozilla's key, and allows extensions by their id instead of their origin.
+const FIREFOX_KEY: &str = r"Mozilla\NativeMessagingHosts";
 const MANIFEST_FILE: &str = "native-host.json";
+const FIREFOX_MANIFEST_FILE: &str = "native-host-firefox.json";
+/// What tools/pack_extension.py puts in the Firefox package's manifest: the one place that knows the extension's id there.
+const FIREFOX_SETTINGS: &str = include_str!("../../../tools/firefox.json");
 
 /// Where under HKEY_CURRENT_USER everything is written: the real places, or a scratch place for the tests.
 pub struct Layout {
@@ -47,6 +53,16 @@ pub struct Report {
 pub fn chromium_manifest(exe: &Path) -> serde_json::Value {
     let origins: Vec<String> = EXTENSION_IDS.iter().map(|id| format!("chrome-extension://{id}/")).collect();
     json!({ "name": HOST_NAME, "description": "HyperDownload, the download manager of rustyfiles", "path": exe, "type": "stdio", "allowed_origins": origins })
+}
+
+/// The id of the Firefox extension.
+pub fn firefox_id() -> String {
+    serde_json::from_str::<serde_json::Value>(FIREFOX_SETTINGS).ok().and_then(|v| v.get("id")?.as_str().map(str::to_string)).unwrap_or_default()
+}
+
+/// The browser host's manifest for Firefox.
+pub fn firefox_manifest(exe: &Path) -> serde_json::Value {
+    json!({ "name": HOST_NAME, "description": "HyperDownload, the download manager of rustyfiles", "path": exe, "type": "stdio", "allowed_extensions": [firefox_id()] })
 }
 
 /// The command Windows runs to open a file or a link: the exe with the target as its one argument.
@@ -103,6 +119,9 @@ pub fn register_in(layout: &Layout, exe: &Path, dir: &Path, magnet_taken: bool) 
     for key in BROWSER_KEYS {
         set(format!(r"{software}\{key}\{HOST_NAME}"), "", &manifest_text)?;
     }
+    let firefox = dir.join(FIREFOX_MANIFEST_FILE);
+    std::fs::write(&firefox, serde_json::to_vec_pretty(&firefox_manifest(exe)).unwrap_or_default()).map_err(|e| format!("{}: {e}", firefox.display()))?;
+    set(format!(r"{software}\{FIREFOX_KEY}\{HOST_NAME}"), "", &firefox.to_string_lossy())?;
 
     // "Open with" for .torrent: the app (so that it is listed for the type), and a ProgID of its own
     let app = format!(r"{classes}\Applications\{exe_name}");
@@ -150,12 +169,13 @@ pub fn unregister_in(layout: &Layout, exe: &Path, dir: &Path) {
     use windows_registry::CURRENT_USER;
     let (classes, software) = (&layout.classes, &layout.software);
     let exe_name = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    for key in BROWSER_KEYS {
+    for key in BROWSER_KEYS.iter().chain(&[FIREFOX_KEY]) {
         if let Some(k) = open_rw(&format!(r"{software}\{key}")) {
             let _ = k.remove_tree(HOST_NAME);
         }
     }
     let _ = std::fs::remove_file(dir.join(MANIFEST_FILE));
+    let _ = std::fs::remove_file(dir.join(FIREFOX_MANIFEST_FILE));
 
     if let Some(k) = open_rw(&format!(r"{classes}\.torrent\OpenWithProgids")) {
         let _ = k.remove_value(TORRENT_PROGID);
@@ -262,12 +282,19 @@ mod tests {
         assert!(exists(&format!(r"{c}\magnet\shell\open\command")));
         let origins = std::fs::read_to_string(&report.manifest).unwrap();
         assert!(origins.contains("chrome-extension://"));
-        for key in BROWSER_KEYS {
+        for key in BROWSER_KEYS.iter().chain(&[FIREFOX_KEY]) {
             assert!(exists(&format!(r"{}\{key}\{HOST_NAME}", l.software)), "{key}");
         }
+        // Firefox is pointed at a manifest of its own, which names the extension and not an origin
+        let ff = CURRENT_USER.open(format!(r"{}\{FIREFOX_KEY}\{HOST_NAME}", l.software)).unwrap().get_string("").unwrap();
+        assert!(ff.ends_with(FIREFOX_MANIFEST_FILE), "{ff}");
+        let ff_manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(&ff).unwrap()).unwrap();
+        assert_eq!(ff_manifest["allowed_extensions"][0], firefox_id().as_str());
+        assert!(ff_manifest.get("allowed_origins").is_none());
+        assert_eq!(ff_manifest["name"], HOST_NAME);
 
         unregister_in(&l, &exe, &s.dir);
-        assert!(!report.manifest.exists());
+        assert!(!report.manifest.exists() && !PathBuf::from(&ff).exists());
         assert!(!exists(&format!(r"{c}\magnet")));
         assert!(!exists(&format!(r"{c}\{TORRENT_PROGID}")));
         assert!(!exists(&format!(r"{c}\{MAGNET_PROGID}")));
@@ -276,7 +303,7 @@ mod tests {
         assert!(!exists(&format!(r"{}\HyperDownload", l.software)));
         // the user's own `.torrent` key, with its default, is still there
         assert_eq!(CURRENT_USER.open(format!(r"{c}\.torrent")).unwrap().get_string("").unwrap(), "OtherClient.torrent");
-        for key in BROWSER_KEYS {
+        for key in BROWSER_KEYS.iter().chain(&[FIREFOX_KEY]) {
             assert!(!exists(&format!(r"{}\{key}\{HOST_NAME}", l.software)), "{key}");
         }
     }
@@ -297,6 +324,18 @@ mod tests {
 
         unregister_in(&l, &exe, &s.dir);
         assert_eq!(CURRENT_USER.open(&other).unwrap().get_string("").unwrap(), "\"C:\\Other\\client.exe\" \"%1\"", "the other program's key survives");
+    }
+
+    #[test]
+    fn the_manifests_allow_the_right_extensions() {
+        let exe = Path::new("C:/HD/hyperdownload.exe");
+        let c = chromium_manifest(exe);
+        assert!(c["allowed_origins"][0].as_str().unwrap().starts_with("chrome-extension://"));
+        assert!(c.get("allowed_extensions").is_none());
+        let f = firefox_manifest(exe);
+        assert_eq!(f["allowed_extensions"][0], "hyperdownload@gelenmedya");
+        assert!(f.get("allowed_origins").is_none());
+        assert_eq!(f["type"], "stdio");
     }
 
     #[test]

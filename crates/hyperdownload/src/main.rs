@@ -37,15 +37,16 @@ use crate::hub::Hub;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // the browser's host talks over its own pipes; everything else may print, and needs the terminal it was started from
-    let native_host = matches!(args.first().map(String::as_str), Some("--native-host")) || args.first().is_some_and(|a| a.starts_with("chrome-extension://"));
-    let has_console = if native_host { false } else { console::attach() };
+    if host::is_native_host(&args) {
+        host::run();
+        return;
+    }
+    let has_console = console::attach();
     match args.first().map(String::as_str) {
         Some("serve") => serve(&args[1..]),
-        // the browser starts the host with the extension's origin as its argument
-        Some("--native-host") => host::run(),
         Some("--register") => match register::register() {
             Ok(r) => {
-                println!("registered for Chrome, Edge, Brave and Chromium: {}", r.manifest.display());
+                println!("registered for Chrome, Edge, Brave, Chromium and Firefox: {}", r.manifest.display());
                 println!("listed in Open with for .torrent files and in Settings > Default apps");
                 println!("{}", if r.magnet { "handles magnet: links (nothing else did)" } else { "magnet: links are left to the program that handles them now" });
             }
@@ -59,7 +60,6 @@ fn main() {
             println!("unregistered");
         }
         Some(_) if !launch::targets(&args).is_empty() => std::process::exit(launch::run(&args, has_console)),
-        Some(a) if a.starts_with("chrome-extension://") => host::run(),
         Some("get") if args.len() >= 2 => {
             let dir = args.get(2).map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
             follow(Download::start(Request { url: args[1].clone(), dir, ..Default::default() }));
