@@ -16,13 +16,13 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-struct Places {
-    data: PathBuf,
-    downloads: PathBuf,
-    rustyfiles: Option<PathBuf>,
+pub struct Places {
+    pub data: PathBuf,
+    pub downloads: PathBuf,
+    pub rustyfiles: Option<PathBuf>,
 }
 
-fn places() -> Places {
+pub fn places() -> Places {
     let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)).unwrap_or_default();
     let v: Value = std::fs::read(exe_dir.join("host.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
     let path = |k: &str| v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(PathBuf::from);
@@ -54,7 +54,7 @@ fn write_message(out: &mut impl Write, v: &Value) {
 }
 
 /// A JSON-RPC call to the running program.
-fn call(port: u16, token: &str, method: &str, mut params: Vec<Value>) -> Result<Value, String> {
+pub fn call(port: u16, token: &str, method: &str, mut params: Vec<Value>) -> Result<Value, String> {
     params.insert(0, json!(format!("token:{token}")));
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string();
     let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(10))).http_status_as_error(false).build().into();
@@ -81,7 +81,7 @@ fn running(data: &Path) -> Option<(u16, String)> {
 }
 
 /// The running program, started first when it is not running.
-fn connect(p: &Places) -> Result<(u16, String), String> {
+pub fn connect(p: &Places) -> Result<(u16, String), String> {
     if let Some(r) = running(&p.data) {
         return Ok(r);
     }
@@ -111,6 +111,20 @@ fn connect(p: &Places) -> Result<(u16, String), String> {
     Err("HyperDownload did not start".into())
 }
 
+/// rustyfiles shows a download as a card of its Status Center (a running one takes the message to its window).
+pub fn show_in_rustyfiles(p: &Places, gid: &str) {
+    let Some(rf) = &p.rustyfiles else { return };
+    let mut cmd = std::process::Command::new(rf);
+    cmd.arg(format!("--hd-follow={gid}"));
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000 | 0x0000_0008 | 0x0100_0000);
+    }
+    let _ = cmd.spawn();
+}
+
 fn add(p: &Places, msg: &Value) -> Value {
     let Some(url) = msg.get("url").and_then(Value::as_str).filter(|u| u.starts_with("http://") || u.starts_with("https://")) else {
         return json!({ "ok": false, "error": "no http or https link" });
@@ -138,17 +152,8 @@ fn add(p: &Places, msg: &Value) -> Value {
     }
     match call(port, &token, "aria2.addUri", vec![json!([url]), options]) {
         Ok(gid) => {
-            // rustyfiles shows it as a card of its Status Center (a running one takes it as a message)
-            if let (Some(rf), Some(g)) = (&p.rustyfiles, gid.as_str()) {
-                let mut cmd = std::process::Command::new(rf);
-                cmd.arg(format!("--hd-follow={g}"));
-                cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-                #[cfg(windows)]
-                {
-                    use std::os::windows::process::CommandExt;
-                    cmd.creation_flags(0x0800_0000 | 0x0000_0008 | 0x0100_0000);
-                }
-                let _ = cmd.spawn();
+            if let Some(g) = gid.as_str() {
+                show_in_rustyfiles(p, g);
             }
             json!({ "ok": true, "gid": gid })
         }

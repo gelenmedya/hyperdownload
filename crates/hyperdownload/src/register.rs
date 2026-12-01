@@ -1,39 +1,306 @@
-//! `hyperdownload --register` / `--unregister`: the browser host registered by hand (rustyfiles does it when it installs the add-on;
-//! this is for a copy that was unpacked by hand). For the current Windows account only: the host's manifest beside the exe, and the
-//! browsers' keys under HKEY_CURRENT_USER that point at it.
+//! `hyperdownload --register` / `--unregister`: what the program registers by hand (rustyfiles does it when it installs the add-on;
+//! this is for a copy that was unpacked by hand). For the current Windows account only (HKEY_CURRENT_USER, no administrator):
+//!
+//!   - the browser host: its manifest beside the exe, and the browsers' keys that point at it;
+//!   - "Open with" for `.torrent` files (the app's `SupportedTypes` and a ProgID of its own in `OpenWithProgids`);
+//!   - the `magnet:` link, only when nothing handles it yet.
+//!
+//! It never becomes the default program for anything: the person chooses that in Windows (Open with, or Settings > Default apps,
+//! where HyperDownload is listed once registered). `--unregister` removes what `--register` wrote and nothing else.
+
+use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
 pub const HOST_NAME: &str = "com.gelenmedya.hyperdownload";
 /// The extension's id while it is loaded unpacked; the stores' ids join it once it is published.
 pub const EXTENSION_IDS: &[&str] = &["pbnficneolckhnkmpagjimjbhjahcepa"];
-const KEYS: &[&str] = &[
-    r"Software\Google\Chrome\NativeMessagingHosts",
-    r"Software\Microsoft\Edge\NativeMessagingHosts",
-    r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts",
-    r"Software\Chromium\NativeMessagingHosts",
-];
+/// The ProgID of `.torrent` files opened with HyperDownload, and of magnet links.
+pub const TORRENT_PROGID: &str = "HyperDownload.Torrent";
+pub const MAGNET_PROGID: &str = "HyperDownload.Magnet";
+/// The browser keys, under the layout's `software` key.
+const BROWSER_KEYS: &[&str] = &[r"Google\Chrome\NativeMessagingHosts", r"Microsoft\Edge\NativeMessagingHosts", r"BraveSoftware\Brave-Browser\NativeMessagingHosts", r"Chromium\NativeMessagingHosts"];
+const MANIFEST_FILE: &str = "native-host.json";
 
-pub fn register() -> Result<std::path::PathBuf, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let dir = exe.parent().ok_or("no folder")?;
-    let origins: Vec<String> = EXTENSION_IDS.iter().map(|id| format!("chrome-extension://{id}/")).collect();
-    let manifest = json!({ "name": HOST_NAME, "description": "HyperDownload, the download manager of rustyfiles", "path": exe, "type": "stdio", "allowed_origins": origins });
-    let path = dir.join("native-host.json");
-    std::fs::write(&path, serde_json::to_vec_pretty(&manifest).unwrap_or_default()).map_err(|e| format!("{}: {e}", path.display()))?;
-    #[cfg(windows)]
-    for key in KEYS {
-        let k = windows_registry::CURRENT_USER.create(format!("{key}\\{HOST_NAME}")).map_err(|e| e.to_string())?;
-        k.set_string("", path.to_string_lossy().as_ref()).map_err(|e| e.to_string())?;
+/// Where under HKEY_CURRENT_USER everything is written: the real places, or a scratch place for the tests.
+pub struct Layout {
+    /// `Software\Classes`
+    pub classes: String,
+    /// `Software`
+    pub software: String,
+}
+
+impl Layout {
+    pub fn real() -> Layout {
+        Layout { classes: r"Software\Classes".into(), software: "Software".into() }
     }
-    Ok(path)
+}
+
+/// What `--register` did.
+pub struct Report {
+    pub manifest: PathBuf,
+    /// False when another program already handles `magnet:` and was left alone.
+    pub magnet: bool,
+}
+
+/// The browser host's manifest for Chrome, Edge, Brave and Chromium.
+pub fn chromium_manifest(exe: &Path) -> serde_json::Value {
+    let origins: Vec<String> = EXTENSION_IDS.iter().map(|id| format!("chrome-extension://{id}/")).collect();
+    json!({ "name": HOST_NAME, "description": "HyperDownload, the download manager of rustyfiles", "path": exe, "type": "stdio", "allowed_origins": origins })
+}
+
+/// The command Windows runs to open a file or a link: the exe with the target as its one argument.
+pub fn open_command(exe: &Path) -> String {
+    format!("\"{}\" \"%1\"", exe.display())
+}
+
+pub fn register() -> Result<Report, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let dir = exe.parent().ok_or("no folder")?.to_path_buf();
+    register_in(&Layout::real(), &exe, &dir, magnet_handled())
 }
 
 pub fn unregister() {
-    #[cfg(windows)]
-    for key in KEYS {
-        if let Ok(k) = windows_registry::CURRENT_USER.open(key) {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            unregister_in(&Layout::real(), &exe, dir);
+        }
+    }
+}
+
+/// Whether some program handles `magnet:` links already (for this account, or for the machine).
+#[cfg(windows)]
+pub fn magnet_handled() -> bool {
+    use windows_registry::{CURRENT_USER, LOCAL_MACHINE};
+    let command = r"Software\Classes\magnet\shell\open\command";
+    CURRENT_USER.open(command).is_ok()
+        || LOCAL_MACHINE.open(command).is_ok()
+        || CURRENT_USER.open(r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\magnet\UserChoice").is_ok()
+}
+
+#[cfg(not(windows))]
+pub fn magnet_handled() -> bool {
+    true
+}
+
+#[cfg(windows)]
+pub fn register_in(layout: &Layout, exe: &Path, dir: &Path, magnet_taken: bool) -> Result<Report, String> {
+    use windows_registry::{CURRENT_USER, Type};
+    fn err<E: std::fmt::Display>(e: E) -> String {
+        e.to_string()
+    }
+    let set = |path: String, name: &str, value: &str| -> Result<(), String> { CURRENT_USER.create(path).map_err(err)?.set_string(name, value).map_err(err) };
+    let exe_text = exe.to_string_lossy().into_owned();
+    let exe_name = exe.file_name().ok_or("no file name")?.to_string_lossy().into_owned();
+    let command = open_command(exe);
+    let icon = format!("\"{exe_text}\",0");
+    let (classes, software) = (&layout.classes, &layout.software);
+
+    // the browser host
+    let manifest = dir.join(MANIFEST_FILE);
+    std::fs::write(&manifest, serde_json::to_vec_pretty(&chromium_manifest(exe)).unwrap_or_default()).map_err(|e| format!("{}: {e}", manifest.display()))?;
+    let manifest_text = manifest.to_string_lossy().into_owned();
+    for key in BROWSER_KEYS {
+        set(format!(r"{software}\{key}\{HOST_NAME}"), "", &manifest_text)?;
+    }
+
+    // "Open with" for .torrent: the app (so that it is listed for the type), and a ProgID of its own
+    let app = format!(r"{classes}\Applications\{exe_name}");
+    set(app.clone(), "FriendlyAppName", "HyperDownload")?;
+    set(format!(r"{app}\shell\open\command"), "", &command)?;
+    set(format!(r"{app}\SupportedTypes"), ".torrent", "")?;
+    let torrent = format!(r"{classes}\{TORRENT_PROGID}");
+    set(torrent.clone(), "", "BitTorrent file")?;
+    set(format!(r"{torrent}\DefaultIcon"), "", &icon)?;
+    set(format!(r"{torrent}\shell\open\command"), "", &command)?;
+    // (only added to the list: the type's own default, `.torrent`'s unnamed value, is not touched)
+    CURRENT_USER.create(format!(r"{classes}\.torrent\OpenWithProgids")).map_err(err)?.set_bytes(TORRENT_PROGID, Type::Other(0), &[]).map_err(err)?;
+
+    // magnet: a ProgID that Settings > Default apps can offer, and the protocol itself only when nobody has it
+    let magnet = format!(r"{classes}\{MAGNET_PROGID}");
+    set(magnet.clone(), "", "Magnet link")?;
+    set(magnet.clone(), "URL Protocol", "")?;
+    set(format!(r"{magnet}\DefaultIcon"), "", &icon)?;
+    set(format!(r"{magnet}\shell\open\command"), "", &command)?;
+    let caps = format!(r"{software}\HyperDownload\Capabilities");
+    set(caps.clone(), "ApplicationName", "HyperDownload")?;
+    set(caps.clone(), "ApplicationDescription", "The download manager of rustyfiles")?;
+    set(format!(r"{caps}\FileAssociations"), ".torrent", TORRENT_PROGID)?;
+    set(format!(r"{caps}\UrlAssociations"), "magnet", MAGNET_PROGID)?;
+    set(format!(r"{software}\RegisteredApplications"), "HyperDownload", &format!(r"{software}\HyperDownload\Capabilities"))?;
+    if !magnet_taken {
+        let key = format!(r"{classes}\magnet");
+        set(key.clone(), "", "URL:Magnet Link")?;
+        set(key.clone(), "URL Protocol", "")?;
+        set(format!(r"{key}\DefaultIcon"), "", &icon)?;
+        set(format!(r"{key}\shell\open\command"), "", &command)?;
+    }
+    Ok(Report { manifest, magnet: !magnet_taken })
+}
+
+#[cfg(not(windows))]
+pub fn register_in(_layout: &Layout, _exe: &Path, _dir: &Path, _magnet_taken: bool) -> Result<Report, String> {
+    Err("only on Windows".into())
+}
+
+/// Removes what [`register_in`] wrote. A key that was there before and is not ours (`.torrent` itself, `magnet` of another
+/// program) stays.
+#[cfg(windows)]
+pub fn unregister_in(layout: &Layout, exe: &Path, dir: &Path) {
+    use windows_registry::CURRENT_USER;
+    let (classes, software) = (&layout.classes, &layout.software);
+    let exe_name = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    for key in BROWSER_KEYS {
+        if let Some(k) = open_rw(&format!(r"{software}\{key}")) {
             let _ = k.remove_tree(HOST_NAME);
         }
+    }
+    let _ = std::fs::remove_file(dir.join(MANIFEST_FILE));
+
+    if let Some(k) = open_rw(&format!(r"{classes}\.torrent\OpenWithProgids")) {
+        let _ = k.remove_value(TORRENT_PROGID);
+    }
+    // the keys that only registering made are removed once they are empty
+    remove_if_empty(&format!(r"{classes}\.torrent\OpenWithProgids"));
+    remove_if_empty(&format!(r"{classes}\.torrent"));
+    for key in [format!(r"{classes}\Applications\{exe_name}"), format!(r"{classes}\{TORRENT_PROGID}"), format!(r"{classes}\{MAGNET_PROGID}"), format!(r"{software}\HyperDownload")] {
+        remove_tree(&key);
+    }
+    if let Some(k) = open_rw(&format!(r"{software}\RegisteredApplications")) {
+        let _ = k.remove_value("HyperDownload");
+    }
+    // `magnet` only when its command is ours
+    let command = CURRENT_USER.open(format!(r"{classes}\magnet\shell\open\command")).and_then(|k| k.get_string("")).unwrap_or_default();
+    if !exe_name.is_empty() && command.to_lowercase().contains(&exe.to_string_lossy().to_lowercase()) {
+        remove_tree(&format!(r"{classes}\magnet"));
+    }
+}
+
+#[cfg(not(windows))]
+pub fn unregister_in(_layout: &Layout, _exe: &Path, _dir: &Path) {}
+
+/// A key opened for removing things from it (`Key::open` only reads).
+#[cfg(windows)]
+fn open_rw(path: &str) -> Option<windows_registry::Key> {
+    windows_registry::CURRENT_USER.options().read().write().open(path).ok()
+}
+
+#[cfg(windows)]
+fn remove_tree(path: &str) {
+    if let Some((parent, name)) = path.rsplit_once('\\') {
+        if let Some(k) = open_rw(parent) {
+            let _ = k.remove_tree(name);
+        }
+    }
+}
+
+/// Removes a key that has no values and no subkeys.
+#[cfg(windows)]
+fn remove_if_empty(path: &str) {
+    use windows_registry::CURRENT_USER;
+    let Ok(k) = CURRENT_USER.open(path) else { return };
+    let empty = k.keys().map(|mut i| i.next().is_none()).unwrap_or(false) && k.values().map(|mut i| i.next().is_none()).unwrap_or(false);
+    drop(k);
+    if empty {
+        remove_tree(path);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+    use windows_registry::CURRENT_USER;
+
+    /// A scratch place under HKEY_CURRENT_USER and a scratch folder, removed at the end.
+    struct Scratch {
+        root: String,
+        dir: PathBuf,
+    }
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let root = format!(r"Software\HyperDownloadTest-{}-{name}", std::process::id());
+            let dir = std::env::temp_dir().join(format!("hd-register-test-{}-{name}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Scratch { root, dir }
+        }
+        fn layout(&self) -> Layout {
+            Layout { classes: format!(r"{}\Classes", self.root), software: format!(r"{}\Software", self.root) }
+        }
+    }
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            if let Some((p, n)) = self.root.rsplit_once('\\') {
+                if let Ok(k) = CURRENT_USER.open(p) {
+                    let _ = k.remove_tree(n);
+                }
+            }
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn exists(path: &str) -> bool {
+        CURRENT_USER.open(path).is_ok()
+    }
+
+    #[test]
+    fn registering_adds_open_with_and_unregistering_removes_it_all() {
+        let s = Scratch::new("a");
+        let l = s.layout();
+        let exe = s.dir.join("hyperdownload.exe");
+        // a program of the user's that already has `.torrent` as its default stays the default
+        CURRENT_USER.create(format!(r"{}\.torrent", l.classes)).unwrap().set_string("", "OtherClient.torrent").unwrap();
+
+        let report = register_in(&l, &exe, &s.dir, false).unwrap();
+        assert!(report.magnet && report.manifest.is_file());
+        let c = &l.classes;
+        let torrent = CURRENT_USER.open(format!(r"{c}\.torrent")).unwrap();
+        assert_eq!(torrent.get_string("").unwrap(), "OtherClient.torrent", "the default handler is not touched");
+        assert!(CURRENT_USER.open(format!(r"{c}\.torrent\OpenWithProgids")).unwrap().get_value(TORRENT_PROGID).is_ok());
+        assert!(CURRENT_USER.open(format!(r"{c}\Applications\hyperdownload.exe\SupportedTypes")).unwrap().get_string(".torrent").is_ok());
+        let cmd = CURRENT_USER.open(format!(r"{c}\{TORRENT_PROGID}\shell\open\command")).unwrap().get_string("").unwrap();
+        assert!(cmd.ends_with("\"%1\"") && cmd.contains("hyperdownload.exe"), "{cmd}");
+        assert!(exists(&format!(r"{c}\magnet\shell\open\command")));
+        let origins = std::fs::read_to_string(&report.manifest).unwrap();
+        assert!(origins.contains("chrome-extension://"));
+        for key in BROWSER_KEYS {
+            assert!(exists(&format!(r"{}\{key}\{HOST_NAME}", l.software)), "{key}");
+        }
+
+        unregister_in(&l, &exe, &s.dir);
+        assert!(!report.manifest.exists());
+        assert!(!exists(&format!(r"{c}\magnet")));
+        assert!(!exists(&format!(r"{c}\{TORRENT_PROGID}")));
+        assert!(!exists(&format!(r"{c}\{MAGNET_PROGID}")));
+        assert!(!exists(&format!(r"{c}\Applications\hyperdownload.exe")));
+        assert!(!exists(&format!(r"{c}\.torrent\OpenWithProgids")));
+        assert!(!exists(&format!(r"{}\HyperDownload", l.software)));
+        // the user's own `.torrent` key, with its default, is still there
+        assert_eq!(CURRENT_USER.open(format!(r"{c}\.torrent")).unwrap().get_string("").unwrap(), "OtherClient.torrent");
+        for key in BROWSER_KEYS {
+            assert!(!exists(&format!(r"{}\{key}\{HOST_NAME}", l.software)), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_magnet_handler_that_is_there_is_left_alone() {
+        let s = Scratch::new("b");
+        let l = s.layout();
+        let exe = s.dir.join("hyperdownload.exe");
+        let other = format!(r"{}\magnet\shell\open\command", l.classes);
+        CURRENT_USER.create(&other).unwrap().set_string("", "\"C:\\Other\\client.exe\" \"%1\"").unwrap();
+
+        let report = register_in(&l, &exe, &s.dir, true).unwrap();
+        assert!(!report.magnet);
+        assert_eq!(CURRENT_USER.open(&other).unwrap().get_string("").unwrap(), "\"C:\\Other\\client.exe\" \"%1\"");
+        // the app can still be picked in Settings > Default apps
+        assert!(exists(&format!(r"{}\HyperDownload\Capabilities\UrlAssociations", l.software)));
+
+        unregister_in(&l, &exe, &s.dir);
+        assert_eq!(CURRENT_USER.open(&other).unwrap().get_string("").unwrap(), "\"C:\\Other\\client.exe\" \"%1\"", "the other program's key survives");
+    }
+
+    #[test]
+    fn the_open_command_quotes_the_exe_and_the_target() {
+        assert_eq!(open_command(Path::new(r"C:\Program Files\HD\hyperdownload.exe")), r#""C:\Program Files\HD\hyperdownload.exe" "%1""#);
     }
 }

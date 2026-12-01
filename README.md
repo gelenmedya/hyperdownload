@@ -28,6 +28,10 @@ HyperDownload is an add-on: it comes through rustyfiles and needs it.
   magnet link and the file downloads into that folder. A link you copied is filled in for you.
 - **Paste a link into a folder:** rustyfiles offers to download it there.
 - **A .torrent file:** right-click › **Download with HyperDownload**. A torrent with several files asks which ones you want.
+- **From Windows:** `hyperdownload.exe file.torrent` and `hyperdownload.exe "magnet:?..."` hand the torrent or link to the running
+  program (started first when it is not running) and show it in rustyfiles. `hyperdownload --register` lists HyperDownload in
+  **Open with** for `.torrent` files and in **Settings > Default apps**, and takes `magnet:` links when no other program has them;
+  it never changes the program you already use for either. `--unregister` removes it all. Everything is for your account only.
 - Progress, pause, resume and cancel are in rustyfiles' **Status Center**; downloads from the browser show up there too.
 - **Watch** a video from a torrent while it downloads: it plays in DirectLook from the parts already there.
 
