@@ -121,6 +121,8 @@ pub struct TorrentView {
     pub total_bytes: u64,
     pub torrent_bytes: u64,
     pub finished: bool,
+    /// Bytes uploaded to peers since the torrent last started running.
+    pub uploaded: u64,
     pub down: f64,
     pub up: f64,
     pub eta: Option<u64>,
@@ -905,6 +907,7 @@ impl Engine {
             total_bytes: stats.total_bytes,
             torrent_bytes,
             finished: stats.finished,
+            uploaded: stats.uploaded_bytes,
             down,
             up,
             eta,

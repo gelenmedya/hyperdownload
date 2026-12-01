@@ -112,6 +112,8 @@ fn serve(args: &[String]) {
         let _ = engine.set_ask_all_files(true);
         let hub = Arc::new(Hub::new(secret(), data.clone(), downloads, engine.clone()));
         write_rpc_file(&data, port, &hub.token);
+        // finished torrents keep seeding until their ratio or time limit
+        hub.seeding.spawn();
 
         // the list on the disk follows the downloads while they run
         let saver = hub.clone();

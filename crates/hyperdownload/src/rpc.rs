@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use hd_engine::{Phase, Request};
 use hd_torrent::engine::{AddSource, TorrentView};
+use hd_torrent::seeding::Overrides;
 use serde_json::{Value, json};
 
 use crate::hub::{self, ADDING, Hub, Named, TORRENT, gid_of, gid_text};
@@ -75,6 +76,9 @@ const METHODS: &[&str] = &[
     "aria2.tellWaiting",
     "aria2.tellStopped",
     "aria2.changeOption",
+    "aria2.changeGlobalOption",
+    "aria2.getOption",
+    "aria2.getGlobalOption",
     "aria2.getGlobalStat",
     "aria2.removeDownloadResult",
     "aria2.getVersion",
@@ -104,7 +108,9 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
             let options = params.get(1).unwrap_or(&empty);
             let dir = opt_str(options, "dir").map(PathBuf::from).unwrap_or_else(|| hub.downloads.clone());
             if uri.to_ascii_lowercase().starts_with("magnet:") {
+                let seed = Overrides::from_options(options).map_err(bad)?;
                 let key = hub.torrent.add(AddSource::Url(uri));
+                hub.seeding.note_pending(key, seed);
                 return Ok(json!(gid_text(ADDING | key)));
             }
             if !(uri.starts_with("http://") || uri.starts_with("https://")) {
@@ -137,7 +143,10 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
             use base64::Engine as _;
             let b64 = params.first().and_then(Value::as_str).ok_or_else(|| bad("addTorrent needs the torrent file in base64"))?;
             let data = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| bad(format!("not base64: {e}")))?;
+            // aria2's addTorrent(torrent, [uris], options)
+            let seed = Overrides::from_options(params.get(2).unwrap_or(&empty)).map_err(bad)?;
             let key = hub.torrent.add(AddSource::Bytes { name: "torrent".into(), data: data.into() });
+            hub.seeding.note_pending(key, seed);
             Ok(json!(gid_text(ADDING | key)))
         }
         "aria2.tellStatus" => status_of(hub, param_gid(params, 0)?).ok_or_else(|| bad("no such download")),
@@ -160,6 +169,10 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
         }
         "aria2.unpause" => {
             let gid = param_gid(params, 0)?;
+            // a torrent whose seeding had ended gets a fresh turn
+            if let Some(hash) = torrent_hash(hub, gid) {
+                hub.seeding.resume(&hash);
+            }
             match hub::named(gid) {
                 Named::Http(g) => hub.http(g).ok_or_else(|| bad("no such download"))?.resume(),
                 Named::Torrent(id) => hub.torrent.start_torrent(id).await.map_err(|e| bad(e.to_string()))?,
@@ -172,6 +185,10 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
         }
         "aria2.remove" | "aria2.forceRemove" => {
             let gid = param_gid(params, 0)?;
+            // (removing a seeding torrent ends its seeding, and its limits go with it)
+            if let Some(hash) = torrent_hash(hub, gid) {
+                hub.seeding.forget(&hash);
+            }
             match hub::named(gid) {
                 // (an HTTP download's unfinished file goes; a finished file stays, as in aria2)
                 Named::Http(g) => hub.http(g).ok_or_else(|| bad("no such download"))?.cancel(),
@@ -195,12 +212,31 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
         "aria2.changeOption" => {
             let gid = param_gid(params, 0)?;
             let options = params.get(1).unwrap_or(&empty);
+            let seed = Overrides::from_options(options).map_err(bad)?;
+            match (torrent_hash(hub, gid), hub::named(gid)) {
+                (Some(hash), _) => hub.seeding.set_for(&hash, seed),
+                (None, Named::Adding(key)) => hub.seeding.note_pending(key, seed),
+                _ => {}
+            }
             if let (Named::Torrent(id), Some(sel)) = (hub::named(gid), opt_str(options, "select-file")) {
                 // aria2 counts files from 1
                 let files: Vec<usize> = sel.split(',').filter_map(|n| n.trim().parse::<usize>().ok()).filter(|n| *n > 0).map(|n| n - 1).collect();
                 hub.torrent.select_files(id, &files, true).await.map_err(|e| bad(e.to_string()))?;
             }
             Ok(json!("OK"))
+        }
+        "aria2.changeGlobalOption" => {
+            let options = params.first().unwrap_or(&empty);
+            hub.seeding.set_defaults(Overrides::from_options(options).map_err(bad)?);
+            Ok(json!("OK"))
+        }
+        "aria2.getGlobalOption" => Ok(seed_options(hub.seeding.defaults())),
+        "aria2.getOption" => {
+            let gid = param_gid(params, 0)?;
+            match torrent_hash(hub, gid) {
+                Some(hash) => Ok(seed_options(hub.seeding.limits(&hash))),
+                None => Ok(json!({})),
+            }
         }
         "aria2.getGlobalStat" => {
             let list = all(hub);
@@ -259,6 +295,25 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
     }
 }
 
+/// The info hash of the torrent a GID names (also once an addition has become one); `None` for anything else.
+fn torrent_hash(hub: &Hub, gid: u64) -> Option<String> {
+    let id = match hub::named(gid) {
+        Named::Torrent(id) => id,
+        Named::Adding(key) => hub.torrent.resolved(key)?,
+        Named::Http(_) => return None,
+    };
+    hub.torrent.view(id, false).map(|t| t.info_hash)
+}
+
+/// The seeding limits as aria2 writes its options.
+fn seed_options(l: hd_torrent::seeding::Limits) -> Value {
+    let mut o = json!({ "seed-ratio": format!("{:.1}", l.ratio) });
+    if let Some(m) = l.time_minutes {
+        o["seed-time"] = json!(m.to_string());
+    }
+    o
+}
+
 /// aria2's `offset, num` paging of tellWaiting and tellStopped.
 fn window(list: Vec<Value>, params: &[Value]) -> Value {
     let offset = params.first().and_then(Value::as_i64).unwrap_or(0).max(0) as usize;
@@ -274,7 +329,7 @@ fn all(hub: &Hub) -> Vec<Value> {
         out.push(http_status(e.gid, &s, &e.url, &e.dir, e.target.clone()));
     }
     for t in hub.torrent.list() {
-        out.push(torrent_status(&t, None));
+        out.push(torrent_status(hub, &t));
     }
     for p in hub.torrent.pending() {
         out.push(adding_status(&p));
@@ -296,10 +351,10 @@ fn status_of(hub: &Hub, gid: u64) -> Option<Value> {
             Some(d) => Some(http_status(g, &d.status(), &d.url(), &hub.http_dir(g).unwrap_or_default(), d.target())),
             None => all(hub).into_iter().find(|s| s["gid"] == gid_text(g)),
         },
-        Named::Torrent(id) => hub.torrent.view(id, true).map(|t| with_map(hub, id, torrent_status(&t, Some(())))),
+        Named::Torrent(id) => hub.torrent.view(id, true).map(|t| with_map(hub, id, torrent_status(hub, &t))),
         // (an addition that has become a torrent answers as that torrent: the caller follows one GID from the link to the end)
         Named::Adding(key) => match hub.torrent.resolved(key) {
-            Some(id) => hub.torrent.view(id, true).map(|t| with_map(hub, id, torrent_status(&t, Some(())))),
+            Some(id) => hub.torrent.view(id, true).map(|t| with_map(hub, id, torrent_status(hub, &t))),
             None => hub.torrent.pending().into_iter().find(|p| p.key == key).map(|p| adding_status(&p)),
         },
     }
@@ -367,9 +422,14 @@ pub fn piece_map(have: &[bool], buckets: usize) -> String {
         .collect()
 }
 
-fn torrent_status(t: &TorrentView, _with_files: Option<()>) -> Value {
+/// A torrent as tellStatus answers. One that has finished and is still uploading is "active" with everything downloaded and
+/// `hdSeeding: true` (aria2 says the same with `seeder: "true"`); once its limit is reached, or when it was paused, it is "complete".
+fn torrent_status(hub: &Hub, t: &TorrentView) -> Value {
+    let seeding = hub.seeding.is_seeding(t);
+    let limits = hub.seeding.limits(&t.info_hash);
     let status = match (t.state, t.finished) {
         ("error", _) => "error",
+        _ if seeding => "active",
         ("paused", true) => "complete",
         ("paused", false) => "paused",
         (_, true) => "complete",
@@ -385,6 +445,12 @@ fn torrent_status(t: &TorrentView, _with_files: Option<()>) -> Value {
         "status": status,
         "totalLength": t.total_bytes.to_string(),
         "completedLength": t.progress_bytes.to_string(),
+        "uploadLength": t.uploaded.to_string(),
+        "seeder": seeding.to_string(),
+        "hdSeeding": seeding,
+        // the limits seeding ends at (aria2's seed-ratio, 0 for none; seed-time in minutes, null for none)
+        "hdSeedRatio": format!("{:.1}", limits.ratio),
+        "hdSeedTime": limits.time_minutes.map(|m| m.to_string()),
         "downloadSpeed": ((t.down * 1024.0 * 1024.0) as u64).to_string(),
         "uploadSpeed": ((t.up * 1024.0 * 1024.0) as u64).to_string(),
         "connections": t.peers.to_string(),

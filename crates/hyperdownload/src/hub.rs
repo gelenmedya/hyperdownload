@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use hd_engine::{Download, Phase, Request, state_of};
 use hd_torrent::engine::Engine;
+use hd_torrent::seeding::Seeding;
 use serde::{Deserialize, Serialize};
 
 /// The high bits of a GID say what it names: a torrent by its session id, or a torrent still being added (its metadata coming) by
@@ -65,6 +66,8 @@ pub struct Hub {
     /// Where a download goes when nothing else is said.
     pub downloads: PathBuf,
     pub torrent: Arc<Engine>,
+    /// What happens to a torrent after it has finished: how long it seeds.
+    pub seeding: Arc<Seeding>,
     http: Mutex<Vec<HttpJob>>,
     /// HTTP downloads that ended in an earlier run (they have no `Download` any more): shown until cleared.
     ended: Mutex<Vec<EndedJob>>,
@@ -83,7 +86,8 @@ pub struct EndedJob {
 
 impl Hub {
     pub fn new(token: String, data: PathBuf, downloads: PathBuf, torrent: Arc<Engine>) -> Hub {
-        let hub = Hub { token, data, downloads, torrent, http: Mutex::new(Vec::new()), ended: Mutex::new(Vec::new()), next: AtomicU64::new(1) };
+        let seeding = Seeding::new(torrent.clone(), &data);
+        let hub = Hub { token, data, downloads, torrent, seeding, http: Mutex::new(Vec::new()), ended: Mutex::new(Vec::new()), next: AtomicU64::new(1) };
         hub.restore();
         hub
     }

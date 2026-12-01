@@ -33,6 +33,13 @@ HyperDownload is an add-on: it comes through rustyfiles and needs it.
   **Open with** for `.torrent` files and in **Settings > Default apps**, and takes `magnet:` links when no other program has them;
   it never changes the program you already use for either. `--unregister` removes it all. Everything is for your account only.
 - Progress, pause, resume and cancel are in rustyfiles' **Status Center**; downloads from the browser show up there too.
+- **Seeding:** a torrent that has finished keeps uploading until its limit, as in aria2: `seed-ratio` (default 1.0, 0 for no ratio
+  limit) and `seed-time` (minutes, default none; 0 for no seeding at all); when both are set the first one reached ends it. Give them
+  with a download (`aria2.addUri`, `aria2.addTorrent`), later for one torrent with `aria2.changeOption`, or for all of them with
+  `aria2.changeGlobalOption`. A torrent that is seeding answers `aria2.tellStatus` as `"active"` with everything downloaded and
+  `"hdSeeding": true` (and `"seeder": "true"`, `"uploadLength"`); once its limit is reached, or when you pause or remove it, it is
+  `"complete"`. A torrent stopped by its limit stays stopped after a restart until you start it again. The ratio counts what has gone
+  out since the program started.
 - **Watch** a video from a torrent while it downloads: it plays in DirectLook from the parts already there.
 
 ## The browser extension (Chrome and Edge)

@@ -10,6 +10,7 @@ pub mod hddec;
 pub mod history;
 pub mod hls;
 pub mod media;
+pub mod seeding;
 pub mod server;
 pub mod support;
 pub mod title;
