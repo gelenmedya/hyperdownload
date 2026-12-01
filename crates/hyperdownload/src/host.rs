@@ -111,6 +111,11 @@ pub fn connect(p: &Places) -> Result<(u16, String), String> {
     Err("HyperDownload did not start".into())
 }
 
+/// What the extension may hand over: a web link, or a magnet link (from the right-click menu).
+fn is_addable(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://") || url.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("magnet:"))
+}
+
 /// rustyfiles shows a download as a card of its Status Center (a running one takes the message to its window).
 pub fn show_in_rustyfiles(p: &Places, gid: &str) {
     let Some(rf) = &p.rustyfiles else { return };
@@ -126,8 +131,8 @@ pub fn show_in_rustyfiles(p: &Places, gid: &str) {
 }
 
 fn add(p: &Places, msg: &Value) -> Value {
-    let Some(url) = msg.get("url").and_then(Value::as_str).filter(|u| u.starts_with("http://") || u.starts_with("https://")) else {
-        return json!({ "ok": false, "error": "no http or https link" });
+    let Some(url) = msg.get("url").and_then(Value::as_str).filter(|u| is_addable(u)) else {
+        return json!({ "ok": false, "error": "no http, https or magnet link" });
     };
     let (port, token) = match connect(p) {
         Ok(r) => r,
@@ -178,6 +183,12 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_and_magnet_links_may_be_added() {
+        assert!(is_addable("https://example.com/a.zip") && is_addable("http://example.com/a") && is_addable("magnet:?xt=urn:btih:abc") && is_addable("MAGNET:?xt=urn:btih:abc"));
+        assert!(!is_addable("file:///C:/a.zip") && !is_addable("javascript:alert(1)") && !is_addable("blob:https://x/1") && !is_addable("magnet") && !is_addable(""));
+    }
 
     #[test]
     fn messages_are_framed_by_their_length() {

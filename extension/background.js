@@ -9,6 +9,9 @@
 // "Save as" window does not come up behind HyperDownload. (The way Chromium allows it; learnt from how other download managers'
 // extensions do it, written here anew.)
 //
+// A right-click on a link, an image, a video or an audio file offers "Download with HyperDownload": the same hand-over as above, for
+// an address the person picked by hand (the page it was on is its referrer, and the site's cookies go with it).
+//
 // The browser keeps the download when:
 //   - the extension is switched off (its popup), or the site is in the list left to the browser,
 //   - the link was clicked with Alt held (alt.js tells this script),
@@ -158,4 +161,55 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
       } catch {}
     });
   return true;
+});
+
+// ---- the right-click menu: "Download with HyperDownload" on links, images, video and audio
+
+const MENU_ID = "hyperdownload-download";
+
+function createMenu() {
+  try {
+    chrome.contextMenus.removeAll(() => {
+      void chrome.runtime.lastError;
+      chrome.contextMenus.create({ id: MENU_ID, title: "Download with HyperDownload", contexts: ["link", "image", "video", "audio"] }, () => void chrome.runtime.lastError);
+    });
+  } catch (e) {
+    console.debug(`HyperDownload: no menu: ${e}`);
+  }
+}
+chrome.runtime.onInstalled.addListener(createMenu);
+chrome.runtime.onStartup.addListener(createMenu);
+
+// What the menu was opened on: a link wins (a picture that is a link goes by its link, as "Save link as" does); otherwise the
+// picture, video or audio file itself.
+function menuTarget(info) {
+  const url = info.linkUrl || info.srcUrl || "";
+  return /^(https?:|magnet:)/i.test(url) ? url : "";
+}
+
+// The little badge on the toolbar button says how it went (no notification permission is needed for that).
+function badge(tabId, text, color) {
+  try {
+    chrome.action.setBadgeBackgroundColor({ color });
+    chrome.action.setBadgeText({ text, ...(tabId >= 0 ? { tabId } : {}) });
+    setTimeout(() => chrome.action.setBadgeText({ text: "", ...(tabId >= 0 ? { tabId } : {}) }), 3000);
+  } catch {}
+}
+
+chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+  if (info.menuItemId !== MENU_ID) return;
+  const tabId = tab && tab.id >= 0 ? tab.id : -1;
+  const url = menuTarget(info);
+  if (!url) return badge(tabId, "!", "#c42b1c");
+  const referer = info.frameUrl || info.pageUrl || (tab && tab.url) || "";
+  const web = /^https?:/i.test(url);
+  const reply = await send({
+    type: "add",
+    url,
+    referer: web && /^https?:/i.test(referer) ? referer : undefined,
+    cookie: web ? (await cookieHeader(url, !!(tab && tab.incognito))) || undefined : undefined,
+    userAgent: navigator.userAgent,
+  });
+  if (!reply.ok) console.debug(`HyperDownload: ${reply.error}`);
+  badge(tabId, reply.ok ? "OK" : "!", reply.ok ? "#1a7f37" : "#c42b1c");
 });

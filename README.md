@@ -46,6 +46,10 @@ not inside the add-on that rustyfiles installs. Until it is in the stores, load 
 3. Open `chrome://extensions` (or `edge://extensions`), switch on **Developer mode**, click **Load unpacked** and choose the
    `extension` folder from the unzipped files.
 
+**Right-click** a link, an image, a video or an audio file and choose **Download with HyperDownload** to send just that one (with the
+page it was on and the site's cookies, as for the browser's own downloads, even when the extension is switched off or the site is in
+the list left to the browser). A magnet link in a page works the same way.
+
 Small files, sites you exclude in the extension's pop-up, downloads that answer a posted form and links clicked with **Alt** held
 stay with the browser.
 
