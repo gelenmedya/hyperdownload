@@ -40,6 +40,17 @@ jobs:
           $zip = "hyperdownload-$v-${{ matrix.arch }}.zip"
           Compress-Archive -Path pack/* -DestinationPath $zip
           (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() + "  $zip" | Out-File -Encoding ascii "$zip.sha256"
+      # The browser extension as it is in the repository (with its key, so that it keeps its id while it is loaded by hand), its
+      # files at the top of the zip: rustyfiles' Settings > Add-ons puts it ready from here (addons.json names it with its SHA-256).
+      # Made once, with the x64 build.
+      - name: Zip the browser extension
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: |
+          $v = '${{ github.ref_name }}'.TrimStart('v')
+          $zip = "hyperdownload-$v-extension.zip"
+          Compress-Archive -Path extension/* -DestinationPath $zip
+          (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() + "  $zip" | Out-File -Encoding ascii "$zip.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.arch }}
