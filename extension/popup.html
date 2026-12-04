@@ -19,6 +19,10 @@
   textarea { width: 100%; box-sizing: border-box; height: 64px; background: transparent; color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 6px; font: 12px ui-monospace, monospace; resize: vertical; }
   input[type="checkbox"] { accent-color: var(--ember); width: 16px; height: 16px; }
   .hint { font-size: 11px; color: var(--dim); margin-top: 6px; }
+  .log { margin-top: 6px; max-height: 150px; overflow-y: auto; font-size: 12px; }
+  .log div { padding: 3px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .log span { color: var(--dim); }
+  .log .taken span { color: #4ade80; }
 </style>
 </head>
 <body>
@@ -32,6 +36,10 @@
   <div>Sites left to the browser (one per line)</div>
   <textarea id="excluded" placeholder="example.com"></textarea>
   <div class="hint">Hold Alt while clicking a link to let the browser download it.</div>
+</section>
+<section>
+  <div>Last downloads</div>
+  <div id="log" class="log"></div>
 </section>
 <script src="popup.js"></script>
 </body>

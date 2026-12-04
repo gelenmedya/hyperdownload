@@ -32,6 +32,28 @@ let altUntil = 0;
 const posted = new Map();
 const POSTED_MS = 120000;
 
+// How each download was decided, by its id. A download is held in onCreated and decided in onDeterminingFilename, and the two do
+// not come in a fixed order: when the hold landed AFTER the download had been given back to the browser, it stayed paused for
+// good, with nothing left to resume it (issue 1: a download that "just freezes").
+const settled = new Map();
+function settle(id, how) {
+  settled.set(id, how);
+  if (settled.size > 200) settled.delete(settled.keys().next().value);
+}
+
+// The last decisions, for the popup: whether a download was taken, or which rule left it to the browser (issue 1: "HyperDownload
+// catches nothing", and no way to see why short of opening the service worker's console). Kept on this computer only.
+const LOG_MAX = 20;
+async function note(item, what) {
+  try {
+    const { log } = await chrome.storage.local.get({ log: [] });
+    const site = hostOf(item.finalUrl || item.url);
+    const name = (item.filename || "").split(/[\\/]/).pop() || site || "download";
+    log.unshift({ at: Date.now(), name, site, what });
+    await chrome.storage.local.set({ log: log.slice(0, LOG_MAX) });
+  } catch {}
+}
+
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg && msg.alt) altUntil = Date.now() + 3000;
   if (msg && msg.ping) {
@@ -129,6 +151,12 @@ chrome.downloads.onCreated.addListener(async (item) => {
   } catch {
     // finished already, or not pausable: the decision below handles it
   }
+  // decided for the browser while the hold was on its way: the hold just made is taken off again
+  if (settled.get(item.id) === "browser") {
+    try {
+      await chrome.downloads.resume(item.id);
+    } catch {}
+  }
   if (HAS_DETERMINING) return;
   try {
     const [now] = await chrome.downloads.search({ id: item.id });
@@ -143,6 +171,9 @@ chrome.downloads.onCreated.addListener(async (item) => {
 async function decide(item) {
   const giveBack = async (why) => {
     console.debug(`HyperDownload: left to the browser (${why}): ${item.url}`);
+    settle(item.id, "browser");
+    // (a download that was never ours to take, as with the extension switched off, is not worth a line)
+    if (why !== "not taken") note(item, `left to the browser: ${why}`);
     try {
       await chrome.downloads.resume(item.id);
     } catch {}
@@ -172,6 +203,8 @@ async function decide(item) {
     size: size > 0 ? size : undefined,
   });
   if (!reply.ok) return giveBack(`HyperDownload: ${reply.error}`);
+  settle(item.id, "taken");
+  note(item, "taken by HyperDownload");
   // HyperDownload has it: the browser's own copy goes
   try {
     await chrome.downloads.cancel(item.id);
@@ -240,5 +273,6 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     userAgent: navigator.userAgent,
   });
   if (!reply.ok) console.debug(`HyperDownload: ${reply.error}`);
+  note({ url }, reply.ok ? "taken by HyperDownload (from the menu)" : `not taken from the menu: ${reply.error}`);
   badge(tabId, reply.ok ? "OK" : "!", reply.ok ? "#1a7f37" : "#c42b1c");
 });
