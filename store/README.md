@@ -30,6 +30,8 @@ What you get:
 • One file over many connections at once, paused and resumed where it stopped, also after a restart
 • Progress, pause and cancel in rustyfiles' Status Center, with the file in the folder you chose
 • Downloads that need you to be signed in still work: the site's cookies for that download go with it
+• Right-click a link, a picture, a video or an audio file and choose "Download with HyperDownload" to send just that one
+• The pop-up lists the last downloads and says why each was taken or left to the browser
 
 What stays with the browser:
 • Small files (you set the size)
@@ -73,7 +75,13 @@ To give HyperDownload the cookies of the download's own address, so that a downl
 - `storage`
 
 ```
-To keep the user's three settings: on/off, the size below which files stay with the browser, and the list of sites left to the browser.
+To keep the user's three settings (on/off, the size below which files stay with the browser, the list of sites left to the browser) and, on this computer only, the last 20 downloads with what was decided for each (file name, site name, taken or left to the browser), which the pop-up shows so that the user can see why a download was or was not taken.
+```
+
+- `contextMenus`
+
+```
+To add one entry, "Download with HyperDownload", to the right-click menu of links, images, video and audio, so that the user can send one chosen file to the download manager by hand.
 ```
 
 - `webRequest`

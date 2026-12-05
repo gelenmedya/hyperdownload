@@ -12,7 +12,8 @@ what it keeps. The extension's whole source is in [`extension/`](extension/) of 
 
 ## What it reads, and when
 
-Only when the browser starts a download that the extension takes over, it gives the HyperDownload program on your computer:
+Only when the browser starts a download that the extension takes over, or when you choose "Download with HyperDownload" in the
+right-click menu of a link, a picture, a video or an audio file, it gives the HyperDownload program on your computer:
 
 - the download's address, and the address it had reached after redirects;
 - the file name the browser suggested, and the file's size when the browser knows it;
@@ -29,7 +30,10 @@ a link stays with the browser; it reads nothing else from pages.
 
 Three settings, saved with the browser's own extension storage (which your browser may sync to your own account, if you use sync):
 whether taking over downloads is on, the size below which files stay with the browser, and the list of sites left to the browser.
-No history of downloads is kept by the extension.
+
+The last 20 downloads it decided about, so that its pop-up can show whether a download was taken or which rule left it to the
+browser: the file's name, the site's name and what was decided, with the time. This list stays on this computer (it is not synced),
+holds no addresses beyond the site's name and no cookies, and an older entry goes when a new one comes.
 
 ## What the HyperDownload program does with it
 
