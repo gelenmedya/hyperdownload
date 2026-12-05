@@ -14,8 +14,9 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 pub const HOST_NAME: &str = "com.gelenmedya.hyperdownload";
-/// The extension's id while it is loaded unpacked; the stores' ids join it once it is published.
-pub const EXTENSION_IDS: &[&str] = &["pbnficneolckhnkmpagjimjbhjahcepa"];
+/// The extension's ids: while it is loaded unpacked, and as the Chrome Web Store's item (made 2026-12-05; the store signs it
+/// with its own key, which gives it another id).
+pub const EXTENSION_IDS: &[&str] = &["pbnficneolckhnkmpagjimjbhjahcepa", "leelanjmdoobhhnljlciednenkgkbjjd"];
 /// The ProgID of `.torrent` files opened with HyperDownload, and of magnet links.
 pub const TORRENT_PROGID: &str = "HyperDownload.Torrent";
 pub const MAGNET_PROGID: &str = "HyperDownload.Magnet";
