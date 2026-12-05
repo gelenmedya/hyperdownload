@@ -50,10 +50,13 @@ function browser({ holdDelay, hostAnswers, stored }) {
       search: async ({ id }) => [{ id, state: state.get(id) }],
     },
     contextMenus: { removeAll() {}, create() {}, onClicked: { addListener() {} } },
-    action: { setBadgeBackgroundColor() {}, setBadgeText() {} },
+    // (issue 9: what the toolbar badge said, for the check after the cases)
+    action: { setBadgeBackgroundColor() {}, setBadgeText({ text }) { if (text) BADGES.add(text); } },
   };
   return { chrome, state, listeners, local };
 }
+
+const BADGES = new Set();
 
 async function run(name, { holdDelay, item, hostAnswers = () => ({ ok: true }), stored = {} }, expect) {
   const b = browser({ holdDelay, hostAnswers, stored });
@@ -89,7 +92,11 @@ async function run(name, { holdDelay, item, hostAnswers = () => ({ ok: true }), 
     results.push(await run(`an excluded site's file runs on in the browser (${speed})`, { holdDelay, item: big, stored: { excluded: ["example.com"] } }, { state: "in_progress", said: "left to the browser: site left" }));
   }
   results.push(await run("switched off, nothing is held or noted", { holdDelay: 1, item: big, stored: { enabled: false } }, { state: "in_progress", said: "undefined" }));
-  const failed = results.filter((r) => !r).length;
+  let failed = results.filter((r) => !r).length;
+  // issue 9: a taken file says OK on the badge, one HyperDownload refused says !
+  const badged = BADGES.has("OK") && BADGES.has("!");
+  console.log(`${badged ? "ok  " : "FAIL"} the badge says OK for a taken file and ! for a refused one: ${[...BADGES].join(" ")}`);
+  if (!badged) failed++;
   console.log(failed ? `${failed} of ${results.length} failed` : `all ${results.length} passed`);
   process.exit(failed ? 1 : 0);
 })();

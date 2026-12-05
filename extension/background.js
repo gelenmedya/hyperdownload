@@ -202,9 +202,15 @@ async function decide(item) {
     userAgent: navigator.userAgent,
     size: size > 0 ? size : undefined,
   });
-  if (!reply.ok) return giveBack(`HyperDownload: ${reply.error}`);
+  // (issue 9: "no feedback of any kind that the download actually started": the toolbar button's badge says it, as it does for
+  // the right-click entry; a failure of HyperDownload's own shows too, the download then going on in the browser)
+  if (!reply.ok) {
+    badge(-1, "!", "#c42b1c");
+    return giveBack(`HyperDownload: ${reply.error}`);
+  }
   settle(item.id, "taken");
   note(item, "taken by HyperDownload");
+  badge(-1, "OK", "#1a7f37");
   // HyperDownload has it: the browser's own copy goes
   try {
     await chrome.downloads.cancel(item.id);
