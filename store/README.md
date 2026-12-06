@@ -11,7 +11,7 @@ extension). That id has to be added to `EXTENSION_IDS` in `crates/hyperdownload/
 
 ## Store listing
 
-- **Package:** `dist/hyperdownload-extension-0.1.0.zip`
+- **Package:** `dist/hyperdownload-extension-0.2.0.zip`
 - **Language:** English
 - **Category:** Tools
 - **Icon:** in the package (128 px)
