@@ -58,12 +58,14 @@ function browser({ holdDelay, hostAnswers, stored }) {
 
 const BADGES = new Set();
 
-async function run(name, { holdDelay, item, hostAnswers = () => ({ ok: true }), stored = {} }, expect) {
+async function run(name, { holdDelay, item, hostAnswers = () => ({ ok: true }), stored = {}, picked }, expect) {
   const b = browser({ holdDelay, hostAnswers, stored });
   const context = { chrome: b.chrome, console: { debug() {} }, navigator: { userAgent: "test" }, URL, setTimeout, Date, Map, Promise, Object, String, JSON };
   vm.createContext(context);
   vm.runInContext(source, context);
   b.state.set(item.id, "in_progress");
+  // (issue 12: alt.js told the addresses under the pointer when the menu opened)
+  if (picked) for (const f of b.listeners.message) f({ picked }, {}, () => {});
   for (const f of b.listeners.created) f(item);
   for (const f of b.listeners.determining) f(item, () => {});
   await new Promise((r) => setTimeout(r, 250));
@@ -91,6 +93,9 @@ async function run(name, { holdDelay, item, hostAnswers = () => ({ ok: true }), 
     );
     results.push(await run(`an excluded site's file runs on in the browser (${speed})`, { holdDelay, item: big, stored: { excluded: ["example.com"] } }, { state: "in_progress", said: "left to the browser: site left" }));
   }
+  // issue 12: "Save image as..." on a big (or unsized) file keeps the browser's own Save window
+  results.push(await run("a right-clicked address runs on in the browser", { holdDelay: 1, item: big, picked: [big.url] }, { state: "in_progress", said: "left to the browser: Save as" }));
+  results.push(await run("another address is still taken after a right-click", { holdDelay: 1, item: big, picked: ["https://example.com/other.zip"] }, { state: "cancelled", said: "taken by HyperDownload" }));
   results.push(await run("switched off, nothing is held or noted", { holdDelay: 1, item: big, stored: { enabled: false } }, { state: "in_progress", said: "undefined" }));
   let failed = results.filter((r) => !r).length;
   // issue 9: a taken file says OK on the badge, one HyperDownload refused says !

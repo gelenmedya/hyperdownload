@@ -19,6 +19,8 @@
 // The browser keeps the download when:
 //   - the extension is switched off (its popup), or the site is in the list left to the browser,
 //   - the link was clicked with Alt held (alt.js tells this script),
+//   - the person right-clicked this very address and the download follows: "Save image as...", "Save link as..." and the like
+//     (issue 12: the browser asks "Save as" for them, and a download taken here never gets that window),
 //   - the file is known to be smaller than the size set in the popup,
 //   - it is not http or https (blob:, data:, a file made by the page itself), or this extension started it,
 //   - it answered a form that was posted (the server wants that form again, which HyperDownload cannot send),
@@ -56,6 +58,8 @@ async function note(item, what) {
 
 chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   if (msg && msg.alt) altUntil = Date.now() + 3000;
+  if (msg && msg.picked) rememberPicked(msg.picked);
+  if (msg && msg.unpicked) rememberPicked([]);
   if (msg && msg.ping) {
     send({ type: "ping" }).then(reply);
     return true;
@@ -71,6 +75,36 @@ chrome.webRequest.onBeforeRequest.addListener(
   },
   { urls: ["http://*/*", "https://*/*"], types: ["main_frame", "sub_frame"] }
 );
+
+// Issue 12: "Save image as..." / "Save link as..." made the browser ask "Save as", and with this extension on, no window came: the
+// download was taken here (a picture of unknown size, or over the size set in the popup) and went to HyperDownload's folder.
+// Chromium tells an extension nothing about it: the download's "ask where to save" flag (its target disposition) is not in the
+// chrome.downloads API, and answering onDeterminingFilename with no suggestion leaves that flag alone (checked in
+// download_target_determiner.cc: the prompt reason comes from the disposition before the extensions are asked, and an empty
+// suggestion changes neither it nor the conflict action). So the best signal is the person's own right-click: alt.js sends the
+// addresses under the pointer when the menu opens, and a download of one of them within a couple of minutes is left to the
+// browser. The cost: choosing "Download with HyperDownload" never reaches here (no browser download), but a link right-clicked
+// and then opened by another way within that time is also left to the browser; alt.js drops the note at the next left click.
+// Kept in storage.session, as the worker may sleep while the menu is open.
+const PICKED_MS = 120000;
+let pickedMem = { urls: [], at: 0 };
+async function rememberPicked(urls) {
+  pickedMem = { urls: urls.filter((u) => typeof u === "string").slice(0, 4), at: Date.now() };
+  try {
+    if (chrome.storage.session) await chrome.storage.session.set({ picked: pickedMem });
+  } catch {}
+}
+async function wasPicked(...urls) {
+  let p = pickedMem;
+  try {
+    if (chrome.storage.session) p = (await chrome.storage.session.get({ picked: p })).picked || p;
+  } catch {}
+  if (!p.urls.length || Date.now() - p.at > PICKED_MS) return false;
+  const hit = urls.some((u) => u && p.urls.includes(u.split("#")[0]));
+  // one right-click, one download
+  if (hit) rememberPicked([]);
+  return hit;
+}
 
 function wasPosted(...urls) {
   return urls.some((u) => {
@@ -186,6 +220,7 @@ async function decide(item) {
     altUntil = 0;
     return giveBack("Alt was held");
   }
+  if (await wasPicked(url, finalUrl)) return giveBack("Save as picked");
   if (excludedHost(hostOf(url), s.excluded) || excludedHost(hostOf(finalUrl), s.excluded)) return giveBack("site left to the browser");
   if (wasPosted(url, finalUrl)) return giveBack("it answered a form");
   const size = item.totalBytes > 0 ? item.totalBytes : item.fileSize;
