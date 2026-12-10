@@ -67,7 +67,8 @@ add-on (Firefox forgets it when it closes):
 
 1. Install HyperDownload from rustyfiles, then run `hyperdownload --register` once: Firefox needs its own entry for the program
    (Chrome and Edge are told by rustyfiles, Firefox is told by this command).
-2. Make the package: `python tools/pack_extension.py --firefox` gives `dist/hyperdownload-firefox-<version>.zip`.
+2. Download `hyperdownload-<version>-firefox.zip` from the [latest release](https://github.com/gelenmedya/hyperdownload/releases/latest)
+   (or make it yourself: `python tools/pack_extension.py --firefox` gives `dist/hyperdownload-firefox-<version>.zip`).
 3. Open `about:debugging#/runtime/this-firefox`, click **Load Temporary Add-on...** and choose that zip.
 
 What is different in Firefox: it has no hook that holds a download until its name is known, so HyperDownload takes a download
