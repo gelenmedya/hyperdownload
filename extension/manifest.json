@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "HyperDownload",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Hands your browser's downloads to HyperDownload, the download manager of rustyfiles: many connections, pause and resume.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAu6DQmMW+xkI8UK+bQkVVJAH85D/XIdpXRgrkoKPXu8oNDhOd256i8OLl6puUhGuz1QhaiiaRK8CE1/UfiGRt5vMQr1kTHZNnRy9/EvbRl2S5KPWtlXlAHJZ+kgqZiGt6fgaGZhT8bfWhJ7YqrVJyXHbBaxXGjc0P4H1WxIMrWGIDqVZNVtFBLbZDgNyEtLqpvGdpRF3X7vBgYwxy0xTmDzy8m5LAtfd9vWfECSHJRtNcBwpsbKqh5zXcKrZiBUBeDfeTshWMmpp6hjNApZwO7JZkUkfImVl+iGF8S0FelSpOcMuK3QIkYvFv7zerVTb6aoc5TfBxz8/NPxygCpwYYwIDAQAB",
   "icons": {
