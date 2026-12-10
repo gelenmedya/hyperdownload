@@ -51,6 +51,17 @@ jobs:
           $zip = "hyperdownload-$v-extension.zip"
           Compress-Archive -Path extension/* -DestinationPath $zip
           (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() + "  $zip" | Out-File -Encoding ascii "$zip.sha256"
+      # The same extension for Firefox (an event page and its gecko id in place of the service worker and the key), loaded by hand from
+      # about:debugging until it is on addons.mozilla.org (README, "The browser extension for Firefox"; Discord, 2026-12-10).
+      - name: Zip the Firefox extension
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: |
+          $v = '${{ github.ref_name }}'.TrimStart('v')
+          python tools/pack_extension.py --firefox
+          $zip = "hyperdownload-$v-firefox.zip"
+          Move-Item "dist/hyperdownload-firefox-$v.zip" $zip
+          (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() + "  $zip" | Out-File -Encoding ascii "$zip.sha256"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.arch }}
