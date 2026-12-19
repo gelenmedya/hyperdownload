@@ -113,6 +113,25 @@ function wasPosted(...urls) {
   });
 }
 
+// Issue 25: repeated taps on the same download button sent the same link to HyperDownload again and again. A link taken a
+// moment ago is not sent again, and the browser's extra download is cancelled like one taken. Kept in memory, as the window is
+// shorter than the worker's idle life.
+// shortcut: a deliberate second download of the same link within DUPLICATE_MS is dropped too; ask (or key on more) if wanted.
+const DUPLICATE_MS = 10000;
+let recent = [];
+function reserve(...urls) {
+  const now = Date.now();
+  recent = recent.filter((r) => now - r.at < DUPLICATE_MS);
+  const keys = urls.filter((u, i, a) => u && a.indexOf(u) === i);
+  if (recent.some((r) => r.urls.some((u) => keys.includes(u)))) return null;
+  const held = { urls: keys, at: now };
+  recent.push(held);
+  return held;
+}
+function release(held) {
+  recent = recent.filter((r) => r !== held);
+}
+
 async function settings() {
   return Object.assign({}, DEFAULTS, await chrome.storage.sync.get(DEFAULTS));
 }
@@ -212,6 +231,12 @@ async function decide(item) {
       await chrome.downloads.resume(item.id);
     } catch {}
   };
+  const erase = async () => {
+    try {
+      await chrome.downloads.cancel(item.id);
+      await chrome.downloads.erase({ id: item.id });
+    } catch {}
+  };
   const s = await settings();
   const url = item.url;
   const finalUrl = item.finalUrl || item.url;
@@ -225,6 +250,13 @@ async function decide(item) {
   if (wasPosted(url, finalUrl)) return giveBack("it answered a form");
   const size = item.totalBytes > 0 ? item.totalBytes : item.fileSize;
   if (size > 0 && size < s.minMb * 1024 * 1024) return giveBack("small file");
+  const held = reserve(url, finalUrl);
+  if (!held) {
+    settle(item.id, "taken");
+    note(item, "already downloading (same link tapped again)");
+    badge(-1, "OK", "#1a7f37");
+    return erase();
+  }
 
   const name = (item.filename || "").split(/[\\/]/).pop();
   const reply = await send({
@@ -240,6 +272,7 @@ async function decide(item) {
   // (issue 9: "no feedback of any kind that the download actually started": the toolbar button's badge says it, as it does for
   // the right-click entry; a failure of HyperDownload's own shows too, the download then going on in the browser)
   if (!reply.ok) {
+    release(held);
     badge(-1, "!", "#c42b1c");
     return giveBack(`HyperDownload: ${reply.error}`);
   }
@@ -247,10 +280,7 @@ async function decide(item) {
   note(item, "taken by HyperDownload");
   badge(-1, "OK", "#1a7f37");
   // HyperDownload has it: the browser's own copy goes
-  try {
-    await chrome.downloads.cancel(item.id);
-    await chrome.downloads.erase({ id: item.id });
-  } catch {}
+  await erase();
 }
 
 // the decision, before the browser settles the file's place ("Save as" waits for it: returning true holds it)
@@ -306,6 +336,11 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   if (!url) return badge(tabId, "!", "#c42b1c");
   const referer = info.frameUrl || info.pageUrl || (tab && tab.url) || "";
   const web = /^https?:/i.test(url);
+  const held = reserve(url);
+  if (!held) {
+    note({ url }, "already downloading (same link tapped again)");
+    return badge(tabId, "OK", "#1a7f37");
+  }
   const reply = await send({
     type: "add",
     url,
@@ -313,7 +348,10 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     cookie: web ? (await cookieHeader(url, !!(tab && tab.incognito), tab && tab.cookieStoreId)) || undefined : undefined,
     userAgent: navigator.userAgent,
   });
-  if (!reply.ok) console.debug(`HyperDownload: ${reply.error}`);
+  if (!reply.ok) {
+    release(held);
+    console.debug(`HyperDownload: ${reply.error}`);
+  }
   note({ url }, reply.ok ? "taken by HyperDownload (from the menu)" : `not taken from the menu: ${reply.error}`);
   badge(tabId, reply.ok ? "OK" : "!", reply.ok ? "#1a7f37" : "#c42b1c");
 });

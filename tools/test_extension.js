@@ -75,6 +75,26 @@ async function run(name, { holdDelay, item, hostAnswers = () => ({ ok: true }), 
   return ok;
 }
 
+async function runTaps(name, answer, expect, gap = 0) {
+  let adds = 0;
+  const b = browser({ holdDelay: 1, hostAnswers: (msg) => answer(++adds, msg) });
+  const context = { chrome: b.chrome, console: { debug() {} }, navigator: { userAgent: "test" }, URL, setTimeout, Date, Map, Promise, Object, String, JSON };
+  vm.createContext(context);
+  vm.runInContext(source, context);
+  const items = [1, 2].map((id) => ({ id, url: "https://example.com/tap.zip", finalUrl: "https://example.com/tap.zip", filename: "tap.zip", totalBytes: 50 << 20 }));
+  for (const item of items) {
+    if (gap) await new Promise((r) => setTimeout(r, gap));
+    b.state.set(item.id, "in_progress");
+    for (const f of b.listeners.created) f(item);
+    for (const f of b.listeners.determining) f(item, () => {});
+  }
+  await new Promise((r) => setTimeout(r, 250));
+  const got = { states: items.map((i) => b.state.get(i.id)), adds };
+  const ok = expect(got);
+  console.log(`${ok ? "ok  " : "FAIL"} ${name}: ${got.states.join()}, sent ${got.adds}`);
+  return ok;
+}
+
 (async () => {
   const big = { id: 1, url: "https://example.com/big.zip", finalUrl: "https://example.com/big.zip", filename: "big.zip", totalBytes: 50 << 20 };
   const small = { id: 2, url: "https://example.com/small.txt", finalUrl: "https://example.com/small.txt", filename: "small.txt", totalBytes: 2000 };
@@ -97,6 +117,8 @@ async function run(name, { holdDelay, item, hostAnswers = () => ({ ok: true }), 
   results.push(await run("a right-clicked address runs on in the browser", { holdDelay: 1, item: big, picked: [big.url] }, { state: "in_progress", said: "left to the browser: Save as" }));
   results.push(await run("another address is still taken after a right-click", { holdDelay: 1, item: big, picked: ["https://example.com/other.zip"] }, { state: "cancelled", said: "taken by HyperDownload" }));
   results.push(await run("switched off, nothing is held or noted", { holdDelay: 1, item: big, stored: { enabled: false } }, { state: "in_progress", said: "undefined" }));
+  results.push(await runTaps("a repeated tap is not sent again", () => ({ ok: true }), (got) => got.states.join() === "cancelled,cancelled" && got.adds === 1));
+  results.push(await runTaps("a failed tap can be tried again", (n) => (n === 1 ? { ok: false, error: "not running" } : { ok: true }), (got) => got.states.join() === "in_progress,cancelled" && got.adds === 2, 100));
   let failed = results.filter((r) => !r).length;
   // issue 9: a taken file says OK on the badge, one HyperDownload refused says !
   const badged = BADGES.has("OK") && BADGES.has("!");
