@@ -24,7 +24,7 @@ function makeI18n(locale) {
       for (const [name, def] of Object.entries(entry.placeholders || {})) {
         const m = /^\$(\d+)$/.exec(def.content || "");
         const val = m ? String(list[Number(m[1]) - 1] ?? "") : String(def.content ?? "");
-        msg = msg.replace(new RegExp(`\\$${name}\\$`, "gi"), val);
+        msg = msg.replace(new RegExp(`\\$${name}\\$`, "gi"), () => val);
       }
       return msg;
     },
@@ -132,6 +132,9 @@ function checkLocales() {
       if (wantPh.join(",") !== gotPh.join(",")) problems.push(`${loc}.${k}: placeholder mismatch (${gotPh.join(",")} != ${wantPh.join(",")})`);
       for (const ph of gotPh) {
         if (!new RegExp(`\\$${ph}\\$`, "i").test(entry.message)) problems.push(`${loc}.${k}: unused placeholder $${ph}$`);
+        const wantContent = base[k].placeholders[ph] && base[k].placeholders[ph].content;
+        const gotContent = entry.placeholders[ph] && entry.placeholders[ph].content;
+        if (gotContent !== wantContent) problems.push(`${loc}.${k}: placeholder ${ph} content mismatch (${gotContent} != ${wantContent})`);
       }
     }
   }

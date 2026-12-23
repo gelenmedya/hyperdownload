@@ -1,6 +1,6 @@
 {
   "extDescription": {
-    "message": "브라우저 다운로드를 rustyfiles의 다운로드 관리자 HyperDownload로 넘겨 다중 연결과 일시 중지/다시 시작을 지원합니다."
+    "message": "브라우저 다운로드를 rustyfiles의 다운로드 관리자 HyperDownload로 넘겨 다중 연결, 일시 중지, 다시 시작을 지원해요."
   },
   "takeOverDownloads": {
     "message": "다운로드 넘겨받기"
@@ -33,7 +33,7 @@
     }
   },
   "stateNotConnected": {
-    "message": "연결되지 않았어요: rustyfiles에서 HyperDownload를 설치해 주세요 (설정 › 애드온)"
+    "message": "연결되지 않음: rustyfiles에서 HyperDownload를 설치해 주세요 (설정 › 애드온)"
   },
   "contextMenuDownload": {
     "message": "HyperDownload로 다운로드"
@@ -51,7 +51,7 @@
     "message": "HyperDownload로 받음 (메뉴)"
   },
   "logNotTakenFromMenu": {
-    "message": "메뉴에서 받지 못함: $ERROR$",
+    "message": "받지 못함 (메뉴): $ERROR$",
     "placeholders": {
       "error": {
         "content": "$1",

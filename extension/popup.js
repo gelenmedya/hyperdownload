@@ -3,7 +3,7 @@ const $ = (id) => document.getElementById(id);
 const t = (key, subs, fallback = "") => (chrome.i18n && chrome.i18n.getMessage(key, subs)) || fallback;
 
 if (chrome.i18n && chrome.i18n.getUILanguage) {
-  document.documentElement.lang = chrome.i18n.getUILanguage();
+  document.documentElement.lang = chrome.i18n.getUILanguage().replace(/_/g, "-");
 }
 for (const el of document.querySelectorAll("[data-i18n]")) {
   const text = t(el.dataset.i18n);
