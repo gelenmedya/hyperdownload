@@ -88,6 +88,10 @@ const METHODS: &[&str] = &[
     "hd.choices",
     "hd.choose",
     "hd.streamUrl",
+    "hd.videoTools",
+    "hd.videoSetup",
+    "hd.videoRemove",
+    "hd.videoInfo",
 ];
 
 fn param_gid(params: &[Value], i: usize) -> Result<u64, Fail> {
@@ -115,6 +119,17 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
             }
             if !(uri.starts_with("http://") || uri.starts_with("https://")) {
                 return Err(bad("only http, https and magnet links"));
+            }
+            // HyperDownload's own: a video site's page, fetched by yt-dlp with one of hd.videoInfo's choices
+            if let Some(choice) = opt_str(options, "hd-video") {
+                if !hub.video_tools.ready() {
+                    return Err(bad("video sites are off"));
+                }
+                if crate::video::selector(&choice, hub.video_tools.has_ffmpeg()).is_none() {
+                    return Err(bad(format!("not a choice: {choice}")));
+                }
+                let _ = hub::ensure_dir(&dir);
+                return Ok(json!(gid_text(hub.add_video(uri, choice, dir))));
             }
             // aria2's "header" option: ["Cookie: …", "User-Agent: …"]
             let mut cookie = None;
@@ -158,6 +173,7 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
             let gid = param_gid(params, 0)?;
             match hub::named(gid) {
                 Named::Http(g) => hub.http(g).ok_or_else(|| bad("no such download"))?.pause(),
+                Named::Video(g) => hub.video(g).ok_or_else(|| bad("no such download"))?.pause(),
                 Named::Torrent(id) => hub.torrent.pause_torrent(id).await.map_err(|e| bad(e.to_string()))?,
                 Named::Adding(key) => match hub.torrent.resolved(key) {
                     Some(id) => hub.torrent.pause_torrent(id).await.map_err(|e| bad(e.to_string()))?,
@@ -175,6 +191,7 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
             }
             match hub::named(gid) {
                 Named::Http(g) => hub.http(g).ok_or_else(|| bad("no such download"))?.resume(),
+                Named::Video(g) => hub.video(g).ok_or_else(|| bad("no such download"))?.resume(),
                 Named::Torrent(id) => hub.torrent.start_torrent(id).await.map_err(|e| bad(e.to_string()))?,
                 Named::Adding(key) => match hub.torrent.resolved(key) {
                     Some(id) => hub.torrent.start_torrent(id).await.map_err(|e| bad(e.to_string()))?,
@@ -192,6 +209,7 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
             match hub::named(gid) {
                 // (an HTTP download's unfinished file goes; a finished file stays, as in aria2)
                 Named::Http(g) => hub.http(g).ok_or_else(|| bad("no such download"))?.cancel(),
+                Named::Video(g) => hub.video(g).ok_or_else(|| bad("no such download"))?.cancel(),
                 Named::Torrent(id) => {
                     hub.torrent.remove(id, false).await.map_err(|e| bad(e.to_string()))?;
                 }
@@ -291,6 +309,27 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
             let Named::Torrent(id) = hub::named(gid) else { return Err(bad("only a torrent's files stream")) };
             Ok(json!(format!("{}?token={}", hub.torrent.stream_url(id, file - 1), hub.token)))
         }
+        // ---- video sites (yt-dlp): off until hd.videoSetup has fetched the tools
+        // {ytdlp: version or null, ffmpeg, setup: "idle" | "working" | "failed", step, bytes, error}
+        "hd.videoTools" => Ok(hub.video_tools.status()),
+        "hd.videoSetup" => {
+            hub.video_tools.setup_in_background();
+            Ok(json!("OK"))
+        }
+        "hd.videoRemove" => {
+            if hub.videos().iter().any(|(_, v)| matches!(v.status().phase, Phase::Starting | Phase::Running)) {
+                return Err(bad("a video is still downloading"));
+            }
+            hub.video_tools.remove().map_err(|e| bad(format!("{e:#}")))?;
+            Ok(json!("OK"))
+        }
+        // [url] -> {title, site, duration, thumbnail, choices: [{id, kind, height | ext, size}]}
+        "hd.videoInfo" => {
+            let url = params.first().and_then(Value::as_str).map(str::trim).filter(|u| u.starts_with("http://") || u.starts_with("https://")).ok_or_else(|| bad("an http or https address is needed"))?.to_string();
+            let tools = hub.video_tools.clone();
+            tools.update_now_and_then();
+            tokio::task::spawn_blocking(move || tools.info(&url)).await.map_err(|e| bad(e.to_string()))?.map_err(|e| bad(format!("{e:#}")))
+        }
         _ => Err((1, format!("No such method: {method}"))),
     }
 }
@@ -300,7 +339,7 @@ fn torrent_hash(hub: &Hub, gid: u64) -> Option<String> {
     let id = match hub::named(gid) {
         Named::Torrent(id) => id,
         Named::Adding(key) => hub.torrent.resolved(key)?,
-        Named::Http(_) => return None,
+        Named::Http(_) | Named::Video(_) => return None,
     };
     hub.torrent.view(id, false).map(|t| t.info_hash)
 }
@@ -324,6 +363,7 @@ fn window(list: Vec<Value>, params: &[Value]) -> Value {
 /// Every download, as tellStatus answers.
 fn all(hub: &Hub) -> Vec<Value> {
     let mut out: Vec<Value> = hub.http_jobs().into_iter().map(|(gid, d, dir)| http_status(gid, &d.status(), &d.url(), &dir, d.target())).collect();
+    out.extend(hub.videos().iter().map(|(gid, v)| video_status(*gid, v)));
     for e in hub.ended() {
         let s = hd_engine::Status { phase: e.phase.clone(), name: e.target.as_ref().and_then(|t| t.file_name()).map(|n| n.to_string_lossy().into_owned()), total: None, done: 0, speed: 0, connections: 0, resumable: false, segments: Vec::new() };
         out.push(http_status(e.gid, &s, &e.url, &e.dir, e.target.clone()));
@@ -349,6 +389,10 @@ fn status_of(hub: &Hub, gid: u64) -> Option<Value> {
     match hub::named(gid) {
         Named::Http(g) => match hub.http(g) {
             Some(d) => Some(http_status(g, &d.status(), &d.url(), &hub.http_dir(g).unwrap_or_default(), d.target())),
+            None => all(hub).into_iter().find(|s| s["gid"] == gid_text(g)),
+        },
+        Named::Video(g) => match hub.video(g) {
+            Some(v) => Some(video_status(g, &v)),
             None => all(hub).into_iter().find(|s| s["gid"] == gid_text(g)),
         },
         Named::Torrent(id) => hub.torrent.view(id, true).map(|t| with_map(hub, id, torrent_status(hub, &t))),
@@ -389,6 +433,13 @@ fn http_status(gid: u64, s: &hd_engine::Status, url: &str, dir: &std::path::Path
         // the pieces, each [start, end, written, a connection on it]: the progress bar's segments (at most 64; more are merged)
         "hdSegments": segments_json(&s.segments),
     })
+}
+
+/// A video's status: an HTTP download's, of one file, with its own kind.
+fn video_status(gid: u64, v: &crate::video::VideoJob) -> Value {
+    let mut s = http_status(gid, &v.status(), &v.url, &v.dir, v.target());
+    s["hdKind"] = json!("video");
+    s
 }
 
 /// [`http_status`]'s segments, at most [`MAX_SEGMENTS`]: neighbours are merged when there are more (their written bytes added, active

@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 /// its key. An HTTP download's GID is a plain counter.
 pub const TORRENT: u64 = 0x7470 << 48;
 pub const ADDING: u64 = 0x6164 << 48;
+/// A video site's download through yt-dlp ([`crate::video`]).
+pub const VIDEO: u64 = 0x7664 << 48;
 const KIND: u64 = 0xffff << 48;
 
 pub fn gid_text(gid: u64) -> String {
@@ -30,12 +32,14 @@ pub enum Named {
     Http(u64),
     Torrent(usize),
     Adding(u64),
+    Video(u64),
 }
 
 pub fn named(gid: u64) -> Named {
     match gid & KIND {
         TORRENT => Named::Torrent((gid & !KIND) as usize),
         ADDING => Named::Adding(gid & !KIND),
+        VIDEO => Named::Video(gid),
         _ => Named::Http(gid),
     }
 }
@@ -58,6 +62,9 @@ struct Listed {
     status: String,
     #[serde(default)]
     error: Option<String>,
+    /// A video site's download: the choice it was made with (its GID carries [`VIDEO`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    video: Option<String>,
 }
 
 pub struct Hub {
@@ -69,6 +76,9 @@ pub struct Hub {
     /// What happens to a torrent after it has finished: how long it seeds.
     pub seeding: Arc<Seeding>,
     http: Mutex<Vec<HttpJob>>,
+    /// yt-dlp and ffmpeg, once video sites are turned on.
+    pub video_tools: Arc<crate::video::Tools>,
+    videos: Mutex<Vec<(u64, crate::video::VideoJob)>>,
     /// HTTP downloads that ended in an earlier run (they have no `Download` any more): shown until cleared.
     ended: Mutex<Vec<EndedJob>>,
     next: AtomicU64,
@@ -94,7 +104,8 @@ pub struct EndedJob {
 impl Hub {
     pub fn new(token: String, data: PathBuf, downloads: PathBuf, torrent: Arc<Engine>) -> Hub {
         let seeding = Seeding::new(torrent.clone(), &data);
-        let hub = Hub { token, data, downloads, torrent, seeding, http: Mutex::new(Vec::new()), ended: Mutex::new(Vec::new()), next: AtomicU64::new(1), saved: Mutex::new(Vec::new()) };
+        let video_tools = crate::video::Tools::new(data.join("video"));
+        let hub = Hub { token, data, downloads, torrent, seeding, http: Mutex::new(Vec::new()), video_tools, videos: Mutex::new(Vec::new()), ended: Mutex::new(Vec::new()), next: AtomicU64::new(1), saved: Mutex::new(Vec::new()) };
         hub.restore();
         hub
     }
@@ -109,7 +120,20 @@ impl Hub {
         let Ok(list) = serde_json::from_slice::<Vec<Listed>>(&bytes) else { return };
         let mut top = 0;
         for l in list {
-            top = top.max(l.gid);
+            // (a video's GID carries its kind in the high bits: the counter is the rest)
+            top = top.max(l.gid & !KIND);
+            if let Some(choice) = l.video.clone() {
+                match l.status.as_str() {
+                    "paused" | "active" => {
+                        let job = crate::video::VideoJob::paused(self.video_tools.clone(), l.url, choice, l.dir, l.target);
+                        self.videos.lock().unwrap().push((l.gid, job));
+                    }
+                    "removed" => {}
+                    "complete" => self.ended.lock().unwrap().push(EndedJob { gid: l.gid, url: l.url, dir: l.dir, target: l.target.clone(), phase: Phase::Done(l.target.unwrap_or_default()) }),
+                    _ => self.ended.lock().unwrap().push(EndedJob { gid: l.gid, url: l.url, dir: l.dir, target: l.target, phase: Phase::Failed(l.error.unwrap_or_else(|| "the download was not finished".into())) }),
+                }
+                continue;
+            }
             let resumable = l.target.as_deref().map(state_of).filter(|s| s.exists());
             match (l.status.as_str(), resumable) {
                 ("paused" | "active", Some(state)) => {
@@ -142,7 +166,16 @@ impl Hub {
                 Phase::Cancelled => ("removed", None),
                 _ => ("paused", None),
             };
-            list.push(Listed { gid: j.gid, url: j.download.url(), dir: j.dir.clone(), target: j.download.target(), status: status.into(), error });
+            list.push(Listed { gid: j.gid, url: j.download.url(), dir: j.dir.clone(), target: j.download.target(), status: status.into(), error, video: None });
+        }
+        for (gid, v) in self.videos.lock().unwrap().iter() {
+            let (status, error) = match &v.status().phase {
+                Phase::Done(_) => ("complete", None),
+                Phase::Failed(e) => ("error", Some(e.clone())),
+                Phase::Cancelled => ("removed", None),
+                _ => ("paused", None),
+            };
+            list.push(Listed { gid: *gid, url: v.url.clone(), dir: v.dir.clone(), target: v.target(), status: status.into(), error, video: Some(v.choice.clone()) });
         }
         for e in self.ended.lock().unwrap().iter() {
             let (status, error) = match &e.phase {
@@ -150,7 +183,8 @@ impl Hub {
                 Phase::Failed(m) => ("error", Some(m.clone())),
                 _ => ("removed", None),
             };
-            list.push(Listed { gid: e.gid, url: e.url.clone(), dir: e.dir.clone(), target: e.target.clone(), status: status.into(), error });
+            let video = (e.gid & KIND == VIDEO).then(String::new);
+            list.push(Listed { gid: e.gid, url: e.url.clone(), dir: e.dir.clone(), target: e.target.clone(), status: status.into(), error, video });
         }
         if let Ok(bytes) = serde_json::to_vec_pretty(&list) {
             // The timer asks every five seconds, also while nothing is being downloaded: the same list was written over the file
@@ -176,6 +210,22 @@ impl Hub {
         gid
     }
 
+    pub fn add_video(&self, url: String, choice: String, dir: PathBuf) -> u64 {
+        let gid = VIDEO | self.next.fetch_add(1, Ordering::SeqCst);
+        let job = crate::video::VideoJob::start(self.video_tools.clone(), url, choice, dir);
+        self.videos.lock().unwrap().push((gid, job));
+        self.save();
+        gid
+    }
+
+    pub fn video(&self, gid: u64) -> Option<crate::video::VideoJob> {
+        self.videos.lock().unwrap().iter().find(|(g, _)| *g == gid).map(|(_, v)| v.clone())
+    }
+
+    pub fn videos(&self) -> Vec<(u64, crate::video::VideoJob)> {
+        self.videos.lock().unwrap().clone()
+    }
+
     pub fn http(&self, gid: u64) -> Option<Download> {
         self.http.lock().unwrap().iter().find(|j| j.gid == gid).map(|j| j.download.clone())
     }
@@ -194,6 +244,18 @@ impl Hub {
 
     /// Forgets a download that has ended (aria2's removeDownloadResult). False when it is still going.
     pub fn forget(&self, gid: u64) -> bool {
+        {
+            let mut videos = self.videos.lock().unwrap();
+            if let Some(i) = videos.iter().position(|(g, _)| *g == gid) {
+                if matches!(videos[i].1.status().phase, Phase::Done(_) | Phase::Failed(_) | Phase::Cancelled) {
+                    videos.remove(i);
+                    drop(videos);
+                    self.save();
+                    return true;
+                }
+                return false;
+            }
+        }
         let mut http = self.http.lock().unwrap();
         if let Some(i) = http.iter().position(|j| j.gid == gid) {
             if matches!(http[i].download.status().phase, Phase::Done(_) | Phase::Failed(_) | Phase::Cancelled) {

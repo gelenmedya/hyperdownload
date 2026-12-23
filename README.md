@@ -41,6 +41,13 @@ HyperDownload is an add-on: it comes through rustyfiles and needs it.
   `"complete"`. A torrent stopped by its limit stays stopped after a restart until you start it again. The ratio counts what has gone
   out since the program started.
 - **Watch** a video from a torrent while it downloads: it plays in DirectLook from the parts already there.
+- **Video sites** (off until you turn it on in rustyfiles › Settings › Add-ons › HyperDownload › **Video sites (yt-dlp)**): the link
+  window gets **As a video…**, which reads the page and lets you pick a quality (up to 4K) or only the sound (MP3). It works with the
+  sites [yt-dlp](https://github.com/yt-dlp/yt-dlp) knows. Turning it on downloads yt-dlp and ffmpeg (about 110 MB) from their own
+  GitHub releases, yt-dlp's and [yt-dlp's ffmpeg builds](https://github.com/yt-dlp/FFmpeg-Builds), and keeps a file only when its
+  SHA-256 is the one its release lists. They run as programs of their own, in `%LOCALAPPDATA%\rustyfiles\hyperdownload\video`;
+  yt-dlp is looked at for a new version once a day when you use it. Turning it off deletes them. Respect the sites' terms and the
+  rights of the people whose videos you download.
 
 ## The browser extension (Chrome and Edge)
 
@@ -102,7 +109,9 @@ it installs the add-on (by hand: `hyperdownload --register`). While loaded unpac
 `%LOCALAPPDATA%\HyperDownload\rpc.json`. `POST /jsonrpc` takes aria2's JSON-RPC (`aria2.addUri`, `aria2.addTorrent`,
 `aria2.tellStatus`, `aria2.pause`, `aria2.unpause`, `aria2.remove`, `aria2.changeOption` with `select-file`, ...), with
 `"token:<secret>"` as the first parameter. HyperDownload's own calls: `hd.choices` and `hd.choose` (a torrent's file list waiting
-for a choice) and `hd.streamUrl` (a torrent's file to play while it downloads). Requests from web pages (with an `Origin`) and for
+for a choice), `hd.streamUrl` (a torrent's file to play while it downloads), and for video sites `hd.videoTools`, `hd.videoSetup`,
+`hd.videoRemove` and `hd.videoInfo` (a page's title and choices; `aria2.addUri` with the option `hd-video` set to one of them
+downloads it). Requests from web pages (with an `Origin`) and for
 another host name are refused.
 
 #### Project layout
@@ -129,6 +138,8 @@ A tag like `v0.2.0` builds the x64 and ARM64 zips with their SHA-256 and publish
 
 - librqbit and librqbit-dualstack-sockets by Igor Katson, Apache-2.0 (`vendor/`, their notices kept there).
 - The audio decoders and the container readers are crates under MIT or Apache-2.0 (see `Cargo.lock`).
+- yt-dlp (Unlicense) and ffmpeg (GPL builds by the yt-dlp project) are not part of HyperDownload: they are downloaded from their
+  own releases only when video sites are turned on, and run as separate programs.
 
 ## Licence
 

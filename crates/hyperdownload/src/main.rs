@@ -18,6 +18,7 @@ mod hub;
 mod launch;
 mod register;
 mod rpc;
+mod video;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -157,6 +158,10 @@ pub async fn shutdown(hub: &Hub) {
     hub.save();
     for (_, d, _) in hub.http_jobs() {
         d.pause();
+    }
+    // (a video's yt-dlp is a program of its own: it is ended, and goes on from its .part files next time)
+    for (_, v) in hub.videos() {
+        v.pause();
     }
     hub.torrent.shutdown().await;
     let _ = std::fs::remove_file(hub.data.join("rpc.json"));
