@@ -28,6 +28,7 @@
 
 const HOST = "com.gelenmedya.hyperdownload";
 const DEFAULTS = { enabled: true, minMb: 1, excluded: [] };
+const t = (key, subs, fallback = "") => (chrome.i18n && chrome.i18n.getMessage(key, subs)) || fallback;
 
 let altUntil = 0;
 // addresses that answered a form post a moment ago (the downloads they bring stay with the browser)
@@ -46,12 +47,12 @@ function settle(id, how) {
 // The last decisions, for the popup: whether a download was taken, or which rule left it to the browser (issue 1: "HyperDownload
 // catches nothing", and no way to see why short of opening the service worker's console). Kept on this computer only.
 const LOG_MAX = 20;
-async function note(item, what) {
+async function note(item, what, taken = false) {
   try {
     const { log } = await chrome.storage.local.get({ log: [] });
     const site = hostOf(item.finalUrl || item.url);
-    const name = (item.filename || "").split(/[\\/]/).pop() || site || "download";
-    log.unshift({ at: Date.now(), name, site, what });
+    const name = (item.filename || "").split(/[\\/]/).pop() || site || t("fallbackDownloadName", undefined, "download");
+    log.unshift({ at: Date.now(), name, site, what, taken });
     await chrome.storage.local.set({ log: log.slice(0, LOG_MAX) });
   } catch {}
 }
@@ -180,7 +181,7 @@ function send(msg) {
     try {
       chrome.runtime.sendNativeMessage(HOST, msg, (reply) => {
         if (chrome.runtime.lastError) resolve({ ok: false, error: chrome.runtime.lastError.message });
-        else resolve(reply || { ok: false, error: "no answer" });
+        else resolve(reply || { ok: false, error: t("errorNoAnswer", undefined, "no answer") });
       });
     } catch (e) {
       resolve({ ok: false, error: String(e) });
@@ -226,7 +227,7 @@ async function decide(item) {
     console.debug(`HyperDownload: left to the browser (${why}): ${item.url}`);
     settle(item.id, "browser");
     // (a download that was never ours to take, as with the extension switched off, is not worth a line)
-    if (why !== "not taken") note(item, `left to the browser: ${why}`);
+    if (why !== "not taken") note(item, t("logLeftToBrowser", [why], `left to the browser: ${why}`));
     try {
       await chrome.downloads.resume(item.id);
     } catch {}
@@ -243,17 +244,17 @@ async function decide(item) {
   if (!eligible(item, s)) return giveBack("not taken");
   if (Date.now() < altUntil) {
     altUntil = 0;
-    return giveBack("Alt was held");
+    return giveBack(t("reasonAltHeld", undefined, "Alt was held"));
   }
-  if (await wasPicked(url, finalUrl)) return giveBack("Save as picked");
-  if (excludedHost(hostOf(url), s.excluded) || excludedHost(hostOf(finalUrl), s.excluded)) return giveBack("site left to the browser");
-  if (wasPosted(url, finalUrl)) return giveBack("it answered a form");
+  if (await wasPicked(url, finalUrl)) return giveBack(t("reasonSaveAs", undefined, "Save as picked"));
+  if (excludedHost(hostOf(url), s.excluded) || excludedHost(hostOf(finalUrl), s.excluded)) return giveBack(t("reasonExcludedSite", undefined, "site left to the browser"));
+  if (wasPosted(url, finalUrl)) return giveBack(t("reasonFormPost", undefined, "it answered a form"));
   const size = item.totalBytes > 0 ? item.totalBytes : item.fileSize;
-  if (size > 0 && size < s.minMb * 1024 * 1024) return giveBack("small file");
+  if (size > 0 && size < s.minMb * 1024 * 1024) return giveBack(t("reasonSmallFile", undefined, "small file"));
   const held = reserve(url, finalUrl);
   if (!held) {
     settle(item.id, "taken");
-    note(item, "already downloading (same link tapped again)");
+    note(item, t("logAlreadyDownloading", undefined, "already downloading (same link tapped again)"));
     badge(-1, "OK", "#1a7f37");
     return erase();
   }
@@ -277,7 +278,7 @@ async function decide(item) {
     return giveBack(`HyperDownload: ${reply.error}`);
   }
   settle(item.id, "taken");
-  note(item, "taken by HyperDownload");
+  note(item, t("logTaken", undefined, "taken by HyperDownload"), true);
   badge(-1, "OK", "#1a7f37");
   // HyperDownload has it: the browser's own copy goes
   await erase();
@@ -307,7 +308,7 @@ function createMenu() {
   try {
     chrome.contextMenus.removeAll(() => {
       void chrome.runtime.lastError;
-      chrome.contextMenus.create({ id: MENU_ID, title: "Download with HyperDownload", contexts: ["link", "image", "video", "audio"] }, () => void chrome.runtime.lastError);
+      chrome.contextMenus.create({ id: MENU_ID, title: t("contextMenuDownload", undefined, "Download with HyperDownload"), contexts: ["link", "image", "video", "audio"] }, () => void chrome.runtime.lastError);
     });
   } catch (e) {
     console.debug(`HyperDownload: no menu: ${e}`);
@@ -341,7 +342,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   const web = /^https?:/i.test(url);
   const held = reserve(url);
   if (!held) {
-    note({ url }, "already downloading (same link tapped again)");
+    note({ url }, t("logAlreadyDownloading", undefined, "already downloading (same link tapped again)"));
     return badge(tabId, "OK", "#1a7f37");
   }
   const reply = await send({
@@ -355,6 +356,12 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     release(held);
     console.debug(`HyperDownload: ${reply.error}`);
   }
-  note({ url }, reply.ok ? "taken by HyperDownload (from the menu)" : `not taken from the menu: ${reply.error}`);
+  note(
+    { url },
+    reply.ok
+      ? t("logTakenFromMenu", undefined, "taken by HyperDownload (from the menu)")
+      : t("logNotTakenFromMenu", [reply.error], `not taken from the menu: ${reply.error}`),
+    reply.ok
+  );
   badge(tabId, reply.ok ? "OK" : "!", reply.ok ? "#1a7f37" : "#c42b1c");
 });

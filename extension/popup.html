@@ -7,6 +7,7 @@
   :root { color-scheme: dark light; --ember: #ff6a1a; --bg: #141416; --ink: #f2f0ec; --dim: #9d9ba2; --line: #2a2a2f; }
   @media (prefers-color-scheme: light) { :root { --bg: #fafafa; --ink: #18181b; --dim: #5f5d64; --line: #e4e4e7; } }
   body { margin: 0; width: 300px; background: var(--bg); color: var(--ink); font: 13px "Segoe UI", system-ui, sans-serif; }
+  :lang(ko) { word-break: keep-all; }
   header { display: flex; align-items: center; gap: 10px; padding: 14px 16px 10px; }
   header img { width: 28px; height: 28px; }
   header b { font-size: 15px; }
@@ -31,14 +32,14 @@
   <div><b>HyperDownload</b><div class="state" id="state">…</div></div>
 </header>
 <section>
-  <label>Take over downloads <input type="checkbox" id="enabled"></label>
-  <label>Leave files smaller than (MB) to the browser <input type="number" id="minMb" min="0" step="0.5"></label>
-  <div>Sites left to the browser (one per line)</div>
+  <label><span data-i18n="takeOverDownloads">Take over downloads</span> <input type="checkbox" id="enabled"></label>
+  <label><span data-i18n="leaveSmallerThanMb">Leave files smaller than (MB) to the browser</span> <input type="number" id="minMb" min="0" step="0.5"></label>
+  <div data-i18n="excludedSitesLabel">Sites left to the browser (one per line)</div>
   <textarea id="excluded" placeholder="example.com"></textarea>
-  <div class="hint">Hold Alt while clicking a link to let the browser download it.</div>
+  <div class="hint" data-i18n="altClickHint">Hold Alt while clicking a link to let the browser download it.</div>
 </section>
 <section>
-  <div>Last downloads</div>
+  <div data-i18n="lastDownloadsHeading">Last downloads</div>
   <div id="log" class="log"></div>
 </section>
 <script src="popup.js"></script>
