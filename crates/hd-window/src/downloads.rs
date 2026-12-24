@@ -49,6 +49,7 @@ pub struct Downloads {
     pub cursor: Option<String>,
     anchor: Option<String>,
     pub sort_open: bool,
+    pub more: Option<(String, Point<Pixels>)>,
     pub sort_focus: FocusHandle,
     pub sidebar_scroll: ScrollHandle,
     pub loading: bool,
@@ -101,7 +102,7 @@ impl Downloads {
             state: Snapshot::default(), offline: None, error: None, busy: false, revision: 0, dialog: None,
             filter: Filter::All, sorts: HashMap::new(), visible: vec![],
             list: ListState::new(0, ListAlignment::Top, px(160.)),
-            selected: HashSet::new(), cursor: None, anchor: None, sort_open: false, loading: true,
+            selected: HashSet::new(), cursor: None, anchor: None, sort_open: false, more: None, loading: true,
             sort_focus: cx.focus_handle().tab_stop(true), sidebar_scroll: ScrollHandle::new(),
         };
         view.connect(cx);
@@ -155,6 +156,7 @@ impl Downloads {
         self.history = Default::default();
         self.client = None;
         self.offline = Some(message);
+        self.more = None;
         self.sort_open = false;
         self.selected.clear();
         self.cursor = None;
@@ -166,12 +168,17 @@ impl Downloads {
     fn replace(&mut self, state: Snapshot, cx: &mut Context<Self>) {
         self.history.record(&state.rows, std::time::Instant::now());
         if state != self.state {
-            let layout_changed = self.state.rows.len() != state.rows.len() ||
+            let moved = self.state.rows.iter().zip(&state.rows).any(|(a, b)| a.gid == b.gid && a.position != b.position);
+            let layout_changed = moved || self.state.rows.len() != state.rows.len() ||
                 self.state.rows.iter().zip(&state.rows).any(|(a, b)| a.gid != b.gid || a.state != b.state || a.choice != b.choice);
             self.state = state;
+            if let Some((gid, _)) = &self.more && !self.state.rows.iter().any(|r| &r.gid == gid && crate::limits::can_limit(r)) {
+                self.more = None;
+            }
             if layout_changed || self.sort() != Sort::Default || !self.search.read(cx).value().is_empty()
                 || self.filter != Filter::All {
                 self.rebuild(false, cx);
+                if moved && let Some(i) = self.position(&self.cursor) { self.list.scroll_to_reveal_item(i); }
             } else {
                 cx.notify();
             }
@@ -305,8 +312,24 @@ impl Downloads {
         if self.dialog.is_some() || self.sheet.is_some() { return; }
         let k = &event.keystroke;
         let m = k.modifiers;
+        if m.alt && !m.control && matches!(k.key.as_str(), "up" | "down") && self.page == Page::Downloads {
+            if let Some(id) = self.more.as_ref().map(|(gid, _)| gid.clone()).or_else(|| self.cursor.clone()) {
+                self.reposition(id, if k.key == "up" { -1 } else { 1 }, "POS_CUR", cx);
+                cx.stop_propagation();
+            }
+            return;
+        }
         if m.alt || m.platform { return; }
-        if m.control && matches!(k.key.as_str(), "," | "comma") && !event.is_held {
+        if m.control && k.key == "l" && !event.is_held {
+            self.slow_mode(cx);
+        } else if self.more.is_some() {
+            match k.key.as_str() {
+                "escape" => { self.more = None; self.focus.focus(window, cx); }
+                "up" => window.focus_prev(cx),
+                "down" => window.focus_next(cx),
+                _ => return,
+            }
+        } else if m.control && matches!(k.key.as_str(), "," | "comma") && !event.is_held {
             self.navigate(Page::Settings, window, cx);
         } else if m.control && matches!(k.key.as_str(), "n" | "v") && !event.is_held {
             let text = crate::add::clipboard(cx);

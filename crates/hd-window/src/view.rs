@@ -70,7 +70,7 @@ impl Downloads {
         } else { field };
         h_flex().w_full().min_w_0().gap(space::MD).pr(space::MD)
             .child(img(self.logo.clone()).size(rems(1.5)).flex_shrink_0())
-            .when(width > 440. * scale && compact_name.is_none(), |d| d.child(ty::LABEL.apply(div()).child("hyperdownload")))
+            .when(width > 510. * scale && compact_name.is_none(), |d| d.child(ty::LABEL.apply(div()).child("hyperdownload")))
             .children(compact_name.map(|r| ty::LABEL.apply(div()).flex_1().min_w_0().truncate().child(r.name.clone())))
             .when(compact_name.is_none(), |d| d.child(h_flex().flex_1().min_w_0().justify_center()
                 .child(div().id("search-box").occlude().w_full().max_w(rems(23.)).min_w_0()
@@ -79,6 +79,7 @@ impl Downloads {
                     .tooltip(|_, cx| tooltip::label("Search by name, host or folder  ·  Ctrl+F", cx))
                     .child(field))))
             .when(width >= 675. * scale, |d| d.child(self.rates()))
+            .when(self.client.is_some(), |d| d.child(self.slow_button("slow-title", false, cx)))
             .child(action(I::Settings, "Settings · Ctrl+,", p).occlude()
                 .on_click(cx.listener(|v, _, window, cx| v.navigate(Page::Settings, window, cx))))
     }
@@ -205,6 +206,7 @@ impl Downloads {
         let caption = r.caption();
         let tint = if r.state == Filter::Failed { p.danger } else { p.secondary };
         let tip = format!("{}\n{caption}", if r.raw.is_empty() { &r.name } else { &r.raw });
+        let tip = if r.position.is_some() { format!("{tip}\nDrag to reorder · Alt+↑ / Alt+↓") } else { tip };
         let kind = if r.raw.to_lowercase().ends_with(".iso") { I::Disc3 }
             else if r.torrent && r.kind == Filter::Other { I::Magnet } else { glyph(r.kind) };
         let mut actions = h_flex().gap(space::XXS).flex_shrink_0();
@@ -217,15 +219,17 @@ impl Downloads {
         }
         if let Some(file) = r.main_file && !r.choice {
             let gid = r.gid.clone();
+            let narrow = f32::from(window.viewport_size().width) < self.look.rem * 28.;
             actions = actions.child(button("watch", "Watch · Enter", p).h(rems(1.875)).px(space::SM)
-                .text_color(p.accent).child(Icon::new(I::Play).size(icon::SM)).child("Watch")
+                .text_color(p.accent).child(Icon::new(if narrow { I::FileVideoCamera } else { I::Play }).size(icon::SM))
+                .when(!narrow, |d| d.child("Watch"))
                 .on_click(cx.listener(move |v, _, _, cx| {
                     cx.stop_propagation();
                     v.watch(gid.clone(), file, cx);
                 })));
         }
         if let Some((word, _)) = r.toggle() {
-            let glyph = match r.state { Filter::Paused => I::Play, Filter::Seeding => I::Square, _ => I::Pause };
+            let glyph = match r.state { Filter::Paused | Filter::Queued => I::Play, Filter::Seeding => I::Square, _ => I::Pause };
             let gid = r.gid.clone();
             actions = actions.child(button(word, format!("{word} · Space"), p).size(rems(1.875))
                 .child(Icon::new(glyph).size(icon::MD).text_color(p.secondary))
@@ -238,6 +242,17 @@ impl Downloads {
             }
             actions = actions.child(action(I::FolderOpen, "Show in folder", p)
                 .on_click(cx.listener(move |v, _, _, cx| { cx.stop_propagation(); v.open(ix, true, cx); })));
+        }
+        if crate::limits::can_limit(r) {
+            let gid = r.gid.clone();
+            actions = actions.child(action(I::Ellipsis, "More actions and speed limit", p)
+                .on_click(cx.listener(move |v, e: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    v.sort_open = false;
+                    v.more = Some((gid.clone(), e.position()));
+                    v.sort_focus.focus(window, cx);
+                    cx.notify();
+                })));
         }
         let gid = r.gid.clone();
         actions = actions.child(action(I::X, "Remove from list · Delete", p).on_click(cx.listener(move |v, _, window, cx| {
@@ -255,6 +270,16 @@ impl Downloads {
             .when(selected, |d| d.bg(p.selection).child(div().absolute().left_0().top(space::SM).bottom(space::SM)
                 .w(px(2.)).bg(p.accent).rounded_full()))
             .hover(|s| s.bg(if selected { p.selection.blend(p.hover) } else { p.hover }))
+            .when_some(r.position, |d, pos| {
+                use crate::limits::Drag;
+                let item = Drag { gid: r.gid.clone(), name: r.name.clone(), palette: p };
+                d.on_drag(item, |item, _, _, cx| cx.new(|_| item.clone()))
+                    .drag_over::<Drag>(move |s, _, _, _| s.border_color(p.accent).bg(p.selection))
+                    .on_drop(cx.listener(move |v, item: &Drag, _, cx| {
+                        cx.stop_propagation();
+                        v.reposition(item.gid.clone(), pos as i64, "POS_SET", cx);
+                    }))
+            })
             .tooltip(move |_, cx| tooltip::text(tip.clone(), cx))
             .on_click(cx.listener(move |v, event: &ClickEvent, window, cx| {
                 v.focus.focus(window, cx);
@@ -336,7 +361,12 @@ impl Downloads {
         let footer = ty::CAPTION.apply(h_flex()).h(rems(1.875)).flex_shrink_0().px(space::MD).gap(space::SM)
             .text_color(p.secondary).border_t(BORDER).border_color(p.divider)
             .when(!small, |d| d.child(div().flex_1().truncate().child(status)))
-            .when(small, |d| d.child(self.rates()).child(div().flex_1()))
+            .when(small && width >= self.look.rem * 22., |d| d.child(self.rates()).child(div().flex_1()))
+            .child(self.slow_button("slow-footer", !small, cx))
+            .child(button("speed-settings", format!("Speed and queue · {}", self.speed_summary()), p)
+                .h(rems(1.625)).px(space::XS).child(Icon::new(I::Gauge).size(icon::SM))
+                .when(!small || width < self.look.rem * 22., |d| d.child(self.speed_summary()))
+                .on_click(cx.listener(|v, _, window, cx| v.edit_limits(None, window, cx))))
             .when(compact, |d| d.children(self.state.disk.clone().map(|s| div().min_w_0().truncate().child(s))));
         v_flex().flex_1().min_h_0()
             .children(self.banner.as_ref().filter(|_| !short).map(|text| {
@@ -392,6 +422,7 @@ impl Render for Downloads {
                 Page::Downloads => self.downloads_page(width, window, cx),
                 Page::Settings => self.settings(cx),
             })
+            .children(self.more_menu(window, cx))
             .children(self.dialog.clone())
             .children(self.sheet.clone())
             .when(self.dragging, |d| d.child(v_flex().id("drop-target").absolute().inset_0().occlude().items_center().justify_center()

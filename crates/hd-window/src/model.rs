@@ -60,6 +60,8 @@ pub enum Bar {
 #[derive(Debug, PartialEq)]
 pub struct Row {
     pub gid: String,
+    pub position: Option<u64>,
+    pub limit: u64,
     pub name: String,
     pub raw: String,
     pub folder: String,
@@ -114,6 +116,7 @@ impl Row {
         let done = num(&v["completedLength"]);
         let speed = num(&v["downloadSpeed"]);
         let choice = v["hdChoice"] == true;
+        let position = v["hdQueuePosition"].as_u64();
         let error = v["errorMessage"].as_str().unwrap_or_default().to_owned();
         let state = match v["status"].as_str()? {
             "complete" => Finished,
@@ -121,7 +124,7 @@ impl Row {
             "paused" => Paused,
             "active" if v["hdSeeding"] == true => Seeding,
             "active" => Downloading,
-            "waiting" if torrent && total == 0 && !choice && error.is_empty() => Downloading,
+            "waiting" if position.is_none() && torrent && total == 0 && !choice && error.is_empty() => Downloading,
             "waiting" => Queued,
             _ => return None,
         };
@@ -152,6 +155,7 @@ impl Row {
             }).collect()),
         };
         Some(Self {
+            position, limit: num(&v["hdDownloadLimit"]),
             gid, name: name.into(), raw: raw.into(), folder, deleted: false,
             file: (!torrent && !path.is_empty()).then(|| PathBuf::from(path)),
             torrent, state, kind, total, done, speed, links: num(&v["connections"]),
@@ -196,6 +200,8 @@ impl Row {
             _ => {}
         }
         let mut parts = vec![self.state.label().to_owned()];
+        if let Some(i) = self.position { parts[0] = format!("Queued · #{}", i + 1); }
+        if self.limit > 0 { parts.push(format!("Limit {}/s", bytes(self.limit))); }
         if self.total > 0 {
             parts.push(format!("{:.0}% · {} / {}", self.fraction() * 100., bytes(self.done), bytes(self.total)));
         } else if self.done > 0 {
@@ -221,6 +227,7 @@ impl Row {
             Downloading if self.bar != Bar::Searching => Some(("Pause", "aria2.pause")),
             Seeding => Some(("Stop sharing", "aria2.pause")),
             Paused => Some(("Resume", "aria2.unpause")),
+            Queued if self.position.is_some() => Some(("Start now", "aria2.forceStart")),
             _ => None,
         }
     }
@@ -236,6 +243,9 @@ impl Row {
 
 #[derive(Default, PartialEq)]
 pub struct Snapshot {
+    pub slow: bool,
+    pub concurrent: u64,
+    pub rates: [u64; 4],
     pub rows: Vec<Row>,
     pub down: u64,
     pub up: u64,
@@ -251,6 +261,9 @@ impl Snapshot {
             format!("{} {} free", v["disk"]["drive"].as_str().unwrap_or_default(), bytes(free))
         });
         Ok(Self {
+            slow: v["options"]["hd-slow-mode"] == "true",
+            concurrent: num(&v["options"]["max-concurrent-downloads"]),
+            rates: crate::limits::RATES.map(|(key, _, default)| v["options"].get(key).map_or(default, num)),
             rows: downloads.iter().filter_map(Row::parse).collect(),
             open_links: v["options"]["hd-open-windows-links"] != "false",
             offer_clipboard: v["options"]["hd-offer-clipboard"] == "true",
@@ -268,6 +281,9 @@ impl Snapshot {
                 Downloading => 0, Queued => 1, Paused => 2, Failed => 3, _ => 4,
             };
             let section = if filter == All { group(a).cmp(&group(b)) } else { std::cmp::Ordering::Equal };
+            if matches!(filter, All | Queued) && a.state == Queued && b.state == Queued {
+                return a.position.unwrap_or(u64::MAX).cmp(&b.position.unwrap_or(u64::MAX));
+            }
             section.then_with(|| match sort {
                 Sort::Default => std::cmp::Ordering::Equal,
                 Sort::Name => a.search.cmp(&b.search),
@@ -284,6 +300,22 @@ impl Snapshot {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn queue_order_is_independent_of_name_and_metadata() {
+        let state = Snapshot::parse(&json!({"options":{"hd-slow-mode":"true","max-concurrent-downloads":"1"},
+            "downloads":[
+                {"gid":"b","status":"waiting","hdQueuePosition":1,"files":[{"path":"a"}]},
+                {"gid":"c","status":"waiting","hdKind":"torrent","hdChoice":true},
+                {"gid":"a","status":"waiting","hdKind":"torrent","hdQueuePosition":0,"hdTitle":"Z"}
+            ]})).unwrap();
+        assert!(state.slow);
+        assert_eq!(state.concurrent, 1);
+        assert_eq!(state.rates[2..], [1 << 20, 256 << 10]);
+        assert_eq!(state.visible(All, "", Sort::Name), [2, 0, 1]);
+        assert_eq!(state.rows[2].toggle().unwrap().1, "aria2.forceStart");
+        assert!(state.rows[1].toggle().is_none());
+    }
 
     #[test]
     fn general_settings_follow_the_engine_and_keep_older_defaults() {

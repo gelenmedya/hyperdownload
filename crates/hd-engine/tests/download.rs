@@ -188,6 +188,36 @@ fn done_path(d: &Download) -> PathBuf {
 const MB: usize = 1 << 20;
 
 #[test]
+fn one_megabyte_per_second_across_connections() {
+    let s = serve(3 * MB, Rules { ranges: true, ..Default::default() });
+    let d = Download::paused(Request { url: url(&s, "limited.bin"), dir: folder("limited"), connections: 4, ..Default::default() });
+    d.share_limit(hd_engine::Limit::new(MB as u32));
+    d.set_limit(2 * MB as u32);
+    let start = Instant::now();
+    d.resume();
+    let file = done_path(&d);
+    let elapsed = start.elapsed();
+    assert!(elapsed >= Duration::from_secs_f64(3. * 0.9), "3 MB took {elapsed:?}");
+    assert_eq!(std::fs::read(file).unwrap(), *s.body);
+}
+
+#[test]
+fn a_single_stream_obeys_its_own_limit_and_can_be_unlimited_live() {
+    let s = serve(MB, Rules::default());
+    let d = Download::paused(Request { url: url(&s, "plain.bin"), dir: folder("limited-plain"), ..Default::default() });
+    d.set_limit(1024);
+    d.resume();
+    let start = Instant::now();
+    while d.status().done == 0 && start.elapsed() < Duration::from_secs(5) {
+        thread::sleep(Duration::from_millis(20));
+    }
+    let done = d.status().done;
+    d.set_limit(0);
+    assert!(done > 0 && done <= 1024 * 6, "received {done} bytes at 1 KB/s");
+    assert_eq!(std::fs::read(done_path(&d)).unwrap(), *s.body);
+}
+
+#[test]
 fn added_paused_makes_no_request_until_resumed() {
     let s = serve(1024, Rules::default());
     let d = Download::paused(Request { url: url(&s, "test.bin"), dir: folder("added-paused"), ..Default::default() });

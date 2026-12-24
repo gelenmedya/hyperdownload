@@ -11,6 +11,9 @@ use hd_torrent::engine::Engine;
 use hd_torrent::seeding::Seeding;
 use serde::{Deserialize, Serialize};
 
+mod queue;
+use queue::Queue;
+
 /// The high bits of a GID say what it names: a torrent by its session id, or a torrent still being added (its metadata coming) by
 /// its key. An HTTP download's GID is a plain counter.
 pub const TORRENT: u64 = 0x7470 << 48;
@@ -51,6 +54,14 @@ pub struct HttpJob {
 /// A line of `jobs.json`.
 #[derive(Serialize, Deserialize)]
 struct Listed {
+    // A queued request may not have a part file yet. Keep the intended name and checksum,
+    // but never save browser cookies or request headers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sha256: Option<String>,
+    #[serde(default)]
+    limit: u32,
     gid: u64,
     url: String,
     dir: PathBuf,
@@ -63,6 +74,10 @@ struct Listed {
 }
 
 pub struct Hub {
+    // Serialize admission with pause, removal and playback, including across session awaits.
+    pub admission: tokio::sync::Mutex<()>,
+    queue: Mutex<Queue>,
+    bandwidth: hd_engine::Limit,
     pub options: crate::options::Options,
     pub token: String,
     pub links: crate::player_routes::Links,
@@ -99,8 +114,16 @@ impl Hub {
     pub fn new(token: String, data: PathBuf, downloads: PathBuf, torrent: Arc<Engine>) -> Hub {
         let seeding = Seeding::new(torrent.clone(), &data);
         let options = crate::options::Options::read(&data);
-        let hub = Hub { options, token, links: Default::default(), data, downloads, torrent, seeding, http: Mutex::new(Vec::new()), ended: Mutex::new(Vec::new()), next: AtomicU64::new(1), saved: Mutex::new(Vec::new()) };
+        let traffic = options.traffic();
+        torrent.enable_queue();
+        torrent.set_rates(traffic.down, traffic.up);
+        let hub = Hub {
+            admission: Default::default(), queue: Mutex::new(Queue::read(&data)), bandwidth: hd_engine::Limit::new(traffic.down),
+            options, token, links: Default::default(), data, downloads, torrent, seeding, http: Mutex::new(Vec::new()),
+            ended: Mutex::new(Vec::new()), next: AtomicU64::new(1), saved: Mutex::new(Vec::new())
+        };
         hub.restore();
+        hub.restore_queue();
         hub
     }
 
@@ -124,11 +147,15 @@ impl Hub {
             let resumable = l.target.as_deref().map(state_of).filter(|s| s.exists());
             match (l.status.as_str(), resumable) {
                 ("paused", None) if l.target.is_none() => {
-                    let download = Download::paused(Request { url: l.url, dir: l.dir.clone(), ..Default::default() });
+                    let download = Download::paused(Request { url: l.url, dir: l.dir.clone(), name: l.name, sha256: l.sha256, ..Default::default() });
+                    download.set_limit(l.limit);
+                    download.share_limit(self.bandwidth.clone());
                     self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download, dir: l.dir });
                 }
                 ("paused" | "active", Some(state)) => {
-                    if let Ok(d) = Download::paused_from(&state, Request { dir: l.dir.clone(), ..Default::default() }) {
+                    if let Ok(d) = Download::paused_from(&state, Request { dir: l.dir.clone(), name: l.name, sha256: l.sha256, ..Default::default() }) {
+                        d.set_limit(l.limit);
+                        d.share_limit(self.bandwidth.clone());
                         self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download: d, dir: l.dir });
                     }
                 }
@@ -157,7 +184,10 @@ impl Hub {
                 Phase::Cancelled => ("removed", None),
                 _ => ("paused", None),
             };
-            list.push(Listed { gid: j.gid, url: j.download.url(), dir: j.dir.clone(), target: j.download.target(), status: status.into(), error });
+            list.push(Listed {
+                name: j.download.requested_name().map(str::to_owned), sha256: j.download.expected_sha256().map(str::to_owned),
+                limit: j.download.limit(), gid: j.gid, url: j.download.url(), dir: j.dir.clone(), target: j.download.target(), status: status.into(), error
+            });
         }
         for e in self.ended.lock().unwrap().iter() {
             let (status, error) = match &e.phase {
@@ -165,7 +195,7 @@ impl Hub {
                 Phase::Failed(m) => ("error", Some(m.clone())),
                 _ => ("removed", None),
             };
-            list.push(Listed { gid: e.gid, url: e.url.clone(), dir: e.dir.clone(), target: e.target.clone(), status: status.into(), error });
+            list.push(Listed { name: None, sha256: None, limit: 0, gid: e.gid, url: e.url.clone(), dir: e.dir.clone(), target: e.target.clone(), status: status.into(), error });
         }
         if let Ok(bytes) = serde_json::to_vec_pretty(&list) {
             // The timer asks every five seconds, also while nothing is being downloaded: the same list was written over the file
@@ -182,12 +212,15 @@ impl Hub {
         }
     }
 
-    pub fn add_http(&self, req: Request, paused: bool) -> u64 {
+    pub fn add_http(&self, req: Request, paused: bool, force: bool, rate: u32) -> u64 {
         let gid = self.next.fetch_add(1, Ordering::SeqCst);
         let dir = req.dir.clone();
         let added = Some(hd_torrent::history::now_unix());
-        let download = if paused { Download::paused(req) } else { Download::start(req) };
+        let download = Download::paused(req);
+        download.share_limit(self.bandwidth.clone());
+        download.set_limit(rate);
         self.http.lock().unwrap().push(HttpJob { gid, added, download, dir });
+        if !paused { self.enqueue(gid, force); }
         self.save();
         gid
     }

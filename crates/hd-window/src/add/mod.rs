@@ -80,6 +80,7 @@ pub struct Sheet {
     entries: Vec<Entry>,
     seq: usize,
     start: Start,
+    limited: bool,
     by_kind: bool,
     free: Option<u64>,
     disk_due: Instant,
@@ -104,7 +105,7 @@ fn release(client: &Client, gid: String, existing: bool, cx: &App) {
 }
 
 impl Sheet {
-    fn new(owner: WeakEntity<Downloads>, text: String, existing: Option<String>, dir: String,
+    fn new(owner: WeakEntity<Downloads>, text: String, existing: Option<String>, dir: String, limited: bool,
         window: &mut Window, cx: &mut Context<Self>) -> Self {
         let links = cx.new(|cx| {
             let mut input = InputState::new(window, cx).rows(3).placeholder("Paste links, one per line");
@@ -133,7 +134,7 @@ impl Sheet {
         else { links.focus_handle(cx).focus(window, cx); }
         let mut sheet = Self {
             owner, client: None, links, folder, existing, entries: vec![], seq: 0,
-            start: Start::Now, by_kind: false, free: None, disk_due: Instant::now(),
+            limited, start: if limited { Start::Queue } else { Start::Now }, by_kind: false, free: None, disk_due: Instant::now(),
             checking_disk: false, changed: Instant::now(), busy: false, message: None,
             scope: cx.focus_handle(), first, browse_focus: cx.focus_handle().tab_stop(true), submit_focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(), opened: Instant::now(),
@@ -350,7 +351,7 @@ impl Sheet {
 
     fn watch_target(&self) -> Option<(String, usize)> {
         let [e] = self.entries.as_slice() else { return None };
-        if self.existing.is_some() || e.line.kind != Kind::Magnet || e.start.unwrap_or(self.start) != Start::Now {
+        if self.existing.is_some() || e.line.kind != Kind::Magnet || e.start.unwrap_or(self.start) == Start::Paused {
             return None;
         }
         Some((e.gid.clone()?, e.tree.as_ref()?.only_video()?))
@@ -369,7 +370,8 @@ impl Sheet {
                 if kind != Filter::Other { dir.push(kind.label()); }
             }
             let start = e.start.unwrap_or(self.start);
-            let options = json!({"dir": dir, "pause": start == Start::Paused, "hd-queue": start == Start::Queue});
+            let options = json!({"dir": dir, "pause": start == Start::Paused, "hd-queue": start == Start::Queue,
+                "hd-force-start": watch});
             jobs.push((e.id, transfer::Job { line: e.line.clone(), gid: e.gid.clone(),
                 files: e.tree.as_ref().map(Tree::indices), existing: self.existing.is_some(), options }));
         }

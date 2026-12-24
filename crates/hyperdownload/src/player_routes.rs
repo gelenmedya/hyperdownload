@@ -116,8 +116,8 @@ async fn session(State(hub): State<Arc<Hub>>, Path((gid, number)): Path<(String,
     let f = view.files.as_ref().and_then(|files| files.iter().find(|f| f.idx == file))
         .filter(|f| matches!(f.kind, FileKind::Video | FileKind::Audio)).ok_or_else(not_found)?;
     e.select_files(id, &[file], false).await?;
-    if view.state == "paused" && !(view.finished && f.included) && f.progress < f.len {
-        e.start_torrent(id).await?;
+    if !(view.finished && f.included) && f.progress < f.len {
+        hub.start_for_watch(id).await?;
     }
     let saved = e.history.position(&view.info_hash, file);
     let link = hub.links.url(&hub, &view.info_hash, id, "stream", file);

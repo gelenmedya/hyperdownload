@@ -9,7 +9,7 @@ use crate::launch::Page;
 
 pub struct Settings {
     scroll: ScrollHandle,
-    controls: [FocusHandle; 2],
+    controls: [FocusHandle; 3],
 }
 
 impl Settings {
@@ -31,6 +31,7 @@ impl Downloads {
     pub fn navigate(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
         if self.sheet.is_some() || self.dialog.is_some() || self.page == page { return; }
         self.sort_open = false;
+        self.more = None;
         self.page = page;
         self.focus.focus(window, cx);
         cx.notify();
@@ -74,7 +75,17 @@ impl Downloads {
             .child(self.setting(0, "hd-open-windows-links", "Open the window for links from Windows",
                 "Show the Add sheet when you open a magnet link or a .torrent file.", self.state.open_links, cx))
             .child(self.setting(1, "hd-offer-clipboard", "Offer links from the clipboard",
-                "Show a download suggestion when you return to the window.", self.state.offer_clipboard, cx));
+                "Show a download suggestion when you return to the window.", self.state.offer_clipboard, cx))
+            .child(crate::view::button("speed-settings", "Edit speed and queue", p)
+                .track_focus(&self.settings.controls[2]).w_full().max_w(rems(42.)).gap(space::MD).p(space::MD)
+                .rounded(radius::MEDIUM).border_color(p.border).bg(p.card)
+                .child(v_flex().flex_1().min_w_0().gap(space::XXS)
+                    .child(ty::LABEL.apply(div()).child("Speed and queue"))
+                    .child(ty::CAPTION.apply(div()).text_color(p.secondary).child(format!("{} · {}", self.speed_summary(),
+                        if self.state.concurrent == 0 { "Unlimited downloads".to_string() }
+                        else { format!("{} at once", self.state.concurrent) }))))
+                .child("Edit")
+                .on_click(cx.listener(|v, _, window, cx| v.edit_limits(None, window, cx))));
         page.child(v_flex().flex_1().min_h_0().relative().child(rows)
             .child(Scrollbar::vertical("settings-scroll", &self.settings.scroll, ScrollbarMode::Hover)))
     }

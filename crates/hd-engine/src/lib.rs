@@ -9,8 +9,10 @@ pub mod check;
 pub mod names;
 pub mod pieces;
 mod job;
+mod limit;
 mod net;
 
+pub use limit::Limit;
 pub use job::{Download, Phase, Segment, Status, part_of, state_of};
 
 use std::path::PathBuf;

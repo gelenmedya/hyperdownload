@@ -6,6 +6,7 @@ mod client;
 mod detail;
 mod downloads;
 mod launch;
+mod limits;
 mod look;
 mod model;
 #[cfg(windows)]

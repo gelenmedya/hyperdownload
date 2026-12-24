@@ -69,6 +69,9 @@ impl Downloads {
             grid = grid.child(h_flex().gap(space::SM).children(pair.iter().map(|(k, v)| field(*k, v.clone(), p))));
         }
         let mut actions = ty::CAPTION.apply(h_flex()).flex_wrap().gap(space::XS);
+        if crate::limits::can_limit(row) {
+            actions = actions.child(self.limit_button(row, cx));
+        }
         if row.group() == Filter::Finished && !row.deleted && (row.file.is_some() || !row.folder.is_empty()) {
             let path = row.file.clone().unwrap_or_else(|| row.folder.clone().into());
             actions = actions.child(button("open", "Open · Enter", p).h(rems(2.)).px(space::SM)

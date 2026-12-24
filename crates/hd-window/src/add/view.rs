@@ -290,7 +290,9 @@ impl Render for Sheet {
                 .on_click(cx.listener(move |s, _, _, cx| { s.start = start; cx.notify(); })));
         }
         fields = fields.child(when.flex_none()).when(self.start == Start::Queue, |d| d.child(
-            ty::CAPTION.apply(div()).text_color(p.secondary).child("The queue is unlimited. Downloads can start immediately.")));
+            ty::CAPTION.apply(div()).text_color(p.secondary).child(if self.limited {
+                "Starts when a slot opens. Watching starts immediately."
+            } else { "The queue is unlimited. Downloads can start immediately." })));
         let intro = rf_ui::motion::fade(0., 1., self.opened.elapsed(), motion::STANDARD, animate);
         if intro < 1. { window.request_animation_frame(); }
         let count = self.entries.iter().filter(|e| e.line.valid()).count();

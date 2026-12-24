@@ -92,6 +92,8 @@ struct Book {
 }
 
 struct Shared {
+    global: std::sync::OnceLock<crate::Limit>,
+    limit: crate::Limit,
     req: Request,
     book: Mutex<Book>,
     changed: Condvar,
@@ -180,8 +182,26 @@ impl Download {
 
     fn new(req: Request) -> Download {
         let url = req.url.clone();
-        Download { shared: Arc::new(Shared { req, book: Mutex::new(Book::new(url)), changed: Condvar::new(), pause: AtomicBool::new(false), cancel: AtomicBool::new(false) }) }
+        Download { shared: Arc::new(Shared {
+            global: Default::default(), limit: crate::Limit::new(0),
+            req, book: Mutex::new(Book::new(url)), changed: Condvar::new(), pause: AtomicBool::new(false), cancel: AtomicBool::new(false)
+        }) }
     }
+
+    /// Attach the shared budget before the first resume. Later changes use the same handle.
+    pub fn share_limit(&self, global: crate::Limit) {
+        let _ = self.shared.global.set(global);
+    }
+
+    pub fn set_limit(&self, rate: u32) { self.shared.limit.set(rate); }
+
+    pub fn limit(&self) -> u32 { self.shared.limit.rate() }
+
+    pub fn requested_name(&self) -> Option<&str> { self.shared.req.name.as_deref() }
+
+    pub fn expected_sha256(&self) -> Option<&str> { self.shared.req.sha256.as_deref() }
+
+    pub fn phase(&self) -> Phase { self.shared.book.lock().unwrap().phase.clone() }
 
     pub fn status(&self) -> Status {
         let b = self.shared.book.lock().unwrap();
@@ -542,9 +562,12 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
                 drop(file);
                 return stop_phase(shared, Some(&target));
             }
-            match body.read(&mut buf) {
+            let global = shared.global.get_or_init(|| crate::Limit::new(0));
+            let room = net::read_size(buf.len(), global, &shared.limit);
+            match body.read(&mut buf[..room]) {
                 Ok(0) => break,
                 Ok(n) => {
+                    if !global.charge(&shared.limit, n, stopped) { continue; }
                     if let Err(e) = write_at(&file, &buf[..n], at) {
                         return Phase::Failed(e.to_string());
                     }
@@ -820,6 +843,8 @@ fn work(shared: &Arc<Shared>, file: &File, agent: &ureq::Agent, initial_claim: O
                 break;
             }
             let room = usize::try_from(end - at).unwrap_or(usize::MAX).min(buf.len());
+            let global = shared.global.get_or_init(|| crate::Limit::new(0));
+            let room = net::read_size(room, global, &shared.limit);
             let read_res = if use_initial {
                 initial.as_mut().unwrap().read(&mut buf[..room])
             } else {
@@ -834,6 +859,7 @@ fn work(shared: &Arc<Shared>, file: &File, agent: &ureq::Agent, initial_claim: O
                     break;
                 }
                 Ok(n) => {
+                    if !global.charge(&shared.limit, n, stopped) { continue; }
                     if use_initial {
                         initial_at += n as u64;
                     }
@@ -1105,6 +1131,7 @@ mod gdrive_tests {
         let orig = format!("http://127.0.0.1:{port}/orig");
         let direct = format!("http://127.0.0.1:{port}/direct");
         let shared = Arc::new(Shared {
+            global: Default::default(), limit: crate::Limit::new(0),
             req: Request { url: orig.clone(), ..Default::default() },
             book: Mutex::new(Book::new(orig.clone())),
             changed: Condvar::new(),
@@ -1125,6 +1152,7 @@ mod gdrive_tests {
         let orig = format!("http://127.0.0.1:{port}/orig");
         let direct = format!("http://127.0.0.1:{port}/direct");
         let shared = Arc::new(Shared {
+            global: Default::default(), limit: crate::Limit::new(0),
             req: Request { url: orig.clone(), ..Default::default() },
             book: Mutex::new(Book::new(orig.clone())),
             changed: Condvar::new(),

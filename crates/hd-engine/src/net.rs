@@ -7,6 +7,12 @@ use ureq::ResponseExt as _;
 
 use crate::Request;
 
+// Bound read-ahead on each socket. Only the bytes actually returned are charged.
+pub(crate) fn read_size(room: usize, global: &crate::Limit, job: &crate::Limit) -> usize {
+    [global.rate(), job.rate()].into_iter().filter(|&r| r != 0)
+        .fold(room, |n, rate| n.min((rate as usize / 20).max(1)))
+}
+
 pub(crate) fn agent() -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)

@@ -187,6 +187,8 @@ pub struct Engine {
     pending: Mutex<Vec<Pending>>,
     /// HyperDownload: which torrent an addition (by its pending key) became, so that a caller following the key finds the torrent.
     resolved: Mutex<HashMap<u64, usize>>,
+    // Only the download manager owns a queue. Standalone sessions start as usual.
+    admissions: OnceLock<Mutex<Vec<(u64, usize, bool)>>>,
     // The session does not record dates for restored torrents.
     times: Mutex<HashMap<usize, (u64, Option<u64>)>>,
     choosers: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<Vec<usize>>>>,
@@ -378,6 +380,7 @@ impl Engine {
             settings_path,
             pending: Mutex::new(Vec::new()),
             resolved: Mutex::new(HashMap::new()),
+            admissions: OnceLock::new(),
             times: Mutex::new(HashMap::new()),
             choosers: Mutex::new(HashMap::new()),
             pending_seq: AtomicU64::new(1),
@@ -519,6 +522,20 @@ impl Engine {
     /// The torrent the addition with this pending key became, once it has.
     pub fn resolved(&self, key: u64) -> Option<usize> {
         self.resolved.lock().unwrap().get(&key).copied()
+    }
+
+    pub fn enable_queue(&self) {
+        self.admissions.get_or_init(Default::default);
+    }
+
+    /// Newly managed torrents only. A duplicate link must not resume a paused download.
+    pub fn take_additions(&self) -> Vec<(u64, usize, bool)> {
+        self.admissions.get().map(|list| std::mem::take(&mut *list.lock().unwrap())).unwrap_or_default()
+    }
+
+    // Queue maintenance does not need a copy of every file in every open chooser.
+    pub fn pending_keys(&self) -> HashSet<u64> {
+        self.pending.lock().unwrap().iter().filter(|p| p.error.is_none()).map(|p| p.key).collect()
     }
 
     pub fn set_passthrough(&self, on: bool) -> anyhow::Result<()> {
@@ -687,7 +704,7 @@ impl Engine {
         let opts = options()?;
         // Preserve the torrent's own subfolder when changing the destination drive.
         let folder = opts.dir.map(|root| root.join(output_folder.strip_prefix(&s.download_dir).unwrap_or(Path::new(""))));
-        self.add_to(torrent_bytes, only_files, seen_peers, folder, opts.paused).await
+        self.add_to(torrent_bytes, only_files, seen_peers, folder, opts.paused, Some(key)).await
     }
 
     /// Meta verisi hazır torrent'i oturuma ekler. Window kipinde duraklatılmış eklenir, pencere
@@ -699,12 +716,13 @@ impl Engine {
         only_files: Option<Vec<usize>>,
         initial_peers: Vec<SocketAddr>,
     ) -> anyhow::Result<usize> {
-        self.add_to(torrent_bytes, only_files, initial_peers, None, false).await
+        self.add_to(torrent_bytes, only_files, initial_peers, None, false, None).await
     }
 
     async fn add_to(&self, torrent_bytes: Bytes, only_files: Option<Vec<usize>>, initial_peers: Vec<SocketAddr>,
-        folder: Option<PathBuf>, paused: bool) -> anyhow::Result<usize> {
+        folder: Option<PathBuf>, paused: bool, key: Option<u64>) -> anyhow::Result<usize> {
         let window = self.storage == StorageMode::Window;
+        let admission = key.zip(self.admissions.get());
         let res = self
             .session
             .add_torrent(
@@ -714,7 +732,7 @@ impl Engine {
                     overwrite: true,
                     initial_peers: (!initial_peers.is_empty()).then_some(initial_peers),
                     output_folder: folder.map(|p| p.to_string_lossy().into_owned()),
-                    paused: window || paused,
+                    paused: window || paused || admission.is_some(),
                     ..Default::default()
                 }),
             )
@@ -723,6 +741,9 @@ impl Engine {
             AddTorrentResponse::Added(id, h) => {
                 self.times.lock().unwrap().insert(id, (crate::history::now_unix(), None));
                 if paused { self.set_user_paused(&h.info_hash().as_string(), true); }
+                if let Some((key, list)) = admission {
+                    list.lock().unwrap().push((key, id, paused));
+                }
                 if window {
                     // Pencere seçimi uygulanana dek duraklatılmış kalır (tam seçimle ASLA başlamaz);
                     // uygulanamazsa bakım döngüsü yeniden dener ve başarınca başlatır.
@@ -1355,10 +1376,31 @@ impl Engine {
         }
     }
 
+    pub fn set_rates(&self, down: u32, up: u32) {
+        use std::num::NonZeroU32;
+        let limits = &self.session.ratelimits;
+        // Replacing a quota also refills its burst allowance.
+        if limits.get_download_bps() != NonZeroU32::new(down) {
+            limits.set_download_bps(NonZeroU32::new(down));
+        }
+        if limits.get_upload_bps() != NonZeroU32::new(up) {
+            limits.set_upload_bps(NonZeroU32::new(up));
+        }
+    }
+
+    pub fn limit_download(&self, id: usize, rate: u32) -> anyhow::Result<()> {
+        let handle = self.handle(id)?;
+        let limits = &handle.shared().ratelimits;
+        let value = std::num::NonZeroU32::new(rate);
+        if limits.get_download_bps() != value { limits.set_download_bps(value); }
+        Ok(())
+    }
+
     /// Kullanıcı duraklatması: kalıcı olarak hatırlanır (yeniden açılışta duraklatılmış kalır).
     pub async fn pause_torrent(&self, id: usize) -> anyhow::Result<()> {
         let h = self.handle(id)?;
         self.set_user_paused(&h.info_hash().as_string(), true);
+        if h.is_paused() { return Ok(()); }
         self.session.pause(&h).await
     }
 

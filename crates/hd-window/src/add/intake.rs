@@ -119,11 +119,13 @@ impl Downloads {
 
     pub fn show_sheet(&mut self, text: String, choice: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         self.page = Page::Downloads;
+        self.more = None;
         self.banner = None;
         self.sort_open = false;
         let owner = cx.weak_entity();
         let folder = self.places.downloads.to_string_lossy().into_owned();
-        self.sheet = Some(cx.new(|cx| Sheet::new(owner, text, choice, folder, window, cx)));
+        let limited = self.state.concurrent > 0;
+        self.sheet = Some(cx.new(|cx| Sheet::new(owner, text, choice, folder, limited, window, cx)));
         cx.notify();
     }
 

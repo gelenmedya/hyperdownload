@@ -117,6 +117,7 @@ fn serve(args: &[String]) {
         write_rpc_file(&data, port, &hub.token);
         // finished torrents keep seeding until their ratio or time limit
         hub.seeding.spawn();
+        hub.spawn_queue();
 
         // the list on the disk follows the downloads while they run
         let saver = hub.clone();
@@ -160,6 +161,7 @@ fn write_rpc_file(data: &std::path::Path, port: u16, token: &str) {
 
 /// Ends the program cleanly: the lists written, the torrents paused, `rpc.json` removed.
 pub async fn shutdown(hub: &Hub) {
+    let _guard = hub.admission.lock().await;
     hub.save();
     for job in hub.http_jobs() {
         job.download.pause();
