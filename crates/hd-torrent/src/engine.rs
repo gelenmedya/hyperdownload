@@ -142,6 +142,8 @@ pub struct TorrentView {
     pub total_bytes: u64,
     pub torrent_bytes: u64,
     pub finished: bool,
+    pub added_at: Option<u64>,
+    pub finished_at: Option<u64>,
     /// Bytes uploaded to peers since the torrent last started running.
     pub uploaded: u64,
     pub down: f64,
@@ -161,6 +163,18 @@ pub struct TorrentView {
     pub quality: Option<String>,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PeerView {
+    pub address: String,
+    pub client: Option<String>,
+    pub transport: Option<String>,
+    pub interested: bool,
+    pub progress: Option<f64>,
+    pub downloaded: u64,
+    pub uploaded: u64,
+}
+
 pub struct Engine {
     pub session: Arc<Session>,
     settings: RwLock<Settings>,
@@ -173,6 +187,8 @@ pub struct Engine {
     pending: Mutex<Vec<Pending>>,
     /// HyperDownload: which torrent an addition (by its pending key) became, so that a caller following the key finds the torrent.
     resolved: Mutex<HashMap<u64, usize>>,
+    // The session does not record dates for restored torrents.
+    times: Mutex<HashMap<usize, (u64, Option<u64>)>>,
     choosers: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<Vec<usize>>>>,
     pending_seq: AtomicU64,
     focus_seq: AtomicU64,
@@ -362,6 +378,7 @@ impl Engine {
             settings_path,
             pending: Mutex::new(Vec::new()),
             resolved: Mutex::new(HashMap::new()),
+            times: Mutex::new(HashMap::new()),
             choosers: Mutex::new(HashMap::new()),
             pending_seq: AtomicU64::new(1),
             focus_seq: AtomicU64::new(0),
@@ -704,6 +721,7 @@ impl Engine {
             .await?;
         match res {
             AddTorrentResponse::Added(id, h) => {
+                self.times.lock().unwrap().insert(id, (crate::history::now_unix(), None));
                 if paused { self.set_user_paused(&h.info_hash().as_string(), true); }
                 if window {
                     // Pencere seçimi uygulanana dek duraklatılmış kalır (tam seçimle ASLA başlamaz);
@@ -905,6 +923,30 @@ impl Engine {
             .context("torrent bulunamadı")
     }
 
+    pub fn peers(&self, id: usize) -> anyhow::Result<Vec<PeerView>> {
+        let h = self.handle(id)?;
+        let Some(live) = h.live() else { return Ok(Vec::new()) };
+        let total = h.metadata.load().as_ref().map_or(0, |m| m.lengths().total_pieces() as usize);
+        let mut peers: Vec<_> = live.per_peer_stats_snapshot(Default::default()).peers.into_iter()
+            .map(|(address, p)| PeerView {
+                address,
+                client: p.client_name.map(|s| s.chars().filter(|c| !c.is_control()).take(96).collect()),
+                transport: p.conn_kind.map(|k| k.to_string()),
+                interested: p.interested,
+                progress: p.pieces.filter(|_| total > 0).map(|n| n.min(total) as f64 / total as f64),
+                downloaded: p.counters.fetched_bytes,
+                uploaded: p.counters.uploaded_bytes,
+            }).collect();
+        peers.sort_unstable_by(|a, b| a.address.cmp(&b.address));
+        Ok(peers)
+    }
+
+    pub fn trackers(&self, id: usize) -> anyhow::Result<Vec<String>> {
+        let mut urls: Vec<_> = self.handle(id)?.shared().trackers.iter().map(ToString::to_string).collect();
+        urls.sort_unstable();
+        Ok(urls)
+    }
+
     pub fn list(&self) -> Vec<TorrentView> {
         let ids: Vec<usize> = self
             .session
@@ -924,7 +966,7 @@ impl Engine {
         let h = self.handle(id).ok()?;
         let stats = h.stats();
         let shared = h.shared();
-        let only = h.only_files();
+        let only = h.only_files().map(|indices| indices.into_iter().collect::<HashSet<_>>());
         let meta = h.metadata.load_full();
 
         let mut file_list: Vec<(usize, String, String, u64)> = Vec::new();
@@ -1001,6 +1043,11 @@ impl Engine {
                 .collect()
         });
 
+        let (added_at, finished_at) = self.times.lock().unwrap().get_mut(&id).map(|(added, finished)| {
+            if stats.finished { finished.get_or_insert_with(crate::history::now_unix); }
+            else { *finished = None; }
+            (Some(*added), *finished)
+        }).unwrap_or_default();
         Some(TorrentView {
             id,
             info_hash: shared.info_hash.as_string(),
@@ -1011,6 +1058,7 @@ impl Engine {
             total_bytes: stats.total_bytes,
             torrent_bytes,
             finished: stats.finished,
+            added_at, finished_at,
             uploaded: stats.uploaded_bytes,
             down,
             up,
@@ -1209,6 +1257,7 @@ impl Engine {
         self.session
             .delete(librqbit::api::TorrentIdOrHash::Id(id), delete_files)
             .await?;
+        self.times.lock().unwrap().remove(&id);
 
         let mut leftover = Vec::new();
         for p in &paths {

@@ -39,6 +39,8 @@ impl Downloads {
         let p = self.look.palette;
         let scale = self.look.rem / 16.;
         let focused = self.search.focus_handle(cx).is_focused(window);
+        let compact_name = (self.pane.is_some() && f32::from(window.viewport_size().height) < self.look.rem * 16. && !focused)
+            .then(|| self.state.rows.iter().find(|r| Some(&r.gid) == self.cursor.as_ref())).flatten();
         let field = Input::new(&self.search, |_, _, _, _| {}).appearance(false)
             .prefix(Icon::new(I::Search).size(icon::MD).text_color(p.secondary))
             .clear_button("Clear search").rounded(radius::SMALL).bg(p.card)
@@ -48,13 +50,14 @@ impl Downloads {
         } else { field };
         let content = h_flex().w_full().min_w_0().gap(space::MD).pr(space::MD)
             .child(img(self.logo.clone()).size(rems(1.5)).flex_shrink_0())
-            .when(width > 440. * scale, |d| d.child(ty::LABEL.apply(div()).child("hyperdownload")))
-            .child(h_flex().flex_1().min_w_0().justify_center()
+            .when(width > 440. * scale && compact_name.is_none(), |d| d.child(ty::LABEL.apply(div()).child("hyperdownload")))
+            .children(compact_name.map(|r| ty::LABEL.apply(div()).flex_1().min_w_0().truncate().child(r.name.clone())))
+            .when(compact_name.is_none(), |d| d.child(h_flex().flex_1().min_w_0().justify_center()
                 .child(div().id("search-box").occlude().w_full().max_w(rems(23.)).min_w_0()
                     .on_action(|_: &rf_ui::input::NextField, window, cx| window.focus_next(cx))
                     .on_action(|_: &rf_ui::input::PreviousField, window, cx| window.focus_prev(cx))
                     .tooltip(|_, cx| tooltip::label("Search by name, host or folder  ·  Ctrl+F", cx))
-                    .child(field)))
+                    .child(field))))
             .when(width >= 675. * scale, |d| d.child(self.rates()));
         TitleBar {
             height: caption::HEIGHT.max(px(46. * scale)),
@@ -231,6 +234,7 @@ impl Downloads {
             .on_click(cx.listener(move |v, event: &ClickEvent, window, cx| {
                 v.focus.focus(window, cx);
                 v.select(ix, event.modifiers().shift, event.modifiers().control, cx);
+                if !event.modifiers().shift && !event.modifiers().control { v.show_detail(cx); }
                 if event.click_count() == 2 { v.activate_row(ix, window, cx); }
             }))
             .child(line)
@@ -289,7 +293,10 @@ impl Render for Downloads {
         let rem = px(self.look.rem);
         if window.rem_size() != rem { window.set_rem_size(rem); }
         let width = f32::from(window.viewport_size().width);
-        let compact = width < self.look.rem * 45.;
+        let detail_width = if self.wide_detail { 28. } else { 22. };
+        let full = self.pane.is_some() && width < self.look.rem * (detail_width + 25.);
+        let short = self.pane.is_some() && f32::from(window.viewport_size().height) < self.look.rem * 18.;
+        let compact = width < self.look.rem * (45. + if self.pane.is_some() { detail_width } else { 0. });
         let small = width < self.look.rem * 42.1875;
         let height = self.list.viewport_bounds().size.height;
         let indicator = scrollbar::vertical_indicator(height, height + self.list.max_offset_for_scrollbar().y,
@@ -332,7 +339,7 @@ impl Render for Downloads {
             .on_file_drop_exit(cx.listener(|v, _, _, cx| { v.dragging = false; cx.notify(); }))
             .on_drop(cx.listener(Self::dropped))
             .child(self.title(width, window, cx))
-            .children(self.banner.as_ref().map(|text| {
+            .children(self.banner.as_ref().filter(|_| !short).map(|text| {
                 let name = crate::add::batch::parse(text).iter().find(|l| l.valid()).map(|l| l.label()).unwrap_or_default();
                 h_flex().flex_none().gap(space::SM).px(space::MD).py(space::XS).bg(p.card)
                     .child(div().flex_1().truncate().child(format!("A link is on the clipboard: {name}")))
@@ -342,8 +349,10 @@ impl Render for Downloads {
                         })))
                     .child(action(I::X, "Dismiss link", p).on_click(cx.listener(|v, _, _, cx| { v.banner = None; cx.notify(); })))
             }))
-            .child(h_flex().flex_1().min_h_0().items_stretch().child(self.sidebar(compact, cx)).child(panel))
-            .when(!self.loading && self.offline.is_none(), |d| d.child(footer))
+            .child(h_flex().flex_1().min_h_0().items_stretch()
+                .when(!full, |d| d.child(self.sidebar(compact, cx)).child(panel))
+                .children(self.detail(full, detail_width, window, cx)))
+            .when(!short && !self.loading && self.offline.is_none(), |d| d.child(footer))
             .children(self.dialog.clone())
             .children(self.sheet.clone())
             .when(self.dragging, |d| d.child(v_flex().id("drop-target").absolute().inset_0().occlude().items_center().justify_center()

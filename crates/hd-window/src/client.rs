@@ -135,6 +135,18 @@ impl Client {
         Ok(state)
     }
 
+    pub fn watch(&self, gid: &str, file: usize, subtitle: Option<usize>) -> Result<(), String> {
+        // Older installations treat any launch as a request to focus the list.
+        let version = self.rpc("aria2.getVersion", vec![])?;
+        if !version["enabledFeatures"].as_array().is_some_and(|a| a.iter().any(|f| f == "player")) {
+            return Err("Playback isn’t available in this version.".into());
+        }
+        let mut player = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+        player.arg("--watch").arg(gid).arg(file.to_string());
+        if let Some(index) = subtitle { player.arg("--subtitle").arg(index.to_string()); }
+        player.spawn().map(|_| ()).map_err(|e| format!("Could not open the player. {e}"))
+    }
+
     pub fn change(&self, jobs: Vec<(&'static str, String)>) -> Result<(), String> {
         for (method, gid) in jobs {
             self.call(method, Some(&gid))?;

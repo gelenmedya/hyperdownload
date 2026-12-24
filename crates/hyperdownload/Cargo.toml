@@ -22,3 +22,9 @@ tokio = { version = "1", features = ["full"] }
 
 [build-dependencies]
 embed-resource = "3"
+
+# Use the same local swarm as hd-torrent for end-to-end RPC tests.
+[dev-dependencies]
+librqbit = { version = "9.1.0", default-features = false, features = ["rust-tls"] }
+rand = "0.9"
+tempfile = "3"

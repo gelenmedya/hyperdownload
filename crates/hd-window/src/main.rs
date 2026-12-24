@@ -3,6 +3,7 @@
 mod add;
 mod bars;
 mod client;
+mod detail;
 mod downloads;
 mod look;
 mod model;
@@ -55,6 +56,8 @@ fn already_open() -> bool {
 struct Placement {
     rect: [f32; 4],
     maximized: bool,
+    #[serde(default)]
+    wide_detail: bool,
 }
 
 impl Placement {
@@ -70,7 +73,7 @@ impl Placement {
         Some(if self.maximized { WindowBounds::Maximized(rect) } else { WindowBounds::Windowed(rect) })
     }
 
-    fn watch(path: PathBuf, window: &mut Window, cx: &Context<downloads::Downloads>) {
+    fn watch(path: PathBuf, window: &mut Window, cx: &Context<downloads::Downloads>) -> std::sync::mpsc::Sender<Self> {
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             while let Ok(mut last) = rx.recv() {
@@ -80,13 +83,21 @@ impl Placement {
                 }
             }
         });
-        cx.observe_window_bounds(window, move |_, window, _| {
-            if !window.is_visible() { return; }
-            let bounds = window.window_bounds();
-            let b = bounds.get_bounds();
-            let rect = [b.origin.x.into(), b.origin.y.into(), b.size.width.into(), b.size.height.into()];
-            let _ = tx.send(Self { rect, maximized: matches!(bounds, WindowBounds::Maximized(_)) });
+        cx.observe_window_bounds(window, move |v, window, _| {
+            if window.is_visible() { v.remember_placement(window); }
         }).detach();
+        tx
+    }
+}
+
+impl downloads::Downloads {
+    pub fn remember_placement(&self, window: &Window) {
+        let bounds = window.window_bounds();
+        let b = bounds.get_bounds();
+        let rect = [b.origin.x.into(), b.origin.y.into(), b.size.width.into(), b.size.height.into()];
+        let _ = self.placement.send(Placement {
+            rect, maximized: matches!(bounds, WindowBounds::Maximized(_)), wide_detail: self.wide_detail,
+        });
     }
 }
 
@@ -124,6 +135,7 @@ fn main() {
         let dark = rf_ui::theme::dark(cx.window_appearance());
         let look = look::Look::resolve(initial.as_deref(), &fallback, dark, None);
         look.install(cx);
+        let wide_detail = saved.as_ref().is_some_and(|s| s.wide_detail);
         let bounds = saved.and_then(|s| s.bounds(cx)).unwrap_or_else(|| {
             WindowBounds::Windowed(Bounds::centered(None, size(px(980.), px(640.)), cx))
         });
@@ -137,8 +149,8 @@ fn main() {
         let opened = rf_ui::root::open(options, cx, move |window, cx| {
             window.set_window_title("hyperdownload");
             cx.new(|cx| {
-                Placement::watch(path, window, cx);
-                downloads::Downloads::new(places, look, source, fallback, window, cx)
+                let placement = Placement::watch(path, window, cx);
+                downloads::Downloads::new(places, look, source, fallback, wide_detail, placement, window, cx)
             })
         });
         if opened.is_err() { cx.quit(); }

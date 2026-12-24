@@ -9,12 +9,14 @@ pub enum Check { None, Some, All }
 #[derive(Clone, Copy)]
 pub enum Pick { Suggested, Videos, All, None }
 
-struct File {
-    index: usize,
-    path: String,
-    kind: String,
+pub struct File {
+    pub index: usize,
+    pub path: String,
+    pub kind: String,
+    pub done: u64,
     bytes: u64,
     selected: bool,
+    included: bool,
     suggested: bool,
 }
 
@@ -51,11 +53,16 @@ impl Tree {
         let mut files = Vec::new();
         for item in value["files"].as_array()? {
             let index = item["index"].as_str()?.parse().ok()?;
+            let selected = match &item["selected"] {
+                Value::Null => suggested.contains(&index),
+                v => v == "true" || v == true,
+            };
             files.push(File {
                 index, path: item["path"].as_str()?.replace('\\', "/"),
+                done: item["completedLength"].as_str().and_then(|s| s.parse().ok()).unwrap_or(0),
                 bytes: item["length"].as_str()?.parse().ok()?,
                 kind: item["kind"].as_str().unwrap_or_default().into(),
-                selected: suggested.contains(&index), suggested: suggested.contains(&index),
+                selected, included: selected, suggested: suggested.contains(&index),
             });
         }
         if files.is_empty() { return None; }
@@ -97,6 +104,35 @@ impl Tree {
     }
 
     pub fn len(&self) -> usize { self.files.len() }
+
+    pub fn file(&self, node: usize) -> Option<&File> {
+        let n = self.nodes.get(node)?;
+        (!n.folder).then(|| &self.files[n.range.start])
+    }
+
+    pub fn changed(&self) -> bool {
+        self.files.iter().any(|f| f.included != f.selected)
+    }
+
+    pub fn applied(&mut self) {
+        for f in &mut self.files { f.included = f.selected; }
+    }
+
+    // Progress updates must leave an unfinished edit and collapsed folders alone.
+    pub fn refresh(&mut self, next: Self) {
+        if self.files.len() != next.len() || self.files.iter().zip(&next.files)
+            .any(|(a, b)| a.index != b.index || a.path != b.path) {
+            *self = next;
+            return;
+        }
+        let editing = self.changed();
+        for (old, new) in self.files.iter_mut().zip(next.files) {
+            old.done = new.done;
+            old.included = new.included;
+            if !editing { old.selected = new.selected; }
+        }
+        self.recount();
+    }
 
     pub fn main_path(&self) -> Option<&str> {
         self.files.iter().filter(|f| f.selected).max_by_key(|f| f.bytes).map(|f| f.path.as_str())

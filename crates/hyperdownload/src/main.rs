@@ -158,8 +158,8 @@ fn write_rpc_file(data: &std::path::Path, port: u16, token: &str) {
 /// Ends the program cleanly: the lists written, the torrents paused, `rpc.json` removed.
 pub async fn shutdown(hub: &Hub) {
     hub.save();
-    for (_, d, _) in hub.http_jobs() {
-        d.pause();
+    for job in hub.http_jobs() {
+        job.download.pause();
     }
     hub.torrent.shutdown().await;
     let _ = std::fs::remove_file(hub.data.join("rpc.json"));

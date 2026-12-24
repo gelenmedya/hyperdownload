@@ -16,6 +16,10 @@ use crate::model::{Filter, Row, Snapshot, Sort, STATES};
 type Jobs = Vec<(&'static str, String)>;
 
 pub struct Downloads {
+    pub placement: std::sync::mpsc::Sender<crate::Placement>,
+    pub wide_detail: bool,
+    pub pane: Option<crate::detail::Pane>,
+    pub history: crate::detail::History,
     pub places: Places,
     pub client: Option<Client>,
     pub sheet: Option<Entity<crate::add::Sheet>>,
@@ -48,7 +52,8 @@ pub struct Downloads {
 }
 
 impl Downloads {
-    pub fn new(places: Places, look: Look, path: PathBuf, fallback: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(places: Places, look: Look, path: PathBuf, fallback: String, wide_detail: bool,
+        placement: std::sync::mpsc::Sender<crate::Placement>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle().tab_stop(true);
         focus.focus(window, cx);
         let search = cx.new(|cx| {
@@ -85,6 +90,7 @@ impl Downloads {
 
         Self::intake(places.data.clone(), window, cx);
         let mut view = Self {
+            placement, wide_detail, pane: None, history: Default::default(),
             sheet: None, incoming: vec![], offer_clipboard: false, banner: None, seen: HashSet::new(), dragging: false,
             places, client: None, look, focus, search,
             logo: Arc::new(Image::from_bytes(ImageFormat::PNG, include_bytes!("../../../assets/hyperdownload-256.png").to_vec())),
@@ -141,6 +147,8 @@ impl Downloads {
     }
 
     fn disconnected(&mut self, message: String, cx: &mut Context<Self>) {
+        self.pane = None;
+        self.history = Default::default();
         self.client = None;
         self.offline = Some(message);
         self.sort_open = false;
@@ -152,6 +160,7 @@ impl Downloads {
     }
 
     fn replace(&mut self, state: Snapshot, cx: &mut Context<Self>) {
+        self.history.record(&state.rows, std::time::Instant::now());
         if state != self.state {
             let layout_changed = self.state.rows.len() != state.rows.len() ||
                 self.state.rows.iter().zip(&state.rows).any(|(a, b)| a.gid != b.gid || a.state != b.state || a.choice != b.choice);
@@ -163,6 +172,7 @@ impl Downloads {
                 cx.notify();
             }
         }
+        self.refresh_detail(cx);
     }
 
     pub fn sort(&self) -> Sort {
@@ -195,6 +205,7 @@ impl Downloads {
         let ids: HashSet<_> = self.visible.iter().map(|i| &self.state.rows[*i].gid).collect();
         self.selected.retain(|gid| ids.contains(gid));
         self.cursor = self.cursor.take().filter(|gid| ids.contains(gid));
+        if self.cursor.is_none() { self.pane = None; }
         self.anchor = self.anchor.take().filter(|gid| ids.contains(gid));
         cx.notify();
     }
@@ -213,6 +224,10 @@ impl Downloads {
             if !toggle || !self.selected.remove(&gid) { self.selected.insert(gid.clone()); }
         }
         self.cursor = Some(gid);
+        if self.pane.is_some() {
+            if self.selected.len() == 1 && !extend && !toggle { self.show_detail(cx); }
+            else { self.pane = None; }
+        }
         self.list.scroll_to_reveal_item(ix);
         cx.notify();
     }
@@ -292,19 +307,33 @@ impl Downloads {
             self.search.update(cx, |s, cx| { s.focus(window, cx); s.select_all(window, cx); });
         } else if k.key == "escape" {
             if self.sort_open { self.sort_open = false; }
+            else if self.pane.is_some() { self.close_detail(window, cx); }
             else if !self.search.read(cx).value().is_empty() {
                 self.search.update(cx, |s, cx| s.set_value("", window, cx));
             } else { self.selected.clear(); self.cursor = None; self.anchor = None; }
             self.focus.focus(window, cx);
+        } else if k.key == "f9" && !event.is_held {
+            self.sort_open = false;
+            if self.pane.is_some() { self.close_detail(window, cx); }
+            else if !self.visible.is_empty() {
+                self.select(self.position(&self.cursor).unwrap_or(0), false, false, cx);
+                self.show_detail(cx);
+                self.focus_detail(window, cx);
+            }
         } else if m.control && matches!(k.key.as_str(), "1" | "2" | "3" | "4" | "5" | "6" | "7") {
             self.set_filter(STATES[k.key.as_bytes()[0] as usize - b'1' as usize], cx);
             self.focus.focus(window, cx);
+        } else if self.detail_key(event, window, cx) {
+            cx.notify();
         } else if self.focus.is_focused(window) {
             let last = self.visible.len().saturating_sub(1);
             let current = self.position(&self.cursor);
             let page = (f32::from(window.viewport_size().height) / (self.look.rem * 5.) - 1.).max(1.) as usize;
             match k.key.as_str() {
-                "a" if m.control => self.selected = self.visible.iter().map(|i| self.state.rows[*i].gid.clone()).collect(),
+                "a" if m.control => {
+                    self.pane = None;
+                    self.selected = self.visible.iter().map(|i| self.state.rows[*i].gid.clone()).collect();
+                }
                 "space" if !event.is_held => self.toggle(None, cx),
                 "delete" if !event.is_held => self.confirm(Remove::Selection, window, cx),
                 "enter" if !event.is_held => {
@@ -326,7 +355,12 @@ impl Downloads {
         let row = &self.state.rows[i];
         if row.choice {
             self.show_sheet(row.name.clone(), Some(row.gid.clone()), window, cx);
-        } else { self.open(ix, false, cx); }
+        } else if row.group() == Filter::Finished && !row.deleted {
+            self.open(ix, false, cx);
+        } else {
+            self.show_detail(cx);
+            self.focus_detail(window, cx);
+        }
     }
 
     pub fn open(&self, ix: usize, reveal: bool, cx: &App) {

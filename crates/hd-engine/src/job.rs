@@ -70,6 +70,7 @@ fn segments_of(b: &Book) -> Vec<Segment> {
 
 struct Book {
     phase: Phase,
+    finished: Option<std::time::SystemTime>,
     url: String,
     name: Option<String>,
     /// The finished file's path, chosen once the name is known.
@@ -168,6 +169,15 @@ impl Download {
         self.shared.book.lock().unwrap().url.clone()
     }
 
+    pub fn verified_sha256(&self) -> Option<&str> {
+        let expected = self.shared.req.sha256.as_deref()?;
+        matches!(self.shared.book.lock().unwrap().phase, Phase::Done(_)).then(|| expected.trim())
+    }
+
+    pub fn finished(&self) -> Option<std::time::SystemTime> {
+        self.shared.book.lock().unwrap().finished
+    }
+
     fn new(req: Request) -> Download {
         let url = req.url.clone();
         Download { shared: Arc::new(Shared { req, book: Mutex::new(Book::new(url)), changed: Condvar::new(), pause: AtomicBool::new(false), cancel: AtomicBool::new(false) }) }
@@ -240,6 +250,7 @@ impl Download {
         thread::spawn(move || {
             let end = lead(&shared, saved);
             let mut b = shared.book.lock().unwrap();
+            if matches!(end, Phase::Done(_)) { b.finished = Some(std::time::SystemTime::now()); }
             b.phase = end;
             b.workers = 0;
             shared.changed.notify_all();
@@ -251,6 +262,7 @@ impl Book {
     fn new(url: String) -> Book {
         Book {
             phase: Phase::Starting,
+            finished: None,
             url,
             name: None,
             target: None,

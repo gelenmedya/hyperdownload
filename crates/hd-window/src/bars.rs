@@ -8,7 +8,11 @@ pub fn ember() -> Hsla {
 }
 
 pub fn progress(row: &Row, track: Hsla, animate: bool) -> Option<AnyElement> {
-    let base = div().relative().h(px(6.)).w_full().rounded_full().overflow_hidden().bg(track);
+    sized(row, track, animate, px(6.))
+}
+
+pub fn sized(row: &Row, track: Hsla, animate: bool, height: Pixels) -> Option<AnyElement> {
+    let base = div().relative().h(height).w_full().rounded_full().overflow_hidden().bg(track);
     let bar = match &row.bar {
         Bar::None => return None,
         Bar::Searching => {
@@ -31,7 +35,7 @@ pub fn progress(row: &Row, track: Hsla, animate: bool) -> Option<AnyElement> {
         Bar::Segments(segments) if !segments.is_empty() && row.total > 0 => {
             // Each connection owns its byte range, even when the ranges are uneven.
             let span: f32 = segments.iter().map(|s| s.1.saturating_sub(s.0) as f32).sum();
-            h_flex().h(px(6.)).w_full().children(segments.iter().enumerate().map(|(i, &(start, end, written, active))| {
+            h_flex().h(height).w_full().children(segments.iter().enumerate().map(|(i, &(start, end, written, active))| {
                 let width = end.saturating_sub(start).max(1) as f32;
                 let f = (written as f32 / width).min(1.);
                 let fill = h_flex().h_full().w(relative(f)).justify_end().rounded_full().bg(ember())

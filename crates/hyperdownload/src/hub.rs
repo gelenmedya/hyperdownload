@@ -40,8 +40,10 @@ pub fn named(gid: u64) -> Named {
     }
 }
 
+#[derive(Clone)]
 pub struct HttpJob {
     pub gid: u64,
+    pub added: Option<u64>,
     pub download: Download,
     pub dir: PathBuf,
 }
@@ -122,11 +124,11 @@ impl Hub {
             match (l.status.as_str(), resumable) {
                 ("paused", None) if l.target.is_none() => {
                     let download = Download::paused(Request { url: l.url, dir: l.dir.clone(), ..Default::default() });
-                    self.http.lock().unwrap().push(HttpJob { gid: l.gid, download, dir: l.dir });
+                    self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download, dir: l.dir });
                 }
                 ("paused" | "active", Some(state)) => {
                     if let Ok(d) = Download::paused_from(&state, Request { dir: l.dir.clone(), ..Default::default() }) {
-                        self.http.lock().unwrap().push(HttpJob { gid: l.gid, download: d, dir: l.dir });
+                        self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download: d, dir: l.dir });
                     }
                 }
                 ("complete", _) => self.ended.lock().unwrap().push(EndedJob { gid: l.gid, url: l.url, dir: l.dir, target: l.target.clone(), phase: Phase::Done(l.target.unwrap_or_default()) }),
@@ -182,8 +184,9 @@ impl Hub {
     pub fn add_http(&self, req: Request, paused: bool) -> u64 {
         let gid = self.next.fetch_add(1, Ordering::SeqCst);
         let dir = req.dir.clone();
+        let added = Some(hd_torrent::history::now_unix());
         let download = if paused { Download::paused(req) } else { Download::start(req) };
-        self.http.lock().unwrap().push(HttpJob { gid, download, dir });
+        self.http.lock().unwrap().push(HttpJob { gid, added, download, dir });
         self.save();
         gid
     }
@@ -192,12 +195,12 @@ impl Hub {
         self.http.lock().unwrap().iter().find(|j| j.gid == gid).map(|j| j.download.clone())
     }
 
-    pub fn http_dir(&self, gid: u64) -> Option<PathBuf> {
-        self.http.lock().unwrap().iter().find(|j| j.gid == gid).map(|j| j.dir.clone())
+    pub fn http_job(&self, gid: u64) -> Option<HttpJob> {
+        self.http.lock().unwrap().iter().find(|j| j.gid == gid).cloned()
     }
 
-    pub fn http_jobs(&self) -> Vec<(u64, Download, PathBuf)> {
-        self.http.lock().unwrap().iter().map(|j| (j.gid, j.download.clone(), j.dir.clone())).collect()
+    pub fn http_jobs(&self) -> Vec<HttpJob> {
+        self.http.lock().unwrap().clone()
     }
 
     pub fn ended(&self) -> Vec<EndedJob> {

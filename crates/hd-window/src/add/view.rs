@@ -10,7 +10,7 @@ use crate::model::{Filter, bytes};
 use crate::tree::{Check, Pick};
 use crate::view::{button, glyph};
 
-fn middle(name: &str, limit: usize) -> String {
+pub(crate) fn middle(name: &str, limit: usize) -> String {
     if name.chars().count() <= limit { return name.to_owned(); }
     let head: String = name.chars().take(limit / 2).collect();
     let tail: String = name.chars().rev().take(limit / 2).collect();

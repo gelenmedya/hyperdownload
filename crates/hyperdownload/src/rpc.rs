@@ -90,6 +90,8 @@ const METHODS: &[&str] = &[
     "aria2.forceShutdown",
     "system.listMethods",
     "hd.state",
+    "hd.peers",
+    "hd.trackers",
     "hd.choices",
     "hd.claimChoice",
     "hd.previewStatus",
@@ -284,6 +286,18 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
             Ok(json!("OK"))
         }
         // ---- HyperDownload's own
+        "hd.peers" | "hd.trackers" => {
+            let id = match hub::named(param_gid(params, 0)?) {
+                Named::Torrent(id) => id,
+                Named::Adding(key) => hub.torrent.resolved(key).ok_or_else(|| bad("Waiting for torrent metadata."))?,
+                Named::Http(_) => return Err(bad("A torrent GID is required.")),
+            };
+            if method == "hd.peers" {
+                Ok(json!(hub.torrent.peers(id).map_err(|_| bad("Torrent unavailable."))?))
+            } else {
+                Ok(json!(hub.torrent.trackers(id).map_err(|_| bad("Torrent unavailable."))?))
+            }
+        }
         "hd.state" => {
             let disk = hub.download_disk().await;
             let options = hub.options.export(global_options(hub.seeding.defaults(), &hub.downloads));
@@ -416,7 +430,7 @@ fn all(hub: &Hub) -> Vec<Value> {
 
 // Only the window needs the piece maps for the whole list on every poll.
 fn downloads(hub: &Hub, maps: bool) -> Vec<Value> {
-    let mut out: Vec<Value> = hub.http_jobs().into_iter().map(|(gid, d, dir)| http_status(gid, &d.status(), &d.url(), &dir, d.target())).collect();
+    let mut out: Vec<Value> = hub.http_jobs().into_iter().map(http_row).collect();
     for e in hub.ended() {
         let s = hd_engine::Status { phase: e.phase.clone(), name: e.target.as_ref().and_then(|t| t.file_name()).map(|n| n.to_string_lossy().into_owned()), total: None, done: 0, speed: 0, connections: 0, resumable: false, segments: Vec::new() };
         out.push(http_status(e.gid, &s, &e.url, &e.dir, e.target.clone()));
@@ -432,8 +446,8 @@ fn downloads(hub: &Hub, maps: bool) -> Vec<Value> {
 
 fn status_of(hub: &Hub, gid: u64) -> Option<Value> {
     match hub::named(gid) {
-        Named::Http(g) => match hub.http(g) {
-            Some(d) => Some(http_status(g, &d.status(), &d.url(), &hub.http_dir(g).unwrap_or_default(), d.target())),
+        Named::Http(g) => match hub.http_job(g) {
+            Some(job) => Some(http_row(job)),
             None => all(hub).into_iter().find(|s| s["gid"] == gid_text(g)),
         },
         Named::Torrent(id) => hub.torrent.view(id, true).map(|t| torrent_status(hub, &t, true)),
@@ -443,6 +457,17 @@ fn status_of(hub: &Hub, gid: u64) -> Option<Value> {
             None => hub.torrent.pending().into_iter().find(|p| p.key == key).map(|p| adding_status(&p)),
         },
     }
+}
+
+fn http_row(job: hub::HttpJob) -> Value {
+    let d = job.download;
+    let mut row = http_status(job.gid, &d.status(), &d.url(), &job.dir, d.target());
+    row["hdAdded"] = json!(job.added);
+    row["hdFinished"] = json!(d.finished().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()));
+    if row["status"] == "complete" && let Some(hash) = d.verified_sha256() {
+        row["hdSha256"] = json!(hash);
+    }
+    row
 }
 
 fn http_status(gid: u64, s: &hd_engine::Status, url: &str, dir: &std::path::Path, target: Option<PathBuf>) -> Value {
@@ -528,7 +553,7 @@ fn torrent_row(t: &TorrentView, seeding: bool, limits: Limits, have: Option<&[bo
     let files: Vec<Value> = t
         .files
         .as_ref()
-        .map(|fs| fs.iter().map(|f| json!({ "index": (f.idx + 1).to_string(), "path": f.path, "length": f.len.to_string(), "completedLength": f.progress.to_string(), "selected": f.included.to_string() })).collect())
+        .map(|fs| fs.iter().map(|f| json!({ "index": (f.idx + 1).to_string(), "path": f.path, "kind": f.kind, "length": f.len.to_string(), "completedLength": f.progress.to_string(), "selected": f.included.to_string() })).collect())
         .unwrap_or_default();
     let mut row = json!({
         "gid": gid_text(TORRENT | t.id as u64),
@@ -544,6 +569,9 @@ fn torrent_row(t: &TorrentView, seeding: bool, limits: Limits, have: Option<&[bo
         "downloadSpeed": ((t.down * 1024.0 * 1024.0) as u64).to_string(),
         "uploadSpeed": ((t.up * 1024.0 * 1024.0) as u64).to_string(),
         "connections": t.peers.to_string(),
+        "hdSeenPeers": t.seen_peers,
+        "hdAdded": t.added_at,
+        "hdFinished": t.finished_at,
         "numSeeders": "0",
         "infoHash": t.info_hash,
         "dir": t.output_folder,
@@ -556,6 +584,11 @@ fn torrent_row(t: &TorrentView, seeding: bool, limits: Limits, have: Option<&[bo
         "hdMainFile": t.main_file.map(|i| (i + 1).to_string()),
         "hdEta": t.eta,
     });
+    if let Some(files) = &t.files {
+        let names = files.iter().map(|f| (f.path.clone(), f.len)).collect::<Vec<_>>();
+        let suggested = hd_torrent::media::pick_files(&names).unwrap_or_else(|| (0..files.len()).collect());
+        row["suggested"] = json!(suggested.iter().map(|i| (i + 1).to_string()).collect::<Vec<_>>());
+    }
     if let Some(have) = have {
         row["hdMap"] = json!(piece_map(have, 120));
     }
@@ -586,8 +619,50 @@ fn adding_row(key: u64, name: &str, error: Option<&str>, choosing: bool) -> Valu
 }
 
 #[cfg(test)]
+#[path = "../../hd-torrent/tests/support/swarm.rs"]
+mod swarm;
+
+#[cfg(test)]
 mod state_tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn two_local_peers_and_a_change_from_the_files_tab() {
+        use hd_torrent::engine::{Engine, EngineConfig, StorageMode};
+        let _lock = swarm::engine_lock().await;
+        let sw = swarm::Swarm::start(&[4 * swarm::MIB, 4 * swarm::MIB]).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().to_path_buf();
+        let downloads = data.join("downloads");
+        let e = Engine::start(EngineConfig {
+            data_dir: data.clone(), default_download_dir: downloads.clone(), storage: StorageMode::Disk, listen_port: 0,
+        }, Arc::new(|_| {})).await.unwrap();
+        let hub = Arc::new(Hub::new("test".into(), data, downloads, e.clone()));
+        // Keep the first connection alive until the second local seed joins.
+        e.session.ratelimits.set_download_bps(std::num::NonZeroU32::new(128 * 1024));
+        let (id, _) = sw.engine_add(&e).await;
+        let gid = gid_text(TORRENT | id as u64);
+        let target = std::net::SocketAddr::from(([127, 0, 0, 1], e.session.listen_addr().unwrap().port()));
+        let _seed = sw.add_seeder_dialing(target).await;
+        let request = |method: &str| json!({"id":1,"method":method,"params":["token:test",gid]});
+        assert!(swarm::wait_for(30, || e.peers(id).unwrap().len() >= 2).await);
+        let reply = handle(&hub, request("hd.peers")).await;
+        let peers = reply["result"].as_array().unwrap();
+        assert!(peers.len() >= 2);
+        assert_ne!(peers[0]["address"], peers[1]["address"]);
+        assert!(peers[0]["downloaded"].is_u64());
+        assert_eq!(handle(&hub, request("hd.trackers")).await["result"], json!([]));
+        let mut change = request("aria2.changeOption");
+        change["params"].as_array_mut().unwrap().push(json!({"select-file":"2"}));
+        assert_eq!(handle(&hub, change).await["result"], "OK");
+        let status = handle(&hub, request("aria2.tellStatus")).await;
+        let files = &status["result"]["files"];
+        assert_eq!(files[0]["selected"], "false");
+        assert_eq!(files[1]["selected"], "true");
+        assert_eq!(files[1]["index"], "2");
+        assert!(files[1]["kind"].is_string());
+        e.shutdown().await;
+    }
 
     #[test]
     fn pause_accepts_aria2_strings_and_json_booleans() {
@@ -601,6 +676,8 @@ mod state_tests {
     #[test]
     fn hd_state_includes_http_torrent_adding_and_video_with_their_bars() {
         assert!(METHODS.contains(&"hd.state"));
+        assert!(METHODS.contains(&"hd.peers"));
+        assert!(METHODS.contains(&"hd.trackers"));
         let dir = PathBuf::from("Downloads");
         let limits = Limits { ratio: 1.5, time_minutes: Some(30.0) };
         let http = hd_engine::Status {
@@ -611,6 +688,7 @@ mod state_tests {
         let torrent = TorrentView {
             id: 2, info_hash: "a".repeat(40), name: "archive.iso".into(), state: "live", error: None,
             progress_bytes: 50, total_bytes: 100, torrent_bytes: 100, finished: false, uploaded: 10,
+            added_at: Some(10), finished_at: None,
             down: 1.0, up: 0.5, eta: Some(1), peers: 3, seen_peers: 5, file_count: 1, main_file: None,
             output_folder: "Downloads".into(), files: None, display_title: "archive.iso".into(), year: None, quality: None,
         };
@@ -633,6 +711,7 @@ mod state_tests {
         assert_eq!(downloads[0]["hdSegments"], json!([[0, 100, 25, true]]));
         assert_eq!(downloads[1]["hdKind"], "torrent");
         assert_eq!(downloads[1]["hdMap"], "90");
+        assert_eq!(downloads[1]["hdSeenPeers"], 5);
         assert!(downloads[1]["hdMainFile"].is_null());
         assert_eq!(downloads[2]["gid"], gid_text(ADDING | 3));
         assert_eq!(downloads[2]["status"], "waiting");

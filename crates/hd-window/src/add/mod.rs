@@ -1,7 +1,7 @@
 pub mod batch;
 mod intake;
 mod transfer;
-mod view;
+pub(crate) mod view;
 
 pub use intake::{clipboard, deliver};
 #[cfg(windows)]
