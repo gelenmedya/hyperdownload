@@ -420,7 +420,7 @@ impl Render for Downloads {
             .child(self.title(width, window, cx))
             .child(match self.page {
                 Page::Downloads => self.downloads_page(width, window, cx),
-                Page::Settings => self.settings(cx),
+                Page::Settings => self.settings(width, cx),
             })
             .children(self.more_menu(window, cx))
             .children(self.dialog.clone())

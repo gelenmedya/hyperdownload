@@ -56,6 +56,10 @@ fn main() {
     let has_console = console::attach();
     match args.first().map(String::as_str) {
         Some("serve") => serve(&args[1..]),
+        Some("--startup") => {
+            // A browser or rustyfiles may already have started this session.
+            let _ = host::connect(&host::places());
+        }
         Some("--register") => match register::register() {
             Ok(r) => {
                 println!("registered for Chrome, Edge, Brave, Chromium and Firefox: {}", r.manifest.display());
@@ -102,8 +106,10 @@ fn arg_value(args: &[String], name: &str) -> Option<String> {
 }
 
 fn serve(args: &[String]) {
-    let data = arg_value(args, "--data").map(PathBuf::from).unwrap_or_else(hub::default_data_dir);
-    let downloads = arg_value(args, "--downloads").map(PathBuf::from).unwrap_or_else(hub::default_downloads);
+    let places = host::places();
+    let data = arg_value(args, "--data").map(PathBuf::from).unwrap_or(places.data);
+    let downloads = arg_value(args, "--downloads").map(PathBuf::from).unwrap_or(places.downloads);
+    let options = options::Options::read(&data);
     if let Err(e) = hub::ensure_dir(&data) {
         eprintln!("{}: {e}", data.display());
         std::process::exit(1);
@@ -111,7 +117,7 @@ fn serve(args: &[String]) {
     let rt = tokio::runtime::Runtime::new().expect("tokio");
     rt.block_on(async move {
         let engine = match Engine::start(
-            EngineConfig { data_dir: data.join("torrent"), default_download_dir: downloads.clone(), storage: StorageMode::Disk, listen_port: 6891 },
+            EngineConfig { data_dir: data.join("torrent"), default_download_dir: downloads.clone(), storage: StorageMode::Disk, listen_port: options.port() },
             Arc::new(|_| {}),
         )
         .await
@@ -125,9 +131,6 @@ fn serve(args: &[String]) {
         let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.expect("a local port");
         let port = listener.local_addr().expect("its port").port();
         let _ = engine.port.set(port);
-        // the file list of a torrent with more than one file waits for the user's choice (rustyfiles asks: hd.choices, hd.choose)
-        let _ = engine.set_ask_files(true);
-        let _ = engine.set_ask_all_files(true);
         let hub = Arc::new(Hub::new(secret(), data.clone(), downloads, engine.clone()));
         write_rpc_file(&data, port, &hub.token);
         // finished torrents keep seeding until their ratio or time limit

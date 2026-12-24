@@ -40,8 +40,9 @@ pub fn targets(args: &[String]) -> Vec<Target> {
 }
 
 /// The JSON-RPC call that adds one target: its name and its parameters.
-pub fn request(target: &Target, dir: &Path) -> Result<(&'static str, Vec<Value>), String> {
-    let options = json!({ "dir": dir.display().to_string() });
+pub fn request(target: &Target) -> Result<(&'static str, Vec<Value>), String> {
+    // The running engine knows the latest folder and sorting preference.
+    let options = json!({});
     match target {
         Target::Magnet(uri) => Ok(("aria2.addUri", vec![json!([uri]), options])),
         Target::Torrent(path) => {
@@ -113,7 +114,7 @@ pub fn run(args: &[String], has_console: bool) -> i32 {
     };
     let mut code = 0;
     for t in &list {
-        let added = request(t, &p.downloads).and_then(|(method, params)| host::call(port, &token, method, params));
+        let added = request(t).and_then(|(method, params)| host::call(port, &token, method, params));
         match added {
             Ok(gid) => {
                 if let Some(g) = gid.as_str() {
@@ -165,21 +166,20 @@ mod tests {
 
     #[test]
     fn a_magnet_is_added_as_a_uri_and_a_torrent_file_as_base64() {
-        let dir = Path::new("C:/Downloads");
-        let (m, params) = request(&Target::Magnet("magnet:?xt=urn:btih:abc".into()), dir).unwrap();
+        let (m, params) = request(&Target::Magnet("magnet:?xt=urn:btih:abc".into())).unwrap();
         assert_eq!(m, "aria2.addUri");
         assert_eq!(params[0], json!(["magnet:?xt=urn:btih:abc"]));
-        assert_eq!(params[1]["dir"], "C:/Downloads");
+        assert!(params[1].get("dir").is_none());
 
         let file = std::env::temp_dir().join(format!("hd-launch-test-{}.torrent", std::process::id()));
         std::fs::write(&file, b"d4:infod4:name1:xee").unwrap();
-        let (m, params) = request(&Target::Torrent(file.clone()), dir).unwrap();
+        let (m, params) = request(&Target::Torrent(file.clone())).unwrap();
         std::fs::remove_file(&file).unwrap();
         assert_eq!(m, "aria2.addTorrent");
         let back = base64::engine::general_purpose::STANDARD.decode(params[0].as_str().unwrap()).unwrap();
         assert_eq!(back, b"d4:infod4:name1:xee");
         assert_eq!(params[1], json!([]));
         // a file that is not there is reported rather than sent
-        assert!(request(&Target::Torrent(file), dir).is_err());
+        assert!(request(&Target::Torrent(file)).is_err());
     }
 }

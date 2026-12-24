@@ -21,10 +21,17 @@ pub fn routes(hub: Arc<Hub>) -> Router {
         .route("/player/app.js", get(|| async { asset("text/javascript", include_str!("../../hd-window/player-web/app.js")) }))
         .route("/player/look", get(look))
         .route("/player/preferences", post(preference))
+        .route("/player/passthrough", post(passthrough))
         .route("/player/session/{gid}/{number}", post(session))
         .route("/player/{id}/open-folder/{file}", post(open_folder))
         .route("/player/{id}/play-external/{file}", post(play_external))
         .with_state(hub)
+}
+
+async fn passthrough(State(hub): State<Arc<Hub>>, Json(on): Json<bool>) -> R<Json<Value>> {
+    crate::rpc::dispatch(&hub, "aria2.changeGlobalOption", &[json!({"hd-passthrough": on})])
+        .await.map_err(|(_, message)| message)?;
+    Ok(Json(json!({"passthrough": hub.torrent.settings().passthrough})))
 }
 
 fn asset(mime: &'static str, body: &'static str) -> impl IntoResponse {
@@ -119,7 +126,9 @@ async fn session(State(hub): State<Arc<Hub>>, Path((gid, number)): Path<(String,
     if !(view.finished && f.included) && f.progress < f.len {
         hub.start_for_watch(id).await?;
     }
-    let saved = e.history.position(&view.info_hash, file);
+    let options = hub.options.export(json!({}));
+    let remember = options["hd-remember-position"] == "true";
+    let saved = remember.then(|| e.history.position(&view.info_hash, file));
     let link = hub.links.url(&hub, &view.info_hash, id, "stream", file);
     let (players, prefs) = tokio::task::spawn_blocking({
         let hub = hub.clone();
@@ -128,6 +137,7 @@ async fn session(State(hub): State<Arc<Hub>>, Path((gid, number)): Path<(String,
     Ok(Json(json!({
         "torrent": view, "file": file, "link": link, "preferences": prefs,
         "position": saved, "players": players,
+        "remember": remember, "player": options["hd-player"], "language": options["hd-subtitle-language"],
         "passthrough": e.settings().passthrough, "rust_audio": hd_torrent::audio::RUST_AUDIO_CODECS,
     })))
 }

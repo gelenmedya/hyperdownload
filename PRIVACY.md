@@ -37,6 +37,9 @@ holds no addresses beyond the site's name and no cookies, and an older entry goe
 
 ## What the hyperdownload program does with it
 
+When you open the extension pop-up or send a download, the extension also gives hyperdownload its version number.
+Settings shows that version and when the extension last connected. Both stay on this computer.
+
 It downloads the file from the server the address names, sending the cookies and the referrer only to that server (cookies are
 never sent on to another site, also not when a download redirects to one). It keeps the address and the file's progress on your
 computer so that a download can be paused and resumed. It contacts no server of ours.

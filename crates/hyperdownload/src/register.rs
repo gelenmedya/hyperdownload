@@ -88,6 +88,49 @@ pub fn unregister() {
     }
 }
 
+pub fn startup(on: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        set_startup(&Layout::real(), &exe, on)
+    }
+    #[cfg(not(windows))]
+    { let _ = on; Err("Start with Windows is only available on Windows.".into()) }
+}
+
+#[cfg(windows)]
+fn run_key(layout: &Layout) -> String {
+    format!(r"{}\Microsoft\Windows\CurrentVersion\Run", layout.software)
+}
+
+#[cfg(windows)]
+fn startup_command(exe: &Path) -> String {
+    format!("\"{}\" --startup", exe.display())
+}
+
+#[cfg(windows)]
+pub fn starts_at_sign_in() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    windows_registry::CURRENT_USER.open(run_key(&Layout::real())).and_then(|k| k.get_string("hyperdownload"))
+        .is_ok_and(|s| s.eq_ignore_ascii_case(&startup_command(&exe)))
+}
+
+#[cfg(windows)]
+fn set_startup(layout: &Layout, exe: &Path, on: bool) -> Result<(), String> {
+    use windows_registry::CURRENT_USER;
+    let path = run_key(layout);
+    let command = startup_command(exe);
+    if on {
+        CURRENT_USER.create(path).and_then(|k| k.set_string("hyperdownload", &command))
+            .map_err(|e| format!("Could not enable Start with Windows. {e}"))?;
+    } else if CURRENT_USER.open(&path).and_then(|k| k.get_string("hyperdownload"))
+        .is_ok_and(|s| s.eq_ignore_ascii_case(&command)) {
+        CURRENT_USER.options().read().write().open(&path).and_then(|k| k.remove_value("hyperdownload"))
+            .map_err(|e| format!("Could not disable Start with Windows. {e}"))?;
+    }
+    Ok(())
+}
+
 /// Whether some program handles `magnet:` links already (for this account, or for the machine).
 #[cfg(windows)]
 pub fn magnet_handled() -> bool {
@@ -174,6 +217,7 @@ pub fn register_in(_layout: &Layout, _exe: &Path, _dir: &Path, _magnet_taken: bo
 #[cfg(windows)]
 pub fn unregister_in(layout: &Layout, exe: &Path, dir: &Path) {
     use windows_registry::CURRENT_USER;
+    let _ = set_startup(layout, exe, false);
     let (classes, software) = (&layout.classes, &layout.software);
     let exe_name = exe.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     for key in BROWSER_KEYS.iter().chain(&[FIREFOX_KEY]) {
@@ -268,6 +312,26 @@ mod tests {
 
     fn exists(path: &str) -> bool {
         CURRENT_USER.open(path).is_ok()
+    }
+
+    #[test]
+    fn startup_quotes_the_program_and_uninstall_only_removes_its_own_entry() {
+        let s = Scratch::new("startup");
+        let layout = s.layout();
+        let exe = s.dir.join("my apps").join("hyperdownload.exe");
+        let path = format!(r"{}\Microsoft\Windows\CurrentVersion\Run", layout.software);
+        let entry = || CURRENT_USER.open(&path).and_then(|k| k.get_string("hyperdownload")).ok();
+        assert!(entry().is_none());
+        set_startup(&layout, &exe, true).unwrap();
+        assert_eq!(entry().unwrap(), format!("\"{}\" --startup", exe.display()));
+        set_startup(&layout, &exe, false).unwrap();
+        assert!(entry().is_none());
+        set_startup(&layout, &exe, true).unwrap();
+        unregister_in(&layout, &exe, &s.dir);
+        assert!(entry().is_none());
+        CURRENT_USER.create(&path).unwrap().set_string("hyperdownload", "another copy").unwrap();
+        unregister_in(&layout, &exe, &s.dir);
+        assert_eq!(entry().unwrap(), "another copy");
     }
 
     #[test]

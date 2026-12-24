@@ -202,9 +202,18 @@ impl Sheet {
                     |el, t| el.left(relative(t * 1.3 - 0.3))).into_any_element()
             } else { stripe.left(relative(0.35)).into_any_element() };
             return block.child(ty::CAPTION.apply(div()).text_color(p.secondary)
-                .child(if e.gid.is_some() { "Getting the file list… Download now to choose files later." } else { "Getting the file list…" }))
+                .child(if e.gid.is_some() && self.ask_files { "Getting the file list… Download now to choose files later." } else { "Getting the file list…" }))
                 .child(div().relative().h(px(4.)).rounded_full().overflow_hidden().bg(p.divider).child(stripe));
         };
+        if !self.ask_files {
+            return block.child(h_flex().flex_wrap().gap(space::XS)
+                .child(ty::CAPTION.apply(div()).text_color(p.secondary)
+                    .child(format!("{} of {} files suggested · {}", tree.selected, tree.len(), bytes(tree.bytes))))
+                .child(control("pick", "Choose files", p, false).on_click(cx.listener(|s, _, _, cx| {
+                    s.ask_files = true;
+                    cx.notify();
+                }))));
+        }
         let mut picks = h_flex().flex_wrap().gap(space::XXS);
         for (word, pick) in [("Suggested", Pick::Suggested), ("Only videos", Pick::Videos), ("All", Pick::All), ("None", Pick::None)] {
             picks = picks.child(control(word, word, p, false).on_click(cx.listener(move |s, _, _, cx| {

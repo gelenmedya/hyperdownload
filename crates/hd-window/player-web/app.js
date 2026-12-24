@@ -338,7 +338,7 @@ class Player {
   }
 
   save() {
-    if (!this.hasPlayed || this.pendingTime != null) return this.saving;
+    if (STATE.remember === false || !this.hasPlayed || this.pendingTime != null) return this.saving;
     const t = this.time(), d = this.dur();
     const body = {file: this.file, secs: this.video.ended || d - t < 90 ? 0 : t, duration_secs: d || null,
       audio_track: this.audioTrack()?.id ?? null, subtitle_track: this.subFile != null && this.subFile >= 0 ? this.subFile : null};
@@ -643,8 +643,8 @@ class Player {
     const ep = episode(this.item.name);
     const subs = this.subtitles().filter(f => !ep || !episode(f.path) || episode(f.path) === ep);
     subs.sort((a, b) => Number(!!episode(b.path)) - Number(!!episode(a.path)));
-    for (const code of [preferred, "tr", lang(language.split("-")[0])]) {
-      const sub = code && subs.find(f => lang(f.path) === code);
+    for (const code of [preferred, lang(STATE.language || "tr"), lang(language.split("-")[0])]) {
+      const sub = code && subs.find(f => lang(f.path) === code || f.path.toLowerCase().split(/[^a-z]+/).includes(code));
       if (sub) return this.setSubtitleFile(sub.idx, false);
     }
   }
@@ -689,8 +689,8 @@ class Player {
       ...(ps.length ? ps.map((p) => ({ label: p.name, icon: "external", onSelect: () => this.openExternal(p.id) })) : [{ label: "No external players found", disabled: true }]),
       { label: "Audio passthrough to receiver (mpv)", checked: STATE.passthrough, onSelect: async () => {
         try {
-          const result = await api("/api/settings/passthrough", {body:{on: !STATE.passthrough}});
-          STATE.passthrough = result.settings.passthrough;
+          const result = await api("/player/passthrough", {body: !STATE.passthrough});
+          STATE.passthrough = result.passthrough;
         } catch { toast({title:"Could not change audio passthrough"}); }
       }},
       "-",
@@ -957,6 +957,17 @@ async function openPlayer() {
   status.textContent = "Opening video…";
   try {
     STATE = await api("/player/session/" + encodeURIComponent(gid) + "/" + fileNumber, {body:{}, timeout:90000});
+    if (STATE.player && STATE.player !== "built-in") {
+      try {
+        await api("/player/" + STATE.torrent.id + "/play-external/" + STATE.file, {body: {
+          player: STATE.player, sub: pendingSubtitle > 0 ? pendingSubtitle - 1 : null
+        }});
+        native("close");
+        return;
+      } catch {
+        toast({title:"Preferred player unavailable", desc:"Using the built-in player."});
+      }
+    }
     status.hidden = true;
     player = new Player($("main"), STATE.torrent.id);
     player.load();

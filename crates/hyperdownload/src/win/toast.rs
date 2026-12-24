@@ -112,6 +112,12 @@ fn perform(action: &str) -> Option<()> {
                 Command::new("explorer.exe").arg("/select,").arg(path).spawn().ok()?;
                 return Some(());
             }
+            if row["hdKind"] == "http" && hd_torrent::folders::by_kind(&path.to_string_lossy()) == Some("Videos")
+                && let Some(rf) = host::places().rustyfiles
+                && host::call(port, &token, "aria2.getGlobalOption", vec![]).ok()?["hd-directlook"] == "true"
+                && Command::new(rf.with_file_name("directlook.exe")).arg("--look").arg(&path).spawn().is_ok() {
+                return Some(());
+            }
             let file = HSTRING::from(path.as_os_str());
             let result = unsafe { ShellExecuteW(None, w!("open"), &file, None, None, SW_SHOWNORMAL) };
             (result.0 as isize > 32).then_some(())

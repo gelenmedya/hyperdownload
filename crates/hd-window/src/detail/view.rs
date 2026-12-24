@@ -73,10 +73,12 @@ impl Downloads {
             actions = actions.child(self.limit_button(row, cx));
         }
         if row.group() == Filter::Finished && !row.deleted && (row.file.is_some() || !row.folder.is_empty()) {
-            let path = row.file.clone().unwrap_or_else(|| row.folder.clone().into());
+            let gid = row.gid.clone();
             actions = actions.child(button("open", "Open · Enter", p).h(rems(2.)).px(space::SM)
                 .child(Icon::new(I::ExternalLink).size(icon::SM)).child("Open")
-                .on_click(move |_, _, cx| cx.open_with_system(&path)));
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    if let Some(row) = v.state.rows.iter().find(|r| r.gid == gid) { v.open_row(row, false, cx); }
+                })));
         }
         if !row.source.is_empty() {
             let link = model::link(row);

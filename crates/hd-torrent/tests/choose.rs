@@ -9,6 +9,28 @@ use hd_torrent::engine::{AddOptions, AddSource, Engine, EngineConfig, StorageMod
 use support::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn suggested_files_can_be_accepted_after_metadata_without_another_prompt() {
+    let _g = engine_lock().await;
+    let sw = Swarm::start_video(&[MIB, MIB]).await;
+    let data = tempfile::tempdir().unwrap();
+    let dir = data.path().join("downloads");
+    let e = Engine::start(EngineConfig {
+        data_dir: data.path().to_owned(), default_download_dir: dir.clone(), storage: StorageMode::Disk, listen_port: 0,
+    }, Arc::new(|_| {})).await.unwrap();
+    e.apply_preferences(false, false);
+    let key = e.add_with(AddSource::Bytes { name: "movie.torrent".into(), data: sw.torrent_bytes.clone() },
+        AddOptions { preview: true, ..Default::default() });
+    assert!(wait_for(30, || e.preview(key).is_some_and(|p| p.choice.is_some())).await);
+    e.accept(key, None, Some(AddOptions {
+        dir: Some(dir.clone()), sort_by_kind: true, use_suggested: true, paused: true, ..Default::default()
+    }), "").unwrap();
+    assert!(wait_for(30, || e.resolved(key).is_some()).await);
+    let view = e.view(e.resolved(key).unwrap(), false).unwrap();
+    assert!(std::path::Path::new(&view.output_folder).starts_with(dir.join("Videos")));
+    e.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn private_preview_can_be_discarded_or_claimed_later_and_added_paused() {
     let _g = engine_lock().await;
     let sw = Swarm::start(&[MIB]).await;

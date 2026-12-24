@@ -119,6 +119,7 @@ impl Hub {
     pub fn new(token: String, data: PathBuf, downloads: PathBuf, torrent: Arc<Engine>) -> Hub {
         let seeding = Seeding::new(torrent.clone(), &data);
         let options = crate::options::Options::read(&data);
+        options.apply(&torrent, &seeding);
         let traffic = options.traffic();
         torrent.enable_queue();
         torrent.set_rates(traffic.down, traffic.up);
@@ -140,8 +141,11 @@ impl Hub {
 
     /// A network drive can take time to answer. Keep the engine's workers available for transfers.
     pub async fn download_disk(&self) -> serde_json::Value {
-        let dir = self.downloads.clone();
-        tokio::task::spawn_blocking(move || Engine::disk_for(&dir)).await.unwrap_or_default()
+        let dir = self.options.folder(&self.downloads);
+        tokio::task::spawn_blocking(move || {
+            let existing = dir.ancestors().find(|p| p.is_dir()).unwrap_or(&dir);
+            Engine::disk_for(existing)
+        }).await.unwrap_or_default()
     }
 
     /// The HTTP downloads of the last run: the unfinished ones paused (from their state beside the file), the rest as they ended.
@@ -154,13 +158,13 @@ impl Hub {
             let resumable = l.target.as_deref().map(state_of).filter(|s| s.exists());
             match (l.status.as_str(), resumable) {
                 ("paused", None) if l.target.is_none() => {
-                    let download = Download::paused(Request { url: l.url, dir: l.dir.clone(), name: l.name, sha256: l.sha256, ..Default::default() });
+                    let download = Download::paused(Request { url: l.url, dir: l.dir.clone(), name: l.name, sha256: l.sha256, connections: self.options.connections(), ..Default::default() });
                     download.set_limit(l.limit);
                     download.share_limit(self.bandwidth.clone());
                     self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download, dir: l.dir });
                 }
                 ("paused" | "active", Some(state)) => {
-                    if let Ok(d) = Download::paused_from(&state, Request { dir: l.dir.clone(), name: l.name, sha256: l.sha256, ..Default::default() }) {
+                    if let Ok(d) = Download::paused_from(&state, Request { dir: l.dir.clone(), name: l.name, sha256: l.sha256, connections: self.options.connections(), ..Default::default() }) {
                         d.set_limit(l.limit);
                         d.share_limit(self.bandwidth.clone());
                         self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download: d, dir: l.dir });
@@ -253,7 +257,7 @@ impl Hub {
         let failed = self.ended.lock().unwrap().iter()
             .find(|e| e.gid == gid && matches!(e.phase, Phase::Failed(_))).cloned()?;
         let req = Request { url: failed.url, dir: failed.dir.clone(), name: failed.name,
-            sha256: failed.sha256, ..Default::default() };
+            sha256: failed.sha256, connections: self.options.connections(), ..Default::default() };
         let download = failed.target.as_deref().map(state_of)
             .and_then(|state| Download::paused_from(&state, req.clone()).ok())
             .unwrap_or_else(|| Download::paused(req));

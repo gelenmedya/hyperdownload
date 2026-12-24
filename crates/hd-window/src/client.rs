@@ -12,7 +12,8 @@ use crate::model::{Filter, Snapshot};
 pub struct Places {
     pub data: PathBuf,
     pub downloads: PathBuf,
-    engine: PathBuf,
+    pub engine: PathBuf,
+    pub rustyfiles: Option<PathBuf>,
 }
 
 impl Places {
@@ -25,6 +26,7 @@ impl Places {
             downloads: path("downloads").unwrap_or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(".")).join("Downloads")),
             engine: dir.join("hyperdownload.exe"),
+            rustyfiles: path("rustyfiles").filter(|p| p.is_absolute()),
         }
     }
 
@@ -64,7 +66,7 @@ impl Places {
                 && endpoint.port != 0 && !endpoint.token.is_empty()
                 && TcpStream::connect((Ipv4Addr::LOCALHOST, endpoint.port)).is_ok()
             {
-                return Ok(Client::new(endpoint));
+                return Ok(Client::new(endpoint, self.data.join("extension.version")));
             }
             if !started {
                 self.start()?;
@@ -91,6 +93,7 @@ struct Endpoint {
 #[derive(Clone)]
 pub struct Client {
     endpoint: Endpoint,
+    extension: PathBuf,
     agent: ureq::Agent,
 }
 
@@ -103,11 +106,11 @@ impl Client {
         self.endpoint.token == other.endpoint.token && self.endpoint.port == other.endpoint.port
     }
 
-    fn new(endpoint: Endpoint) -> Self {
+    fn new(endpoint: Endpoint, extension: PathBuf) -> Self {
         // The engine secret must stay on the loopback connection.
         let agent = ureq::Agent::config_builder().proxy(None).max_redirects(0)
             .timeout_global(Some(Duration::from_secs(5))).build().into();
-        Self { endpoint, agent }
+        Self { endpoint, extension, agent }
     }
 
     fn call(&self, method: &str, gid: Option<&str>) -> Result<Value, String> {
@@ -131,6 +134,7 @@ impl Client {
 
     pub fn snapshot(&self) -> Result<Snapshot, String> {
         let mut state = Snapshot::parse(&self.call("hd.state", None)?)?;
+        state.browser = browser_status(&self.extension);
         for row in &mut state.rows {
             if row.state == Filter::Finished && let Some(file) = &row.file {
                 match file.metadata() {
@@ -170,9 +174,34 @@ impl Client {
     }
 }
 
+fn browser_status(path: &Path) -> String {
+    let Some(age) = path.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()) else {
+        return "No connection yet. Open the extension in your browser to check.".into();
+    };
+    let version = std::fs::read_to_string(path).unwrap_or_default();
+    let contact = match age.as_secs() {
+        0..60 => "Connected in the last minute".to_owned(),
+        n @ 60..3600 => format!("Last connected {} min ago", n / 60),
+        n @ 3600..86400 => format!("Last connected {} h ago", n / 3600),
+        n => format!("Last connected {} d ago", n / 86400),
+    };
+    if version.is_empty() { contact } else { format!("{contact} · v{version}") }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_contact_is_local_and_older_extensions_can_omit_the_version() {
+        let path = std::env::temp_dir().join(format!("hd-extension-{}.version", std::process::id()));
+        std::fs::write(&path, "0.2.2").unwrap();
+        assert!(browser_status(&path).ends_with("v0.2.2"));
+        std::fs::write(&path, "").unwrap();
+        assert!(browser_status(&path).starts_with("Connected"));
+        std::fs::remove_file(&path).unwrap();
+        assert!(browser_status(&path).starts_with("No connection"));
+    }
 
     #[test]
     fn older_engines_and_window_only_builds_do_not_offer_the_player() {

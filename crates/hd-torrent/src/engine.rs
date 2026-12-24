@@ -110,6 +110,8 @@ pub struct Pending {
 #[derive(Clone, Default)]
 pub struct AddOptions {
     pub dir: Option<PathBuf>,
+    pub sort_by_kind: bool,
+    pub use_suggested: bool,
     pub paused: bool,
     /// A preview always waits, even for one file. It is private until Download.
     pub preview: bool,
@@ -518,6 +520,14 @@ impl Engine {
         self.update_settings(|s| s.ask_files = on)
     }
 
+    // The standalone manager owns these preferences in options.json.
+    pub fn apply_preferences(&self, ask: bool, passthrough: bool) {
+        let mut settings = self.settings.write().unwrap();
+        settings.ask_files = ask;
+        settings.ask_all_files = true;
+        settings.passthrough = passthrough;
+    }
+
     /// HyperDownload: ask for the files of every torrent with more than one.
     pub fn set_ask_all_files(&self, on: bool) -> anyhow::Result<()> {
         self.update_settings(|s| s.ask_all_files = on)
@@ -576,6 +586,10 @@ impl Engine {
         anyhow::ensure!(p.options.preview == options.is_some(), "This addition is no longer available.");
         anyhow::ensure!(p.error.is_none(), "Could not read the torrent.");
         anyhow::ensure!(!p.claimed() || p.claim.as_ref().is_some_and(|(id, _)| id == owner), "Files are being chosen elsewhere.");
+        // Download may beat the sheet's next metadata poll by a few milliseconds.
+        let files = files.or_else(|| {
+            if options.as_ref()?.use_suggested { Some(p.choice.as_ref()?.suggested.clone()) } else { None }
+        });
         if let Some(mut files) = files {
             let n = p.choice.as_ref().context("No file list is waiting.")?.files.len();
             files.sort_unstable();
@@ -609,6 +623,7 @@ impl Engine {
         let visible = {
             let mut list = self.pending.lock().unwrap();
             let p = list.iter_mut().find(|p| p.key == key).context("Addition cancelled.")?;
+            if p.options.use_suggested { return Ok(choice.suggested); }
             self.choosers.lock().unwrap().insert(key, tx);
             p.choice = Some(choice);
             !p.options.preview
@@ -729,7 +744,7 @@ impl Engine {
         let options = || self.pending.lock().unwrap().iter().find(|p| p.key == key)
             .map(|p| p.options.clone()).context("Addition cancelled.");
         let initial = options()?;
-        let only_files = if initial.preview || initial.ask || (s.ask_files && files.len() > 1 && (s.ask_all_files || media::needs_choice(&files))) {
+        let only_files = if initial.preview || initial.ask || (!initial.use_suggested && s.ask_files && files.len() > 1 && (s.ask_all_files || media::needs_choice(&files))) {
             let chosen = self.ask_choice(key, &files, suggested).await?;
             (chosen.len() < files.len()).then_some(chosen)
         } else {
@@ -738,7 +753,18 @@ impl Engine {
 
         let opts = options()?;
         // Preserve the torrent's own subfolder when changing the destination drive.
-        let folder = opts.dir.map(|root| root.join(output_folder.strip_prefix(&s.download_dir).unwrap_or(Path::new(""))));
+        let folder = opts.dir.map(|mut root| {
+            if opts.sort_by_kind {
+                let main = match &only_files {
+                    Some(ids) => ids.iter().filter_map(|&i| files.get(i)).max_by_key(|f| f.1),
+                    None => files.iter().max_by_key(|f| f.1),
+                };
+                if let Some((path, _)) = main && let Some(kind) = crate::folders::by_kind(path) {
+                    root.push(kind);
+                }
+            }
+            root.join(output_folder.strip_prefix(&s.download_dir).unwrap_or(Path::new("")))
+        });
         self.add_to(torrent_bytes, only_files, seen_peers, folder, opts.paused, Some(key)).await
     }
 

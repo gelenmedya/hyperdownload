@@ -153,9 +153,18 @@ impl Downloads {
         self.banner = None;
         self.sort_open = false;
         let owner = cx.weak_entity();
-        let folder = self.places.downloads.to_string_lossy().into_owned();
+        let folder = self.state.options["dir"].as_str().map(str::to_owned)
+            .unwrap_or_else(|| self.places.downloads.to_string_lossy().into_owned());
         let limited = self.state.concurrent > 0;
-        self.sheet = Some(cx.new(|cx| Sheet::new(owner, text, choice, folder, limited, window, cx)));
+        self.sheet = Some(cx.new(|cx| {
+            let mut sheet = Sheet::new(owner, text, choice, folder, limited, window, cx);
+            sheet.client = self.client.clone();
+            if sheet.existing.is_none() {
+                sheet.by_kind = self.state.options["hd-sort-by-kind"] == "true";
+                sheet.ask_files = self.state.options["hd-ask-files"] != "false";
+            }
+            sheet
+        }));
         cx.notify();
     }
 

@@ -178,7 +178,8 @@ async function cookieHeader(url, incognito, storeId) {
 function send(msg) {
   return new Promise((resolve) => {
     try {
-      chrome.runtime.sendNativeMessage(HOST, msg, (reply) => {
+      const extensionVersion = chrome.runtime.getManifest?.().version;
+      chrome.runtime.sendNativeMessage(HOST, extensionVersion ? { ...msg, extensionVersion } : msg, (reply) => {
         if (chrome.runtime.lastError) resolve({ ok: false, error: chrome.runtime.lastError.message });
         else resolve(reply || { ok: false, error: "no answer" });
       });

@@ -1,6 +1,9 @@
 use serde_json::Value;
 use std::path::PathBuf;
 
+#[path = "../../hd-torrent/src/folders.rs"]
+mod folders;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Filter {
     All, Downloading, Queued, Paused, Seeding, Finished, Failed,
@@ -23,14 +26,7 @@ impl Filter {
     }
 
     pub fn kind(name: &str) -> Self {
-        match name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).as_deref() {
-            Some("mp4" | "mkv" | "webm" | "avi" | "mov" | "wmv" | "m4v" | "ts" | "flv" | "mpg") => Videos,
-            Some("mp3" | "flac" | "opus" | "ogg" | "m4a" | "wav" | "aac" | "wma") => Music,
-            Some("zip" | "7z" | "rar" | "tar" | "gz" | "xz" | "bz2" | "iso" | "zst") => Archives,
-            Some("exe" | "msi" | "msix" | "apk" | "dmg" | "deb" | "rpm" | "appx") => Programs,
-            Some("pdf" | "txt" | "md" | "epub" | "doc" | "docx" | "xlsx" | "pptx" | "odt" | "csv") => Documents,
-            _ => Other,
-        }
+        folders::by_kind(name).and_then(|label| KINDS.into_iter().find(|k| k.label() == label)).unwrap_or(Other)
     }
 }
 
@@ -243,6 +239,10 @@ impl Row {
 
 #[derive(Default, PartialEq)]
 pub struct Snapshot {
+    pub options: Value,
+    pub players: Value,
+    pub version: String,
+    pub browser: String,
     pub slow: bool,
     pub concurrent: u64,
     pub rates: [u64; 4],
@@ -265,6 +265,10 @@ impl Snapshot {
             format!("{} {} free", v["disk"]["drive"].as_str().unwrap_or_default(), bytes(free))
         });
         Ok(Self {
+            options: v["options"].clone(),
+            players: v["players"].clone(),
+            version: v["version"].as_str().unwrap_or("Unknown").to_owned(),
+            browser: String::new(),
             slow: v["options"]["hd-slow-mode"] == "true",
             concurrent: num(&v["options"]["max-concurrent-downloads"]),
             rates: crate::limits::RATES.map(|(key, _, default)| v["options"].get(key).map_or(default, num)),

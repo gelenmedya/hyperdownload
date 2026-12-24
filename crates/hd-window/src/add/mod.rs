@@ -83,6 +83,7 @@ pub struct Sheet {
     start: Start,
     limited: bool,
     by_kind: bool,
+    ask_files: bool,
     free: Option<u64>,
     disk_due: Instant,
     checking_disk: bool,
@@ -135,7 +136,8 @@ impl Sheet {
         else { links.focus_handle(cx).focus(window, cx); }
         let mut sheet = Self {
             owner, client: None, links, folder, existing, entries: vec![], seq: 0,
-            limited, start: if limited { Start::Queue } else { Start::Now }, by_kind: false, free: None, disk_due: Instant::now(),
+            limited, start: if limited { Start::Queue } else { Start::Now }, by_kind: false,
+            ask_files: true, free: None, disk_due: Instant::now(),
             checking_disk: false, changed: Instant::now(), busy: false, message: None,
             scope: cx.focus_handle(), first, browse_focus: cx.focus_handle().tab_stop(true), submit_focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(), opened: Instant::now(),
@@ -207,7 +209,23 @@ impl Sheet {
             self.clear(cx);
             self.parse(cx);
         }
-        if self.client.is_none() { cx.notify(); }
+        if self.client.is_none() {
+            // Windows can deliver a link before the engine has returned its first snapshot.
+            let v = owner.read(cx);
+            let options = &v.state.options;
+            if self.existing.is_none() {
+                self.ask_files = options["hd-ask-files"] != "false";
+                self.by_kind = options["hd-sort-by-kind"] == "true";
+                if !self.limited && v.state.concurrent > 0 { self.limited = true; self.start = Start::Queue; }
+                if let Some(dir) = options["dir"].as_str()
+                    && self.folder.read(cx).value().as_str() == v.places.downloads.to_string_lossy().as_ref() {
+                    let dir = dir.to_owned();
+                    self.folder.update(cx, |field, cx| field.set_value(dir, window, cx));
+                    self.rescan(cx);
+                }
+            }
+            cx.notify();
+        }
         self.client = Some(client.clone());
         if !self.checking_disk && Instant::now() >= self.disk_due {
             let dir = self.folder.read(cx).value().to_string();
@@ -365,13 +383,14 @@ impl Sheet {
         let mut jobs = Vec::new();
         for e in self.entries.iter().filter(|e| e.line.valid()) {
             let mut dir = e.folder.clone().unwrap_or_else(|| PathBuf::from(self.folder.read(cx).value().as_str()));
-            if self.by_kind && e.folder.is_none() {
+            if self.by_kind && e.folder.is_none() && (e.tree.is_some() || e.line.kind == Kind::Http) {
                 let kind = e.tree.as_ref().and_then(Tree::main_path).map(Filter::kind)
                     .unwrap_or_else(|| Filter::kind(&e.line.label()));
                 if kind != Filter::Other { dir.push(kind.label()); }
             }
             let start = e.start.unwrap_or(self.start);
             let options = json!({"dir": dir, "pause": start == Start::Paused, "hd-queue": start == Start::Queue,
+                "hd-ask-files": self.ask_files, "hd-sort-by-kind": self.by_kind && e.folder.is_none() && e.tree.is_none() && e.line.kind != Kind::Http,
                 "hd-force-start": watch, "hd-from-sheet": !e.external});
             jobs.push((e.id, transfer::Job { line: e.line.clone(), gid: e.gid.clone(),
                 files: e.tree.as_ref().map(Tree::indices), existing: self.existing.is_some(), options }));

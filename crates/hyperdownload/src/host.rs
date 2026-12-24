@@ -24,6 +24,10 @@ pub struct Places {
 
 pub fn places() -> Places {
     let exe_dir = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)).unwrap_or_default();
+    places_in(&exe_dir)
+}
+
+pub(crate) fn places_in(exe_dir: &Path) -> Places {
     let v: Value = std::fs::read(exe_dir.join("host.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null);
     let path = |k: &str| v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(PathBuf::from);
     Places {
@@ -168,7 +172,8 @@ fn add(p: &Places, msg: &Value) -> Value {
     if let Some(ua) = msg.get("userAgent").and_then(Value::as_str).filter(|u| !u.is_empty()) {
         headers.push(json!(format!("User-Agent: {ua}")));
     }
-    let mut options = json!({ "dir": p.downloads.display().to_string(), "header": headers });
+    // Let the running engine choose the current folder, even for an older host.json.
+    let mut options = json!({ "header": headers });
     if let Some(n) = msg.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()) {
         options["out"] = json!(n);
     }
@@ -194,6 +199,13 @@ pub fn run() {
     let p = places();
     let (mut input, mut out) = (std::io::stdin().lock(), std::io::stdout().lock());
     while let Some(msg) = read_message(&mut input) {
+        if matches!(msg["type"].as_str(), Some("ping" | "add")) {
+            // Each native message has its own pipe. Keep only contact time and version.
+            let version = msg["extensionVersion"].as_str().filter(|v| v.len() <= 32
+                && v.bytes().all(|c| c.is_ascii_digit() || c == b'.')).unwrap_or_default();
+            let _ = std::fs::create_dir_all(&p.data);
+            let _ = std::fs::write(p.data.join("extension.version"), version);
+        }
         let reply = match msg.get("type").and_then(Value::as_str) {
             Some("ping") => json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }),
             Some("add") => add(&p, &msg),

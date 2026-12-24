@@ -125,10 +125,21 @@ fn force_on_add(options: &Value) -> bool {
 fn add_options(options: &Value) -> AddOptions {
     AddOptions {
         dir: opt_str(options, "dir").map(PathBuf::from),
+        sort_by_kind: flag(options, "hd-sort-by-kind"),
+        use_suggested: false,
         paused: flag(options, "pause"),
         preview: flag(options, "hd-preview"),
         ask: flag(options, "hd-ask"),
     }
+}
+
+fn destination(hub: &Hub, options: &Value) -> AddOptions {
+    let mut add = add_options(options);
+    if add.dir.is_none() {
+        add.dir = Some(hub.options.folder(&hub.downloads));
+        if options.get("hd-sort-by-kind").is_none() { add.sort_by_kind = hub.options.sort_by_kind(); }
+    }
+    add
 }
 
 fn choice(p: &Pending) -> Value {
@@ -156,7 +167,7 @@ pub(crate) async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> 
 fn add_torrent(hub: &Hub, source: AddSource, options: &Value) -> Result<Value, Fail> {
     let seed = Overrides::from_options(options).map_err(bad)?;
     let rate = crate::options::job_rate(options).map_err(bad)?;
-    let key = hub.torrent.add_with(source, add_options(options));
+    let key = hub.torrent.add_with(source, destination(hub, options));
     if !flag(options, "hd-preview") {
         hub.note_addition(key, force_on_add(options), rate, flag(options, "hd-from-sheet"));
     }
@@ -172,7 +183,6 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             let uris = params.first().and_then(Value::as_array).ok_or_else(|| bad("addUri needs a list of URIs"))?;
             let uri = uris.first().and_then(Value::as_str).ok_or_else(|| bad("no URI"))?.trim().to_string();
             let options = params.get(1).unwrap_or(&empty);
-            let dir = opt_str(options, "dir").map(PathBuf::from).unwrap_or_else(|| hub.downloads.clone());
             if uri.to_ascii_lowercase().starts_with("magnet:") {
                 return add_torrent(hub, AddSource::Url(uri), options);
             }
@@ -193,7 +203,15 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
                     }
                 }
             }
-            let connections = opt_str(options, "split").or_else(|| opt_str(options, "max-connection-per-server")).and_then(|s| s.parse().ok()).unwrap_or(0);
+            let connections = options.get("split").or_else(|| options.get("max-connection-per-server"))
+                .and_then(|n| n.as_str().and_then(|s| s.parse().ok()).or_else(|| n.as_u64().map(|n| n as usize)))
+                .unwrap_or_else(|| hub.options.connections());
+            let add = destination(hub, options);
+            let mut dir = add.dir.unwrap_or_else(|| hub.downloads.clone());
+            if add.sort_by_kind {
+                let name = opt_str(options, "out").or_else(|| hd_engine::names::from_url(&uri));
+                if let Some(kind) = name.as_deref().and_then(hd_torrent::folders::by_kind) { dir.push(kind); }
+            }
             let _ = hub::ensure_dir(&dir);
             // aria2's "checksum=sha-256=<hex>"
             let sha256 = opt_str(options, "checksum").and_then(|c| c.split_once('=').filter(|(k, _)| k.eq_ignore_ascii_case("sha-256")).map(|(_, v)| v.to_string()));
@@ -316,9 +334,14 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
         }
         "aria2.changeGlobalOption" => {
             let options = params.first().unwrap_or(&empty);
-            let seed = Overrides::from_options(options).map_err(bad)?;
-            hub.options.change(&hub.data, options).map_err(bad)?;
-            if !seed.is_empty() { hub.seeding.set_defaults(seed); }
+            if !options.is_object() { return Err(bad("Expected an options object.")); }
+            let hub = hub.clone();
+            let options = options.clone();
+            tokio::task::spawn_blocking(move || {
+                hub.options.change(&hub.data, &options)?;
+                hub.options.apply(&hub.torrent, &hub.seeding);
+                Ok::<_, String>(())
+            }).await.map_err(|e| bad(e.to_string()))?.map_err(bad)?;
             Ok(json!("OK"))
         }
         "aria2.getGlobalOption" => Ok(hub.options.export(global_options(hub.seeding.defaults(), &hub.downloads))),
@@ -351,9 +374,13 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             }
         }
         "hd.state" => {
-            let disk = hub.download_disk().await;
+            // Player discovery may touch network shares on PATH.
+            let (disk, players) = tokio::join!(hub.download_disk(), tokio::task::spawn_blocking(crate::players::players));
             let options = hub.options.export(global_options(hub.seeding.defaults(), &hub.downloads));
-            Ok(state(downloads(hub, true), options, disk))
+            let mut snapshot = state(downloads(hub, true), options, disk);
+            snapshot["version"] = json!(env!("CARGO_PKG_VERSION"));
+            snapshot["players"] = json!(players.unwrap_or_default());
+            Ok(snapshot)
         }
         "hd.disk" => {
             let dir = PathBuf::from(params.first().and_then(Value::as_str).ok_or_else(|| bad("Choose a folder."))?);
@@ -391,7 +418,11 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             let files: Vec<usize> =
                 params.get(1).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().and_then(|s| s.parse::<usize>().ok()).or(v.as_u64().map(|n| n as usize))).filter(|n| *n > 0).map(|n| n - 1).collect()).unwrap_or_default();
             let preview = method == "hd.acceptPreview";
-            let options = preview.then(|| AddOptions { ask: true, preview: false, ..add_options(params.get(2).unwrap_or(&empty)) });
+            let options = preview.then(|| {
+                let opts = params.get(2).unwrap_or(&empty);
+                let ask = opts.get("hd-ask-files").map_or_else(|| hub.torrent.settings().ask_files, |_| flag(opts, "hd-ask-files"));
+                AddOptions { ask, preview: false, use_suggested: !ask, ..destination(hub, opts) }
+            });
             let owner = params.get(2).and_then(Value::as_str).unwrap_or_default();
             let later = preview && params.get(1).is_some_and(Value::is_null);
             let rate = crate::options::job_rate(params.get(2).unwrap_or(&empty)).map_err(bad)?;
@@ -425,7 +456,8 @@ fn torrent_hash(hub: &Hub, gid: u64) -> Option<String> {
 
 /// The seeding limits as aria2 writes its options.
 fn seed_options(l: Limits) -> Value {
-    let mut o = json!({ "seed-ratio": format!("{:.1}", l.ratio) });
+    let ratio = if l.ratio.fract() == 0.0 { format!("{:.1}", l.ratio) } else { l.ratio.to_string() };
+    let mut o = json!({ "seed-ratio": ratio });
     if let Some(m) = l.time_minutes {
         o["seed-time"] = json!(m.to_string());
     }
@@ -714,6 +746,82 @@ mod swarm;
 #[cfg(test)]
 mod state_tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn global_options_round_trip_and_override_legacy_host_only_after_a_folder_change() {
+        use hd_torrent::engine::{Engine, EngineConfig, StorageMode};
+        let _lock = swarm::engine_lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        let legacy = tmp.path().join("Old downloads");
+        let chosen = tmp.path().join("İndirilenler");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::write(tmp.path().join("host.json"), json!({"data":data,"downloads":legacy}).to_string()).unwrap();
+        let places = crate::host::places_in(tmp.path());
+        let engine = Engine::start(EngineConfig {
+            data_dir: data.join("torrent"), default_download_dir: legacy.clone(), storage: StorageMode::Disk, listen_port: 0,
+        }, Arc::new(|_| {})).await.unwrap();
+        let make = || Arc::new(Hub::new("test".into(), places.data.clone(), places.downloads.clone(), engine.clone()));
+        let hub = make();
+        let defaults = dispatch(&hub, "aria2.getGlobalOption", &[]).await.unwrap();
+        assert_eq!(defaults["dir"], json!(legacy));
+        assert_eq!(defaults["hd-start-with-windows"], "false");
+        assert_eq!(defaults["hd-sort-by-kind"], "false");
+        assert_eq!(defaults["hd-ask-files"], "true");
+        assert_eq!(defaults["listen-port"], "6891");
+        assert_eq!(defaults["split"], "0");
+        assert_eq!(destination(&hub, &json!({})).dir.as_ref(), Some(&legacy));
+        drop(hub);
+
+        let file = data.join("options.json");
+        std::fs::write(&file, json!({"hd-sort-by-kind":true,"seed-time":"15","future-key":"keep"}).to_string()).unwrap();
+        let hub = make();
+        let initial = dispatch(&hub, "aria2.getGlobalOption", &[]).await.unwrap();
+        assert_eq!(initial["dir"], json!(legacy));
+        assert_eq!(initial["seed-time"], "15");
+        let reply = handle(&hub, json!({"id":1, "method":"aria2.changeGlobalOption","params":["token:test",{
+            "dir":chosen,"hd-video-sites":"true","split":"12","listen-port":6900,
+            "hd-ask-files":false,"hd-player":"mpv","hd-passthrough":"true",
+            "hd-subtitle-language":"EN","hd-remember-position":false,"hd-directlook":true,
+            "seed-ratio":"1.25","seed-time":""
+        }]})).await;
+        assert_eq!(reply["result"], "OK");
+        let now = dispatch(&hub, "aria2.getGlobalOption", &[]).await.unwrap();
+        assert_eq!(now["dir"], json!(chosen));
+        assert_eq!(now["hd-video-sites"], "true");
+        assert_eq!(now["hd-subtitle-language"], "en");
+        assert_eq!(now["max-connection-per-server"], "12");
+        assert_eq!(now["seed-ratio"], "1.25");
+        assert!(now.get("seed-time").is_none());
+        assert!(engine.settings().passthrough && !engine.settings().ask_files);
+        assert_eq!(dispatch(&hub, "hd.state", &[]).await.unwrap()["options"], now);
+        let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["future-key"], "keep");
+        assert_eq!(saved["listen-port"], 6900);
+        assert_eq!(saved["hd-video-sites"], true);
+        assert_eq!(saved["dir"], json!(chosen));
+        assert!(saved["seed-time"].is_null());
+        drop(hub);
+        let hub = make();
+        assert_eq!(dispatch(&hub, "aria2.getGlobalOption", &[]).await.unwrap(), now);
+        assert_eq!(hub.options.port(), 6900);
+        assert_eq!(hub.options.connections(), 12);
+        let default = destination(&hub, &json!({}));
+        assert_eq!(default.dir.as_ref(), Some(&chosen));
+        assert!(default.sort_by_kind);
+        let add = |opts: Value| [json!(["https://example.org/movie.MKV?download=1"]), opts];
+        for (opts, expected) in [
+            (json!({"pause":true}), chosen.join("Videos")),
+            (json!({"pause":true,"dir":legacy}), legacy.clone()),
+            (json!({"pause":true,"out":"book.pdf"}), chosen.join("Documents")),
+            (json!({"pause":true,"out":"data.bin"}), chosen.clone()),
+        ] {
+            let gid = dispatch(&hub, "aria2.addUri", &add(opts)).await.unwrap();
+            let job = hub.http_job(gid_of(gid.as_str().unwrap()).unwrap()).unwrap();
+            assert_eq!(job.dir, expected);
+        }
+        engine.shutdown().await;
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn retry_keeps_the_request_and_the_pending_torrent_id() {

@@ -167,6 +167,14 @@ impl Seeding {
         self.save(&st);
     }
 
+    // A global time limit can be cleared. Per-torrent overrides remain intact.
+    pub fn replace_defaults(&self, limits: Limits) {
+        let mut st = self.state.lock().unwrap();
+        if st.saved.defaults == limits { return; }
+        st.saved.defaults = limits;
+        self.save(&st);
+    }
+
     /// Gives one torrent limits of its own.
     pub fn set_for(&self, hash: &str, o: Overrides) {
         if o.is_empty() {

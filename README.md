@@ -25,6 +25,9 @@ hyperdownload is an add-on: it comes through rustyfiles and needs it.
 ## Use it
 
 - Open **Downloads** in rustyfiles to bring up hyperdownload. In the window, press **Ctrl+,** for settings and **Esc** to return.
+- In **Settings**, use **Page Up** and **Page Down** to move between sections. Choose the download folder, sort new downloads
+  by kind, set connection and seeding limits, or choose a player. **Start with Windows** starts the engine in the background
+  at sign-in. It is off by default.
 - **Right-click a folder's empty space › Download from a link…** (also in the command palette): type or paste an http, https or
   magnet link and the file downloads into that folder. A link you copied is filled in for you.
 - **Paste a link into a folder:** rustyfiles offers to download it there.
@@ -106,8 +109,14 @@ it installs the add-on (by hand: `hyperdownload --register`). While loaded unpac
 it must match `http://127.0.0.1:<port>` exactly.
 
 `hd.state` returns `downloads` (including HTTP segments and torrent piece maps), `stat` (global speeds and counts),
-`options` (download folder and limits) and `disk` (`drive`, `free` and `total`, with sizes in bytes or `null` when unavailable).
+`options` (global settings), `version`, detected `players` and `disk` (`drive`, `free` and `total`, with sizes in bytes or `null` when unavailable).
 `hd.choices` and `hd.choose` handle torrent file selection. `hd.streamUrl` gives the address for playing a file while it downloads.
+
+Read settings with `aria2.getGlobalOption` and send just the changed keys with `aria2.changeGlobalOption`. The engine saves them
+in `options.json`. The global `dir` takes precedence over the fallback from `--downloads` or `host.json`. Omit `dir` on additions
+to use the current folder and `hd-sort-by-kind`. An explicit destination stays as supplied. The Video sites preference is
+`hd-video-sites` (`"true"` or `"false"`). A blank global `seed-time` clears the time limit. Changes to `listen-port` apply at
+the next engine start.
 
 Check `aria2.getVersion` for each feature in `enabledFeatures` and look for `hyperdownload-window.exe` beside the engine.
 With `window`, run it without arguments for Downloads or with `--settings` for Settings. Both reuse the open window.

@@ -335,8 +335,12 @@ impl Downloads {
             let text = crate::add::clipboard(cx);
             if k.key == "n" || text.is_some() { self.add(text.unwrap_or_default(), window, cx); }
         } else if self.page == Page::Settings {
-            if k.key != "escape" { return; }
-            self.navigate(Page::Downloads, window, cx);
+            match k.key.as_str() {
+                "escape" => self.navigate(Page::Downloads, window, cx),
+                "home" | "end" | "pageup" | "pagedown" if !self.loading && self.offline.is_none() =>
+                    self.settings.move_section(&k.key, window, cx),
+                _ => return,
+            }
         } else if self.sort_open && matches!(k.key.as_str(), "up" | "down") {
             if k.key == "up" { window.focus_prev(cx); } else { window.focus_next(cx); }
         } else if m.control && k.key == "f" {
@@ -415,12 +419,30 @@ impl Downloads {
         }).detach();
     }
 
-    pub fn open(&self, ix: usize, reveal: bool, cx: &App) {
+    pub fn open(&self, ix: usize, reveal: bool, cx: &mut Context<Self>) {
         let Some(&i) = self.visible.get(ix) else { return };
-        let row = &self.state.rows[i];
+        self.open_row(&self.state.rows[i], reveal, cx);
+    }
+
+    pub fn open_row(&self, row: &Row, reveal: bool, cx: &mut Context<Self>) {
         if row.group() == Filter::Finished && !row.deleted {
             if let Some(file) = &row.file {
-                if reveal { cx.reveal_path(file); } else { cx.open_with_system(file); }
+                if reveal {
+                    cx.reveal_path(file);
+                } else if row.kind == Filter::Videos && self.state.options["hd-directlook"] == "true"
+                    && let Some(rf) = &self.places.rustyfiles {
+                    let exe = rf.with_file_name("directlook.exe");
+                    let path = file.clone();
+                    cx.spawn(async move |this, cx| {
+                        let fallback = path.clone();
+                        let result = cx.background_spawn(async move {
+                            std::process::Command::new(exe).arg("--look").arg(path).spawn()
+                        }).await;
+                        if result.is_err() {
+                            let _ = this.update(cx, |_, cx| cx.open_with_system(&fallback));
+                        }
+                    }).detach();
+                } else { cx.open_with_system(file); }
             } else if !row.folder.is_empty() {
                 cx.open_with_system(std::path::Path::new(&row.folder));
             }

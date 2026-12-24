@@ -6,6 +6,7 @@ pub mod audio;
 pub mod buffer;
 pub mod demux;
 pub mod engine;
+pub mod folders;
 pub mod hddec;
 pub mod history;
 pub mod hls;
