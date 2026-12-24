@@ -50,8 +50,11 @@ async fn index(State(hub): State<Arc<Hub>>) -> impl IntoResponse {
 
 async fn look() -> R<impl IntoResponse> {
     let value = tokio::task::spawn_blocking(|| {
+        // (the window's order: rustyfiles' variable, the add-ons folder above the program, else the installed rustyfiles' one)
         let path = std::env::var_os("RUSTYFILES_LOOK").filter(|s| !s.is_empty()).map(std::path::PathBuf::from)
-            .or_else(|| Some(std::env::current_exe().ok()?.ancestors().nth(3)?.to_path_buf().join("look.json")))?;
+            .or_else(|| Some(std::env::current_exe().ok()?.ancestors().nth(3)?.to_path_buf().join("look.json")))
+            .filter(|p| p.is_file())
+            .or_else(|| Some(std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("rustyfiles-addons").join("look.json")))?;
         let v: Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
         (v["version"] == 1 && v["colors"].is_object()).then_some(v)
     }).await?;

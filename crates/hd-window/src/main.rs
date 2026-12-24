@@ -158,8 +158,7 @@ fn main() {
     gpui_platform_windows::dnd_hint::set_virtual_reader(add::read_drop);
     let path = places.data.join("window.json");
     let saved = client::read::<Placement>(&path);
-    let source = look::path(&dir);
-    let initial = std::fs::read(&source).ok();
+    let initial = std::fs::read(look::path(&dir)).ok();
     gpui_platform::application().with_assets(rf_ui::IconAssets).run(move |cx| {
         rf_ui::init(cx, rf_ui::Interface::Workspace);
         let dark = rf_ui::theme::dark(cx.window_appearance());
@@ -180,7 +179,7 @@ fn main() {
             window.set_window_title("hyperdownload");
             cx.new(|cx| {
                 let placement = Placement::watch(path, window, cx);
-                let mut view = downloads::Downloads::new(places, look, source, fallback, wide_detail, placement, window, cx);
+                let mut view = downloads::Downloads::new(places, look, dir, fallback, wide_detail, placement, window, cx);
                 if page == Some(Page::Settings) { view.navigate(Page::Settings, window, cx); }
                 view
             })

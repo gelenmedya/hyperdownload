@@ -36,9 +36,24 @@ pub struct Look {
     material: Material,
 }
 
+/// rustyfiles' `RUSTYFILES_LOOK`, else `look.json` two folders above the program (`<add-ons folder>\<id>\<version>\`), else the
+/// installed rustyfiles' add-ons folder: a window started from elsewhere (its own shortcut to a copy, a build folder) found no file
+/// and drew the system's theme with none of rustyfiles' colours, font or material. Asked again at every look poll, so a file that
+/// appears later is found.
 pub fn path(dir: &Path) -> PathBuf {
-    std::env::var_os("RUSTYFILES_LOOK").filter(|p| !p.is_empty()).map(PathBuf::from)
-        .unwrap_or_else(|| dir.ancestors().nth(2).unwrap_or(dir).join("look.json"))
+    if let Some(p) = std::env::var_os("RUSTYFILES_LOOK").filter(|p| !p.is_empty()) {
+        return PathBuf::from(p);
+    }
+    let beside = dir.ancestors().nth(2).unwrap_or(dir).join("look.json");
+    let installed = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("rustyfiles-addons").join("look.json"));
+    pick(beside, installed, Path::is_file)
+}
+
+fn pick(beside: PathBuf, installed: Option<PathBuf>, exists: impl Fn(&Path) -> bool) -> PathBuf {
+    match installed {
+        Some(installed) if !exists(&beside) && exists(&installed) => installed,
+        _ => beside,
+    }
 }
 
 fn color(value: &Value) -> Option<Hsla> {
@@ -148,6 +163,16 @@ mod tests {
         assert_eq!(look.palette.window, Hsla::from(rgba(0x20202066)));
         assert_eq!(look.palette.sidebar.a, 0.);
         assert_eq!(look.palette.accent, Hsla::from(gpui::rgb(0x29f7ff)));
+    }
+
+    #[test]
+    fn the_add_ons_folder_is_used_when_nothing_is_beside_the_program() {
+        let beside = PathBuf::from(r"C:\build\look.json");
+        let installed = PathBuf::from(r"C:\Users\a\AppData\Local\rustyfiles-addons\look.json");
+        assert_eq!(pick(beside.clone(), Some(installed.clone()), |p| p == installed), installed);
+        assert_eq!(pick(beside.clone(), Some(installed.clone()), |_| true), beside);
+        assert_eq!(pick(beside.clone(), Some(installed), |_| false), beside);
+        assert_eq!(pick(beside.clone(), None, |_| false), beside);
     }
 
     #[test]

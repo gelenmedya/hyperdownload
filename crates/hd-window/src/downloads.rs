@@ -56,7 +56,7 @@ pub struct Downloads {
 }
 
 impl Downloads {
-    pub fn new(places: Places, look: Look, path: PathBuf, fallback: String, wide_detail: bool,
+    pub fn new(places: Places, look: Look, dir: PathBuf, fallback: String, wide_detail: bool,
         placement: std::sync::mpsc::Sender<crate::Placement>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle().tab_stop(true);
         focus.focus(window, cx);
@@ -77,7 +77,7 @@ impl Downloads {
             loop {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
                 let Ok((old, dark)) = this.update_in(cx, |v, _, cx| (v.look.clone(), rf_ui::theme::dark(cx.window_appearance()))) else { break };
-                let (file, theme) = (path.clone(), fallback.clone());
+                let (file, theme) = (crate::look::path(&dir), fallback.clone());
                 let next = cx.background_spawn(async move { Look::read(&file, &theme, dark, Some(&old)) }).await;
                 if this.update_in(cx, |v, window, cx| {
                     if v.look != next {
