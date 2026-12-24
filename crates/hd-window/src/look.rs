@@ -132,12 +132,31 @@ impl Look {
     pub fn install(&self, cx: &mut App) {
         MOTION.store(self.animations, Ordering::Relaxed);
         let p = self.palette;
+        if self.font.trim().eq_ignore_ascii_case(INAL_SANS) { register_inal_sans(cx); }
         let font_family = if self.font.is_empty() { rf_ui::theme::system_font(cx) } else { self.font.clone().into() };
         cx.set_global(Theme {
             dark: self.dark, card: p.card, text: p.text, text_secondary: p.secondary,
             border: p.border, accent: p.accent, material: self.material, font_family,
             animations: || MOTION.load(Ordering::Relaxed),
         });
+    }
+}
+
+/// rustyfiles' own interface font is built into rustyfiles, not installed in Windows, so a window that only named it got
+/// Windows' fallback font. The same files are in this program and are loaded the first time the look asks for them.
+const INAL_SANS: &str = "Inal Sans";
+
+fn register_inal_sans(cx: &mut App) {
+    static DONE: AtomicBool = AtomicBool::new(false);
+    if DONE.swap(true, Ordering::Relaxed) { return; }
+    static FONTS: [&[u8]; 4] = [
+        include_bytes!("../../../assets/fonts/InalSans-Regular.ttf"),
+        include_bytes!("../../../assets/fonts/InalSans-Medium.ttf"),
+        include_bytes!("../../../assets/fonts/InalSans-SemiBold.ttf"),
+        include_bytes!("../../../assets/fonts/InalSans-Bold.ttf"),
+    ];
+    if cx.text_system().add_fonts(FONTS.iter().map(|f| std::borrow::Cow::Borrowed(*f)).collect()).is_err() {
+        DONE.store(false, Ordering::Relaxed);
     }
 }
 
