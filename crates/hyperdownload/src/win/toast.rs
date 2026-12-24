@@ -108,7 +108,12 @@ fn perform(action: &str) -> Option<()> {
         "show" | "open" if row["status"] == "complete" || row["hdSeeding"] == true => {
             let path = std::path::absolute(notify::target(&row)?).ok()?;
             if !path.exists() { return None; }
-            if verb == "show" {
+            // A torrent's files carry no download mark (no Zone.Identifier), so Windows would run a program from one without its
+            // usual warning: a click on Open for a torrent's program or script shows it in its folder instead.
+            let runs = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+                matches!(e.to_ascii_lowercase().as_str(), "exe" | "msi" | "bat" | "cmd" | "com" | "scr" | "ps1" | "vbs" | "js" | "jse" | "wsf" | "lnk" | "hta" | "cpl" | "msc" | "pif" | "reg")
+            });
+            if verb == "show" || (runs && row["hdKind"] != "http") {
                 Command::new("explorer.exe").arg("/select,").arg(path).spawn().ok()?;
                 return Some(());
             }

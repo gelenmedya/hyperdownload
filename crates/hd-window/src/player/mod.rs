@@ -119,6 +119,8 @@ pub fn run(places: Places, watch: Watch, theme: String) {
                 let builder = WebViewBuilder::new_with_web_context(&mut context)
                     .with_url(url.clone())
                     .with_navigation_handler(move |next| next == url)
+                    // the player page never opens windows of its own (a link in a subtitle or a page script must not get one)
+                    .with_new_window_req_handler(|_, _| wry::NewWindowResponse::Deny)
                     .with_ipc_handler(move |req| {
                         let _ = channel.send_event(Message::Command(req.body().clone()));
                     })
