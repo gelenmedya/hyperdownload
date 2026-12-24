@@ -199,6 +199,15 @@ impl Downloads {
                     v.activate_row(ix, window, cx);
                 })));
         }
+        if let Some(file) = r.main_file && !r.choice {
+            let gid = r.gid.clone();
+            actions = actions.child(button("watch", "Watch · Enter", p).h(rems(1.875)).px(space::SM)
+                .text_color(p.accent).child(Icon::new(I::Play).size(icon::SM)).child("Watch")
+                .on_click(cx.listener(move |v, _, _, cx| {
+                    cx.stop_propagation();
+                    v.watch(gid.clone(), file, cx);
+                })));
+        }
         if let Some((word, _)) = r.toggle() {
             let glyph = match r.state { Filter::Paused => I::Play, Filter::Seeding => I::Square, _ => I::Pause };
             let gid = r.gid.clone();

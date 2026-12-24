@@ -17,6 +17,8 @@ mod host;
 mod hub;
 mod launch;
 mod options;
+mod player_routes;
+mod players;
 mod register;
 mod rpc;
 
@@ -131,6 +133,7 @@ fn serve(args: &[String]) {
             .layer(axum::extract::DefaultBodyLimit::max(86 << 20))
             .with_state(hub.clone())
             .merge(hd_torrent::server::router(engine))
+            .merge(player_routes::routes(hub.clone()))
             .layer(middleware::from_fn_with_state((hub.clone(), port), guard));
         eprintln!("hyperdownload {} on 127.0.0.1:{port}", env!("CARGO_PKG_VERSION"));
         if let Err(e) = axum::serve(listener, app).await {
@@ -168,7 +171,9 @@ pub async fn shutdown(hub: &Hub) {
 
 async fn guard(State((hub, port)): State<(Arc<Hub>, u16)>, req: HttpRequest, next: Next) -> Response {
     if let Err(status) = check_request(&req, port, &hub.token) {
-        return status.into_response();
+        let media = status == StatusCode::UNAUTHORIZED && matches!(req.method().as_str(), "GET" | "HEAD")
+            && hub.links.token(&hub, req.uri().path()).is_some_and(|key| token_given(req.headers(), req.uri().query(), &key));
+        if !media { return status.into_response(); }
     }
     next.run(req).await
 }

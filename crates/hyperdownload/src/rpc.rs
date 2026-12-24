@@ -135,7 +135,7 @@ fn choice(p: &Pending) -> Value {
 async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Value, Fail> {
     let empty = json!({});
     match method {
-        "aria2.getVersion" => Ok(json!({ "version": env!("CARGO_PKG_VERSION"), "enabledFeatures": ["BitTorrent", "HTTPS", "HyperDownload", "window"] })),
+        "aria2.getVersion" => Ok(json!({ "version": env!("CARGO_PKG_VERSION"), "enabledFeatures": ["BitTorrent", "HTTPS", "HyperDownload", "window", "player"] })),
         "aria2.addUri" => {
             let uris = params.first().and_then(Value::as_array).ok_or_else(|| bad("addUri needs a list of URIs"))?;
             let uri = uris.first().and_then(Value::as_str).ok_or_else(|| bad("no URI"))?.trim().to_string();
@@ -625,6 +625,69 @@ mod swarm;
 #[cfg(test)]
 mod state_tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn player_routes_require_a_token_and_scope_external_links_to_one_file() {
+        use hd_torrent::engine::{Engine, EngineConfig, StorageMode};
+
+        let _lock = swarm::engine_lock().await;
+        let sw = swarm::Swarm::start_video(&[swarm::MIB, swarm::MIB]).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().to_path_buf();
+        let downloads = data.join("downloads");
+        let e = Engine::start(EngineConfig {
+            data_dir: data.clone(), default_download_dir: downloads.clone(), storage: StorageMode::Disk, listen_port: 0,
+        }, Arc::new(|_| {})).await.unwrap();
+        let (id, _) = sw.engine_add(&e).await;
+        e.select_files(id, &[0], true).await.unwrap();
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        e.port.set(port).unwrap();
+        let hub = Arc::new(Hub::new("test".into(), data, downloads, e.clone()));
+        let version = handle(&hub, json!({"id":1,"method":"aria2.getVersion","params":["token:test"]})).await;
+        assert!(version["result"]["enabledFeatures"].as_array().unwrap().iter().any(|v| v == "player"));
+        let app = crate::player_routes::routes(hub.clone())
+            .merge(hd_torrent::server::router(e.clone()))
+            .layer(axum::middleware::from_fn_with_state((hub, port), crate::guard));
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap(); });
+        let origin = e.base_url();
+        let gid = gid_text(TORRENT | id as u64);
+        tokio::task::spawn_blocking(move || {
+            let agent: ureq::Agent = ureq::Agent::config_builder().proxy(None).http_status_as_error(false)
+                .timeout_global(Some(std::time::Duration::from_secs(15))).build().into();
+            for path in ["/player/", "/player/app.js", "/player/app.css", "/player/look"] {
+                let url = format!("{origin}{path}");
+                let missing = agent.get(&url).header("Origin", &origin).call().unwrap();
+                assert_eq!(missing.status().as_u16(), 401);
+                let ok = agent.get(&format!("{url}?token=test")).header("Origin", &origin).call().unwrap();
+                assert_eq!(ok.status().as_u16(), 200);
+            }
+            let session = format!("{origin}/player/session/{gid}/2");
+            let open = || {
+                let reply = agent.post(&session).header("Origin", &origin).header("x-hd-token", "test").send("{}").unwrap();
+                assert_eq!(reply.status().as_u16(), 200);
+                serde_json::from_str::<Value>(&reply.into_body().read_to_string().unwrap()).unwrap()
+            };
+            assert_eq!(agent.post(&session).header("Origin", &origin).send("{}").unwrap().status().as_u16(), 401);
+            let state = open();
+            assert_eq!(state["file"], 1);
+            let link = state["link"].as_str().unwrap();
+            let scoped = link.split_once("?token=").unwrap().1;
+            assert_ne!(scoped, "test");
+            assert_eq!(agent.get(link).header("Range", "bytes=0-1").call().unwrap().status().as_u16(), 206);
+            let other = format!("{origin}/api/torrents/{id}/stream/0?token={scoped}");
+            assert_eq!(agent.get(&other).call().unwrap().status().as_u16(), 401);
+            assert_eq!(agent.get(link).header("Origin", "https://example.org").call().unwrap().status().as_u16(), 403);
+            let pos = format!("{origin}/api/torrents/{id}/position");
+            let saved = agent.post(&pos).header("Origin", &origin).header("x-hd-token", "test")
+                .header("Content-Type", "application/json").send(r#"{"file":1,"secs":124,"duration_secs":1080}"#).unwrap();
+            assert_eq!(saved.status().as_u16(), 204);
+            assert_eq!(open()["position"], 124.0);
+        }).await.unwrap();
+        assert!(e.view(id, true).unwrap().files.unwrap().iter().all(|f| f.included));
+        server.abort();
+        e.shutdown().await;
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn two_local_peers_and_a_change_from_the_files_tab() {

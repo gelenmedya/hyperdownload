@@ -7,6 +7,8 @@ mod detail;
 mod downloads;
 mod look;
 mod model;
+#[cfg(windows)]
+mod player;
 mod tree;
 mod view;
 
@@ -17,7 +19,7 @@ use gpui::*;
 use serde::{Deserialize, Serialize};
 
 #[cfg(windows)]
-fn already_open() -> bool {
+fn already_open(key: &str, caption: &str) -> bool {
     use std::ffi::c_void;
     type Handle = *mut c_void;
     #[link(name = "kernel32")]
@@ -32,8 +34,8 @@ fn already_open() -> bool {
         fn ShowWindowAsync(window: Handle, command: i32) -> i32;
         fn SetForegroundWindow(window: Handle) -> i32;
     }
-    let name: Vec<_> = "Local\\hyperdownload.window\0".encode_utf16().collect();
-    let title: Vec<_> = "hyperdownload\0".encode_utf16().collect();
+    let name: Vec<_> = format!("Local\\hyperdownload.{key}\0").encode_utf16().collect();
+    let title: Vec<_> = format!("{caption}\0").encode_utf16().collect();
     // The process owns this handle for its entire lifetime. A second launch
     // can precede the first window's creation while the renderer starts.
     unsafe {
@@ -104,6 +106,11 @@ impl downloads::Downloads {
 fn main() {
     let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)) else { return };
     let places = client::Places::read(&dir);
+    #[cfg(windows)]
+    if std::env::args_os().any(|a| a == "--watch") {
+        player::run(places);
+        return;
+    }
     if std::env::args_os().nth(1).is_some_and(|a| a == "--add") {
         let items = std::env::args_os().skip(2).map(|s| s.to_string_lossy().into_owned()).collect::<Vec<_>>();
         if let Err(error) = add::deliver(&places.data, &items) {
@@ -120,7 +127,7 @@ fn main() {
         }
     }
     #[cfg(windows)]
-    if already_open() { return; }
+    if already_open("window", "hyperdownload") { return; }
     #[cfg(windows)]
     gpui_platform_windows::dnd_hint::set_virtual_reader(add::read_drop);
     let path = places.data.join("window.json");

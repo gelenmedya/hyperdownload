@@ -311,6 +311,9 @@ impl Render for Sheet {
                     let _ = s.owner.update(cx, |v, cx| v.connect(cx));
                 })))))
             .children(self.message.clone().map(|msg| ty::CAPTION.apply(div()).px(pad).text_color(p.danger).child(msg)))
+            .when(enabled && self.watch_target().is_some(), |d| d.child(h_flex().px(pad).justify_end()
+                .child(control("watch", "Download and watch", p, false)
+                    .on_click(cx.listener(|s, _, window, cx| s.submit_with_player(true, window, cx))))))
             .child(h_flex().flex_none().gap(space::XS).px(pad).pt(space::XS).justify_end()
                 .when(!compact && count > 0, |d| d.child(ty::CAPTION.apply(div()).flex_1().truncate().text_color(p.secondary).child(summary)))
                 .child(control("cancel", "Cancel", p, false).on_click(cx.listener(|s, _, window, cx| s.close(window, cx))))

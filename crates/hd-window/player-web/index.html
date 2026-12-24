@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>hyperdownload</title>
+  <link rel="stylesheet" href="/player/app.css?token=__TOKEN__">
+  <script defer src="/player/app.js?token=__TOKEN__"></script>
+</head>
+<body>
+  <header>
+    <button data-win="list" aria-label="Back to downloads"><i data-icon="back"></i></button>
+    <strong id="title">hyperdownload</strong>
+    <span id="speed"></span>
+    <button data-win="min" aria-label="Minimize"><svg viewBox="0 0 16 16"><path d="M2 8h12"/></svg></button>
+    <button data-win="max" aria-label="Maximize or restore"><svg viewBox="0 0 16 16"><rect x="3" y="3" width="10" height="10" rx="1"/></svg></button>
+    <button data-win="close" aria-label="Close"><i data-icon="x"></i></button>
+  </header>
+  <main class="player" aria-label="Media player"></main>
+  <section id="status" role="status"><i data-icon="loader" class="spin"></i> Opening video…</section>
+  <div id="toasts" aria-live="polite"></div>
+  <input type="file" id="sub-input" accept=".vtt,.srt,.ass,.ssa" hidden>
+</body>
+</html>

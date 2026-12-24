@@ -345,7 +345,20 @@ impl Sheet {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.submit_with_player(false, window, cx);
+    }
+
+    fn watch_target(&self) -> Option<(String, usize)> {
+        let [e] = self.entries.as_slice() else { return None };
+        if self.existing.is_some() || e.line.kind != Kind::Magnet || e.start.unwrap_or(self.start) != Start::Now {
+            return None;
+        }
+        Some((e.gid.clone()?, e.tree.as_ref()?.only_video()?))
+    }
+
+    fn submit_with_player(&mut self, watch: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_submit(cx) { return; }
+        let target = if watch { self.watch_target() } else { None };
         let Some(client) = self.client.clone() else { return };
         let mut jobs = Vec::new();
         for e in self.entries.iter().filter(|e| e.line.valid()) {
@@ -378,7 +391,12 @@ impl Sheet {
                         }
                     }
                 }
-                if s.entries.is_empty() { s.close(window, cx); }
+                if s.entries.is_empty() {
+                    if let Some((gid, file)) = target {
+                        let _ = s.owner.update(cx, |v, cx| v.watch(gid, file, cx));
+                    }
+                    s.close(window, cx);
+                }
                 else {
                     let text = s.entries.iter().map(|e| e.line.source.as_str()).collect::<Vec<_>>().join("\n");
                     s.links.update(cx, |field, cx| field.set_value(text, window, cx));

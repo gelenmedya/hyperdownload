@@ -355,12 +355,27 @@ impl Downloads {
         let row = &self.state.rows[i];
         if row.choice {
             self.show_sheet(row.name.clone(), Some(row.gid.clone()), window, cx);
+        } else if let Some(file) = row.main_file {
+            self.watch(row.gid.clone(), file, cx);
         } else if row.group() == Filter::Finished && !row.deleted {
             self.open(ix, false, cx);
         } else {
             self.show_detail(cx);
             self.focus_detail(window, cx);
         }
+    }
+
+    pub fn watch(&mut self, gid: String, file: usize, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone() else { return };
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { client.watch(&gid, file, None) }).await;
+            if let Err(message) = result {
+                let _ = this.update(cx, |v, cx| {
+                    v.error = Some(message);
+                    cx.notify();
+                });
+            }
+        }).detach();
     }
 
     pub fn open(&self, ix: usize, reveal: bool, cx: &App) {

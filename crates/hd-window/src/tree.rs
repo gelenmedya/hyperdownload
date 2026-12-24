@@ -138,6 +138,12 @@ impl Tree {
         self.files.iter().filter(|f| f.selected).max_by_key(|f| f.bytes).map(|f| f.path.as_str())
     }
 
+    pub fn only_video(&self) -> Option<usize> {
+        let mut videos = self.files.iter().filter(|f| f.kind == "video");
+        let first = videos.next()?;
+        (first.selected && videos.next().is_none()).then_some(first.index)
+    }
+
     pub fn indices(&self) -> Vec<usize> {
         self.files.iter().filter(|f| f.selected).map(|f| f.index).collect()
     }
@@ -190,6 +196,18 @@ mod tests {
             {"index":"3","path":"Film\\Subs\\a.srt","length":"2","kind":"subtitle"},
             {"index":"4","path":"readme","length":"3","kind":"other"}
         ]})).unwrap()
+    }
+
+    #[test]
+    fn watch_requires_one_video_and_its_selection() {
+        assert_eq!(fixture().only_video(), None);
+        let mut tree = Tree::parse(&json!({"suggested":["2"],"files":[
+            {"index":"1","path":"notes.txt","kind":"other","length":"1"},
+            {"index":"2","path":"movie.mkv","kind":"video","length":"100"}
+        ]})).unwrap();
+        assert_eq!(tree.only_video(), Some(2));
+        tree.pick(Pick::None);
+        assert_eq!(tree.only_video(), None);
     }
 
     #[test]

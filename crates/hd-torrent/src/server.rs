@@ -68,7 +68,7 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/torrents/{id}/probe/{file}", get(probe))
         .route("/api/torrents/{id}/support/{file}", get(support))
         .route("/api/torrents/{id}/audio/{file}", get(audio_stream))
-        .route("/api/subtitle/convert", post(convert_subtitle))
+        .route("/api/subtitle/convert", post(convert_subtitle).layer(axum::extract::DefaultBodyLimit::max(20 << 20)))
         .with_state(engine)
         .merge(hls)
 }

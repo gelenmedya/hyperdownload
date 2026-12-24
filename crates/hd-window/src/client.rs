@@ -48,6 +48,12 @@ impl Places {
     }
 
     pub fn connect(&self) -> Result<(Client, Snapshot), String> {
+        let client = self.endpoint()?;
+        let snapshot = client.snapshot()?;
+        Ok((client, snapshot))
+    }
+
+    pub fn endpoint(&self) -> Result<Client, String> {
         let path = self.data.join("rpc.json");
         let until = Instant::now() + Duration::from_secs(15);
         let mut started = false;
@@ -58,9 +64,7 @@ impl Places {
                 && endpoint.port != 0 && !endpoint.token.is_empty()
                 && TcpStream::connect((Ipv4Addr::LOCALHOST, endpoint.port)).is_ok()
             {
-                let client = Client::new(endpoint);
-                let snapshot = client.snapshot()?;
-                return Ok((client, snapshot));
+                return Ok(Client::new(endpoint));
             }
             if !started {
                 self.start()?;
@@ -133,6 +137,13 @@ impl Client {
             }
         }
         Ok(state)
+    }
+
+    #[cfg(windows)]
+    pub fn player_url(&self, gid: &str, file: usize, subtitle: Option<usize>) -> String {
+        let mut url = format!("http://127.0.0.1:{}/player/?token={}&gid={gid}&file={file}", self.endpoint.port, self.endpoint.token);
+        if let Some(index) = subtitle { url.push_str(&format!("&subtitle={index}")); }
+        url
     }
 
     pub fn watch(&self, gid: &str, file: usize, subtitle: Option<usize>) -> Result<(), String> {

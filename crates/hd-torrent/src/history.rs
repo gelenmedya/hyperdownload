@@ -38,9 +38,19 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     })
 }
 
+// Keep one source per torrent (it can contain a whole .torrent file), but let
+// different episodes resume independently. Old history files have no positions map.
+#[derive(Serialize, Deserialize)]
+struct Record {
+    #[serde(flatten)]
+    latest: HistoryEntry,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    positions: std::collections::BTreeMap<usize, f64>,
+}
+
 pub struct History {
     path: PathBuf,
-    entries: Mutex<Vec<HistoryEntry>>,
+    entries: Mutex<Vec<Record>>,
 }
 
 pub fn now_unix() -> u64 {
@@ -61,7 +71,7 @@ impl History {
         Self { path, entries: Mutex::new(entries) }
     }
 
-    fn save(&self, entries: &[HistoryEntry]) {
+    fn save(&self, entries: &[Record]) {
         let write = || -> anyhow::Result<()> {
             if let Some(p) = self.path.parent() {
                 std::fs::create_dir_all(p)?;
@@ -78,10 +88,18 @@ impl History {
     /// Aynı info hash'li girişi değiştirir (yoksa ekler).
     pub fn upsert(&self, entry: HistoryEntry) {
         let mut g = self.entries.lock().unwrap();
-        g.retain(|e| e.info_hash != entry.info_hash);
-        g.push(entry);
+        let mut positions = std::collections::BTreeMap::new();
+        if let Some(i) = g.iter().position(|r| r.latest.info_hash == entry.info_hash) {
+            let old = g.remove(i);
+            positions = old.positions;
+            if old.latest.position_secs > 0.0 && old.latest.file != entry.file {
+                positions.insert(old.latest.file, old.latest.position_secs);
+            }
+            positions.remove(&entry.file);
+        }
+        g.push(Record { latest: entry, positions });
         if g.len() > MAX_ENTRIES {
-            g.sort_by_key(|e| e.updated_unix);
+            g.sort_by_key(|r| r.latest.updated_unix);
             let extra = g.len() - MAX_ENTRIES;
             g.drain(..extra);
         }
@@ -91,19 +109,25 @@ impl History {
     pub fn remove(&self, info_hash: &str) {
         let mut g = self.entries.lock().unwrap();
         let before = g.len();
-        g.retain(|e| e.info_hash != info_hash);
+        g.retain(|r| r.latest.info_hash != info_hash);
         if g.len() != before {
             self.save(&g);
         }
     }
 
     pub fn get(&self, info_hash: &str) -> Option<HistoryEntry> {
-        self.entries.lock().unwrap().iter().find(|e| e.info_hash == info_hash).cloned()
+        self.entries.lock().unwrap().iter().find(|r| r.latest.info_hash == info_hash).map(|r| r.latest.clone())
+    }
+
+    pub fn position(&self, hash: &str, file: usize) -> Option<f64> {
+        let entries = self.entries.lock().unwrap();
+        let r = entries.iter().find(|r| r.latest.info_hash == hash)?;
+        if r.latest.file == file { Some(r.latest.position_secs) } else { r.positions.get(&file).copied() }
     }
 
     /// Yeniden eskiye.
     pub fn list(&self) -> Vec<HistoryEntry> {
-        let mut v = self.entries.lock().unwrap().clone();
+        let mut v: Vec<_> = self.entries.lock().unwrap().iter().map(|r| r.latest.clone()).collect();
         v.reverse(); // eşit zamanda en son eklenen önce
         v.sort_by(|a, b| b.updated_unix.cmp(&a.updated_unix));
         v
@@ -113,6 +137,24 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn episodes_resume_independently_with_one_history_entry() {
+        let d = tempfile::tempdir().unwrap();
+        let put = |file, position_secs| History::load(d.path()).upsert(HistoryEntry {
+            info_hash: "hash".into(), name: "series".into(), source: "source".into(),
+            file, position_secs, duration_secs: None, audio_track: None, subtitle_track: None, updated_unix: 1,
+        });
+        put(1, 40.);
+        put(2, 150.);
+        let history = History::load(d.path());
+        assert_eq!(history.list().len(), 1);
+        assert_eq!(history.position("hash", 1), Some(40.));
+        assert_eq!(history.position("hash", 2), Some(150.));
+        put(1, 0.);
+        put(2, 160.);
+        assert_eq!(History::load(d.path()).position("hash", 1), None);
+    }
 
     #[test]
     fn write_atomic_replaces_existing_file() {

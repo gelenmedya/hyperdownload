@@ -20,6 +20,8 @@ base64 = "0.23"
 url = "2"
 
 [target.'cfg(windows)'.dependencies]
+tao = "0.37"
+wry = "0.57"
 gpui_platform_windows = { version = "=0.3.0", default-features = false }
 windows = { version = "0.62", features = ["Win32_System_Com", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_DataExchange", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
 

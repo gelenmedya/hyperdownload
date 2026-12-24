@@ -65,6 +65,7 @@ struct Listed {
 pub struct Hub {
     pub options: crate::options::Options,
     pub token: String,
+    pub links: crate::player_routes::Links,
     pub data: PathBuf,
     /// Where a download goes when nothing else is said.
     pub downloads: PathBuf,
@@ -98,7 +99,7 @@ impl Hub {
     pub fn new(token: String, data: PathBuf, downloads: PathBuf, torrent: Arc<Engine>) -> Hub {
         let seeding = Seeding::new(torrent.clone(), &data);
         let options = crate::options::Options::read(&data);
-        let hub = Hub { options, token, data, downloads, torrent, seeding, http: Mutex::new(Vec::new()), ended: Mutex::new(Vec::new()), next: AtomicU64::new(1), saved: Mutex::new(Vec::new()) };
+        let hub = Hub { options, token, links: Default::default(), data, downloads, torrent, seeding, http: Mutex::new(Vec::new()), ended: Mutex::new(Vec::new()), next: AtomicU64::new(1), saved: Mutex::new(Vec::new()) };
         hub.restore();
         hub
     }
