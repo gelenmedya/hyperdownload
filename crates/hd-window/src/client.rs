@@ -94,6 +94,10 @@ pub struct Client {
     agent: ureq::Agent,
 }
 
+fn has_player(version: &Value) -> bool {
+    version["enabledFeatures"].as_array().is_some_and(|features| features.iter().any(|f| f == "player"))
+}
+
 impl Client {
     pub fn same_engine(&self, other: &Self) -> bool {
         self.endpoint.token == other.endpoint.token && self.endpoint.port == other.endpoint.port
@@ -149,7 +153,7 @@ impl Client {
     pub fn watch(&self, gid: &str, file: usize, subtitle: Option<usize>) -> Result<(), String> {
         // Older installations treat any launch as a request to focus the list.
         let version = self.rpc("aria2.getVersion", vec![])?;
-        if !version["enabledFeatures"].as_array().is_some_and(|a| a.iter().any(|f| f == "player")) {
+        if !has_player(&version) {
             return Err("Playback isn’t available in this version.".into());
         }
         let mut player = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
@@ -163,5 +167,18 @@ impl Client {
             self.call(method, Some(&gid))?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn older_engines_and_window_only_builds_do_not_offer_the_player() {
+        assert!(!has_player(&json!({"version":"0.2.0"})));
+        assert!(!has_player(&json!({"enabledFeatures":["BitTorrent", "HTTPS", "HyperDownload"]})));
+        assert!(!has_player(&json!({"enabledFeatures":["window"]})));
+        assert!(has_player(&json!({"enabledFeatures":["window", "player"]})));
     }
 }

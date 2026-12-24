@@ -7,29 +7,42 @@ use gpui::*;
 use super::{Sheet, batch};
 use crate::client;
 use crate::downloads::Downloads;
+use crate::launch::Page;
+
+// Keep accepting the arrays written by earlier window builds.
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(untagged)]
+pub enum Inbox {
+    Add(Vec<String>),
+    Show(Page),
+}
 
 // Publish one complete batch before the second instance raises the first window.
 // Separate files keep simultaneous Open with requests from overwriting each other.
-pub fn deliver(data: &Path, items: &[String]) -> std::io::Result<()> {
+pub fn deliver(data: &Path, request: Inbox) -> std::io::Result<()> {
     let dir = data.join("add-inbox");
     fs::create_dir_all(&dir)?;
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
     let path = dir.join(format!("{nonce}-{}.tmp", std::process::id()));
-    fs::write(&path, serde_json::to_vec(items)?)?;
+    fs::write(&path, serde_json::to_vec(&request)?)?;
     fs::rename(&path, path.with_extension("json"))
 }
 
-fn receive(dir: &Path) -> Vec<String> {
+fn receive(dir: &Path) -> (Vec<String>, Option<Page>) {
     let mut files: Vec<_> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
     files.sort();
     let mut items = Vec::new();
+    let mut page = None;
     for path in files {
-        if let Some(batch) = client::read::<Vec<String>>(&path) && fs::remove_file(path).is_ok() {
-            items.extend(batch);
+        if let Some(request) = client::read::<Inbox>(&path) && fs::remove_file(path).is_ok() {
+            match request {
+                Inbox::Add(batch) => items.extend(batch),
+                Inbox::Show(target) => page = Some(target),
+            }
         }
     }
-    items
+    (items, page)
 }
 
 fn paths(paths: &ExternalPaths) -> String {
@@ -52,9 +65,11 @@ impl Downloads {
         }).detach();
         cx.spawn_in(window, async move |this, cx| {
             let dir = data.join("add-inbox");
+            let mut pending = None;
             loop {
                 let folder = dir.clone();
-                let items = cx.background_spawn(async move { receive(&folder) }).await;
+                let (items, page) = cx.background_spawn(async move { receive(&folder) }).await;
+                pending = page.or(pending);
                 if this.update_in(cx, |v, window, cx| {
                     let offer = v.state.offer_clipboard;
                     if offer != v.offer_clipboard {
@@ -69,6 +84,9 @@ impl Downloads {
                     {
                         let text = std::mem::take(&mut v.incoming).join("\n");
                         v.add(text, window, cx);
+                    }
+                    if v.dialog.is_none() && v.sheet.is_none() && let Some(page) = pending.take() {
+                        v.navigate(page, window, cx);
                     }
                 }).is_err() { break; }
                 cx.background_executor().timer(Duration::from_millis(500)).await;
@@ -100,6 +118,7 @@ impl Downloads {
     }
 
     pub fn show_sheet(&mut self, text: String, choice: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.page = Page::Downloads;
         self.banner = None;
         self.sort_open = false;
         let owner = cx.weak_entity();
@@ -166,19 +185,23 @@ pub fn read_drop(raw: *mut std::ffi::c_void, fetch: bool) -> Option<Vec<PathBuf>
 
 #[cfg(test)]
 mod tests {
-    use super::{deliver, fs, receive};
+    use super::{Inbox, Page, deliver, fs, receive};
 
     #[test]
     fn separate_launches_reach_the_window_once() {
         let root = std::env::temp_dir().join(format!("hd-inbox-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
         let dir = root.join("add-inbox");
-        deliver(&root, &["one file.torrent".into(), "two.torrent".into()]).unwrap();
-        deliver(&root, &["magnet:?xt=urn:btih:abc".into()]).unwrap();
-        let mut items = receive(&dir);
+        deliver(&root, Inbox::Add(vec!["one file.torrent".into(), "two.torrent".into()])).unwrap();
+        deliver(&root, Inbox::Show(Page::Settings)).unwrap();
+        deliver(&root, Inbox::Add(vec!["magnet:?xt=urn:btih:abc".into()])).unwrap();
+        let (mut items, page) = receive(&dir);
+        assert_eq!(page, Some(Page::Settings));
         items.sort();
         assert_eq!(items, ["magnet:?xt=urn:btih:abc", "one file.torrent", "two.torrent"]);
-        assert!(receive(&dir).is_empty());
+        assert_eq!(receive(&dir), (vec![], None));
+        deliver(&root, Inbox::Show(Page::Downloads)).unwrap();
+        assert_eq!(receive(&dir), (vec![], Some(Page::Downloads)));
         fs::remove_dir(dir).unwrap();
         fs::remove_dir(root).unwrap();
     }

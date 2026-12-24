@@ -645,7 +645,10 @@ mod state_tests {
         e.port.set(port).unwrap();
         let hub = Arc::new(Hub::new("test".into(), data, downloads, e.clone()));
         let version = handle(&hub, json!({"id":1,"method":"aria2.getVersion","params":["token:test"]})).await;
-        assert!(version["result"]["enabledFeatures"].as_array().unwrap().iter().any(|v| v == "player"));
+        let features = version["result"]["enabledFeatures"].as_array().unwrap();
+        for feature in ["BitTorrent", "HTTPS", "HyperDownload", "window", "player"] {
+            assert!(features.iter().any(|v| v == feature), "missing {feature}");
+        }
         let app = crate::player_routes::routes(hub.clone())
             .merge(hd_torrent::server::router(e.clone()))
             .layer(axum::middleware::from_fn_with_state((hub, port), crate::guard));

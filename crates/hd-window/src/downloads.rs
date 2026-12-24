@@ -10,12 +10,15 @@ use rf_ui::scrollbar::ScrollbarMode;
 use rf_ui::v_flex;
 
 use crate::client::{Client, Places};
+use crate::launch::Page;
 use crate::look::Look;
 use crate::model::{Filter, Row, Snapshot, Sort, STATES};
 
 type Jobs = Vec<(&'static str, String)>;
 
 pub struct Downloads {
+    pub page: Page,
+    pub settings: crate::settings::Settings,
     pub placement: std::sync::mpsc::Sender<crate::Placement>,
     pub wide_detail: bool,
     pub pane: Option<crate::detail::Pane>,
@@ -90,6 +93,7 @@ impl Downloads {
 
         Self::intake(places.data.clone(), window, cx);
         let mut view = Self {
+            page: Page::Downloads, settings: crate::settings::Settings::new(window, cx),
             placement, wide_detail, pane: None, history: Default::default(),
             sheet: None, incoming: vec![], offer_clipboard: false, banner: None, seen: HashSet::new(), dragging: false,
             places, client: None, look, focus, search,
@@ -172,7 +176,7 @@ impl Downloads {
                 cx.notify();
             }
         }
-        self.refresh_detail(cx);
+        if self.page == Page::Downloads { self.refresh_detail(cx); }
     }
 
     pub fn sort(&self) -> Sort {
@@ -238,14 +242,19 @@ impl Downloads {
     }
 
     fn change(&mut self, jobs: Jobs, cx: &mut Context<Self>) {
-        if self.busy || jobs.is_empty() { return; }
+        if jobs.is_empty() { return; }
+        self.run_change(move |client| client.change(jobs), cx);
+    }
+
+    pub fn run_change(&mut self, change: impl FnOnce(&Client) -> std::result::Result<(), String> + Send + 'static, cx: &mut Context<Self>) {
+        if self.busy { return; }
         let Some(client) = self.client.clone() else { return };
         self.busy = true;
         self.revision += 1;
         self.error = None;
         cx.spawn(async move |this, cx| {
             let (result, state) = cx.background_spawn(async move {
-                (client.change(jobs), client.snapshot())
+                (change(&client), client.snapshot())
             }).await;
             let _ = this.update(cx, |v, cx| {
                 v.busy = false;
@@ -297,9 +306,14 @@ impl Downloads {
         let k = &event.keystroke;
         let m = k.modifiers;
         if m.alt || m.platform { return; }
-        if m.control && matches!(k.key.as_str(), "n" | "v") && !event.is_held {
+        if m.control && matches!(k.key.as_str(), "," | "comma") && !event.is_held {
+            self.navigate(Page::Settings, window, cx);
+        } else if m.control && matches!(k.key.as_str(), "n" | "v") && !event.is_held {
             let text = crate::add::clipboard(cx);
             if k.key == "n" || text.is_some() { self.add(text.unwrap_or_default(), window, cx); }
+        } else if self.page == Page::Settings {
+            if k.key != "escape" { return; }
+            self.navigate(Page::Downloads, window, cx);
         } else if self.sort_open && matches!(k.key.as_str(), "up" | "down") {
             if k.key == "up" { window.focus_prev(cx); } else { window.focus_next(cx); }
         } else if m.control && k.key == "f" {

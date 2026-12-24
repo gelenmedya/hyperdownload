@@ -3,7 +3,7 @@ mod intake;
 mod transfer;
 pub(crate) mod view;
 
-pub use intake::{clipboard, deliver};
+pub use intake::{Inbox, clipboard, deliver};
 #[cfg(windows)]
 pub use intake::read_drop;
 

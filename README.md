@@ -24,12 +24,13 @@ hyperdownload is an add-on: it comes through rustyfiles and needs it.
 
 ## Use it
 
+- Open **Downloads** in rustyfiles to bring up hyperdownload. In the window, press **Ctrl+,** for settings and **Esc** to return.
 - **Right-click a folder's empty space › Download from a link…** (also in the command palette): type or paste an http, https or
   magnet link and the file downloads into that folder. A link you copied is filled in for you.
 - **Paste a link into a folder:** rustyfiles offers to download it there.
 - **A .torrent file:** right-click › **Download with hyperdownload**. A torrent with several files asks which ones you want.
-- **From Windows:** `hyperdownload.exe file.torrent` and `hyperdownload.exe "magnet:?..."` hand the torrent or link to the running
-  program (started first when it is not running) and show it in rustyfiles. `hyperdownload --register` lists hyperdownload in
+- **From Windows:** `hyperdownload.exe file.torrent` and `hyperdownload.exe "magnet:?..."` open the Add sheet by default.
+  `hyperdownload --register` lists hyperdownload in
   **Open with** for `.torrent` files and in **Settings > Default apps**, and takes `magnet:` links when no other program has them;
   it never changes the program you already use for either. `--unregister` removes it all. Everything is for your account only.
 - Progress, pause, resume and cancel are in rustyfiles' **Status Center**; downloads from the browser show up there too.
@@ -40,7 +41,7 @@ hyperdownload is an add-on: it comes through rustyfiles and needs it.
   `"hdSeeding": true` (and `"seeder": "true"`, `"uploadLength"`); once its limit is reached, or when you pause or remove it, it is
   `"complete"`. A torrent stopped by its limit stays stopped after a restart until you start it again. The ratio counts what has gone
   out since the program started.
-- **Watch** a video from a torrent while it downloads: it plays in DirectLook from the parts already there.
+- **Watch** plays a torrent video in hyperdownload while it downloads. Older add-ons use DirectLook.
 
 ## The browser extension (Chrome and Edge)
 
@@ -108,6 +109,11 @@ it must match `http://127.0.0.1:<port>` exactly.
 `options` (download folder and limits) and `disk` (`drive`, `free` and `total`, with sizes in bytes or `null` when unavailable).
 `hd.choices` and `hd.choose` handle torrent file selection. `hd.streamUrl` gives the address for playing a file while it downloads.
 
+Check `aria2.getVersion` for each feature in `enabledFeatures` and look for `hyperdownload-window.exe` beside the engine.
+With `window`, run it without arguments for Downloads or with `--settings` for Settings. Both reuse the open window.
+With `player`, pass `--watch <gid> <file>` using the live `gid` and one-based file index from `aria2.tellStatus`.
+If the executable or the corresponding feature is missing, keep the downloads tab or DirectLook.
+
 #### Project layout
 
 | Path | What |
@@ -115,13 +121,14 @@ it must match `http://127.0.0.1:<port>` exactly.
 | `crates/hd-engine` | The HTTP/HTTPS engine: pieces, connections, pause, resume |
 | `crates/hd-torrent` | Torrents and magnet links, and watching while downloading: librqbit, the buffer, the local stream, subtitles, audio |
 | `crates/hyperdownload` | The program rustyfiles starts: both engines behind the aria2-compatible JSON-RPC interface |
+| `crates/hd-window` | The downloads window and torrent video player |
 | `extension/` | The Chrome and Edge extension (Manifest V3) |
 | `vendor/librqbit` | [librqbit](https://github.com/ikatson/rqbit) 9.1.0 (Apache-2.0) with a few patches, listed in `vendor/librqbit/TORWATCH.md` |
 
 #### Build
 
 ```
-cargo build --release -p hyperdownload
+cargo build --release -p hyperdownload -p hd-window
 ```
 
 A tag like `v0.2.0` builds the x64 and ARM64 zips with their SHA-256 and publishes them as a release.

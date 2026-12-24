@@ -1,0 +1,79 @@
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub enum Page { Downloads, Settings }
+
+#[derive(Debug, PartialEq)]
+pub struct Watch {
+    pub gid: String,
+    pub file: usize,
+    pub subtitle: Option<usize>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Request {
+    Show(Page),
+    Add(Vec<String>),
+    Watch(Watch),
+}
+
+pub fn parse(args: impl IntoIterator<Item = String>) -> Result<(Request, String), &'static str> {
+    let mut args = args.into_iter();
+    let mut theme = "system".to_owned();
+    let mut request = Request::Show(Page::Downloads);
+    let mut subtitle = None;
+    let index = |s: String| s.parse::<usize>().ok().filter(|n| *n > 0);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--theme" => if let Some(value) = args.next() { theme = value; },
+            "--lang" => { args.next(); }
+            "--settings" => request = Request::Show(Page::Settings),
+            // Everything after --add belongs to the sheet, even a line that looks like a flag.
+            "--add" => return Ok((Request::Add(args.collect()), theme)),
+            "--watch" => {
+                let gid = args.next().filter(|s| !s.is_empty()).ok_or("Missing download ID.")?;
+                let file = args.next().and_then(index).ok_or("Missing file number.")?;
+                request = Request::Watch(Watch { gid, file, subtitle: None });
+            }
+            "--subtitle" => subtitle = args.next().and_then(index),
+            _ => {}
+        }
+    }
+    if let Request::Watch(watch) = &mut request { watch.subtitle = subtitle; }
+    Ok((request, theme))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn launch(args: &[&str]) -> Result<(Request, String), &'static str> {
+        parse(args.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn rustyfiles_can_open_either_page_with_its_appearance_arguments() {
+        assert_eq!(launch(&[]).unwrap().0, Request::Show(Page::Downloads));
+        assert_eq!(launch(&["--theme", "dark", "--lang", "en", "--settings"]).unwrap(),
+            (Request::Show(Page::Settings), "dark".into()));
+        assert_eq!(launch(&["--settings", "--theme", "black"]).unwrap(),
+            (Request::Show(Page::Settings), "black".into()));
+    }
+
+    #[test]
+    fn watch_keeps_the_live_gid_and_one_based_file_indices() {
+        let gid = "400000000000000a";
+        assert_eq!(launch(&["--theme", "light", "--watch", gid, "1", "--subtitle", "3"]).unwrap(),
+            (Request::Watch(Watch { gid: gid.into(), file: 1, subtitle: Some(3) }), "light".into()));
+        for file in ["0", "-1", "movie"] {
+            assert!(launch(&["--watch", gid, file]).is_err());
+        }
+        assert!(launch(&["--watch", gid]).is_err());
+    }
+
+    #[test]
+    fn add_items_cannot_redirect_the_launch() {
+        assert_eq!(launch(&["--add", "film.torrent", "--watch", "--settings"]).unwrap().0,
+            Request::Add(vec!["film.torrent".into(), "--watch".into(), "--settings".into()]));
+    }
+}

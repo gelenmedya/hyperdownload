@@ -7,6 +7,7 @@ use rf_ui::tokens::{self, BORDER, caption, icon, radius, space, typography as ty
 
 use crate::bars;
 use crate::downloads::{Downloads, Remove};
+use crate::launch::Page;
 use crate::look::Palette;
 use crate::model::{Filter, KINDS, STATES, Sort, bytes};
 
@@ -35,7 +36,26 @@ fn action(icon: I, label: &'static str, p: Palette) -> Stateful<Div> {
 }
 
 impl Downloads {
-    fn title(&self, width: f32, window: &Window, cx: &App) -> TitleBar {
+    fn title(&self, width: f32, window: &Window, cx: &Context<Self>) -> TitleBar {
+        let p = self.look.palette;
+        let scale = self.look.rem / 16.;
+        let content = if self.page == Page::Settings {
+            h_flex().w_full().gap(space::MD)
+                .child(action(I::ArrowLeft, "Back to downloads · Esc", p).occlude().track_focus(&self.focus)
+                    .on_click(cx.listener(|v, _, window, cx| v.navigate(Page::Downloads, window, cx))))
+                .child(ty::LABEL.apply(div()).truncate().child("hyperdownload"))
+        } else {
+            self.downloads_title(width, window, cx)
+        };
+        TitleBar {
+            height: caption::HEIGHT.max(px(46. * scale)),
+            surface: Surface::Window { background: transparent_black(), text: p.text, hover: p.hover, pressed: p.pressed },
+            labels: Labels { minimize: "Minimize", maximize: "Maximize", restore: "Restore", close: "Close" },
+            content: content.into_any_element(),
+        }
+    }
+
+    fn downloads_title(&self, width: f32, window: &Window, cx: &Context<Self>) -> Div {
         let p = self.look.palette;
         let scale = self.look.rem / 16.;
         let focused = self.search.focus_handle(cx).is_focused(window);
@@ -48,7 +68,7 @@ impl Downloads {
         let field = if width >= 850. * scale && !focused && self.search.read(cx).value().is_empty() {
             field.suffix(ty::CAPTION.apply(div()).whitespace_nowrap().text_color(p.secondary).child("Ctrl+F"))
         } else { field };
-        let content = h_flex().w_full().min_w_0().gap(space::MD).pr(space::MD)
+        h_flex().w_full().min_w_0().gap(space::MD).pr(space::MD)
             .child(img(self.logo.clone()).size(rems(1.5)).flex_shrink_0())
             .when(width > 440. * scale && compact_name.is_none(), |d| d.child(ty::LABEL.apply(div()).child("hyperdownload")))
             .children(compact_name.map(|r| ty::LABEL.apply(div()).flex_1().min_w_0().truncate().child(r.name.clone())))
@@ -58,13 +78,9 @@ impl Downloads {
                     .on_action(|_: &rf_ui::input::PreviousField, window, cx| window.focus_prev(cx))
                     .tooltip(|_, cx| tooltip::label("Search by name, host or folder  ·  Ctrl+F", cx))
                     .child(field))))
-            .when(width >= 675. * scale, |d| d.child(self.rates()));
-        TitleBar {
-            height: caption::HEIGHT.max(px(46. * scale)),
-            surface: Surface::Window { background: transparent_black(), text: p.text, hover: p.hover, pressed: p.pressed },
-            labels: Labels { minimize: "Minimize", maximize: "Maximize", restore: "Restore", close: "Close" },
-            content: content.into_any_element(),
-        }
+            .when(width >= 675. * scale, |d| d.child(self.rates()))
+            .child(action(I::Settings, "Settings · Ctrl+,", p).occlude()
+                .on_click(cx.listener(|v, _, window, cx| v.navigate(Page::Settings, window, cx))))
     }
 
     fn rates(&self) -> Div {
@@ -254,7 +270,7 @@ impl Downloads {
             .when(show_header, |d| d.child(self.heading(r.group(), cx))).child(body).into_any_element()
     }
 
-    fn empty(&self, cx: &Context<Self>) -> Stateful<Div> {
+    pub fn empty(&self, cx: &Context<Self>) -> Stateful<Div> {
         let p = self.look.palette;
         let (symbol, heading, hint) = if self.loading {
             (I::LoaderCircle, "hyperdownload’s engine is starting…", String::new())
@@ -294,14 +310,9 @@ impl Downloads {
                 }))))
             .child(div().flex_1())
     }
-}
 
-impl Render for Downloads {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn downloads_page(&self, width: f32, window: &mut Window, cx: &Context<Self>) -> Div {
         let p = self.look.palette;
-        let rem = px(self.look.rem);
-        if window.rem_size() != rem { window.set_rem_size(rem); }
-        let width = f32::from(window.viewport_size().width);
         let detail_width = if self.wide_detail { 28. } else { 22. };
         let full = self.pane.is_some() && width < self.look.rem * (detail_width + 25.);
         let short = self.pane.is_some() && f32::from(window.viewport_size().height) < self.look.rem * 18.;
@@ -312,9 +323,7 @@ impl Render for Downloads {
             -self.list.scroll_px_offset_for_scrollbar().y, tokens::scroll::MIN_LENGTH, p.secondary);
         let panel = v_flex().relative().h_full().min_w_0().flex_1().bg(p.content)
             .child(self.toolbar(cx))
-            .children(self.error.as_ref().map(|message| h_flex().px(space::LG).gap(space::SM)
-                .child(ty::CAPTION.apply(div()).flex_1().text_color(p.danger).child(message.clone()))
-                .child(action(I::X, "Dismiss error", p).on_click(cx.listener(|v, _, _, cx| { v.error = None; cx.notify(); })))))
+            .children(self.error_banner(cx))
             .child(v_flex().id("downloads").track_focus(&self.focus).role(Role::List).aria_label("Downloads")
                 .relative().flex_1().min_h_0().overflow_hidden().border(px(2.)).border_color(transparent_black())
                 .when(self.cursor.is_none(), |d| d.focus_visible(|s| s.border_color(p.accent)))
@@ -329,6 +338,37 @@ impl Render for Downloads {
             .when(!small, |d| d.child(div().flex_1().truncate().child(status)))
             .when(small, |d| d.child(self.rates()).child(div().flex_1()))
             .when(compact, |d| d.children(self.state.disk.clone().map(|s| div().min_w_0().truncate().child(s))));
+        v_flex().flex_1().min_h_0()
+            .children(self.banner.as_ref().filter(|_| !short).map(|text| {
+                let name = crate::add::batch::parse(text).iter().find(|l| l.valid()).map(|l| l.label()).unwrap_or_default();
+                h_flex().flex_none().gap(space::SM).px(space::MD).py(space::XS).bg(p.card)
+                    .child(div().flex_1().truncate().child(format!("A link is on the clipboard: {name}")))
+                    .child(button("clipboard", "Download", p).px(space::SM).h(rems(2.)).text_color(p.accent).child("Download")
+                        .on_click(cx.listener(|v, _, window, cx| {
+                            if let Some(text) = v.banner.take() { v.add(text, window, cx); }
+                        })))
+                    .child(action(I::X, "Dismiss link", p).on_click(cx.listener(|v, _, _, cx| { v.banner = None; cx.notify(); })))
+            }))
+            .child(h_flex().flex_1().min_h_0().items_stretch()
+                .when(!full, |d| d.child(self.sidebar(compact, cx)).child(panel))
+                .children(self.detail(full, detail_width, window, cx)))
+            .when(!short && !self.loading && self.offline.is_none(), |d| d.child(footer))
+    }
+
+    pub fn error_banner(&self, cx: &Context<Self>) -> Option<Div> {
+        let p = self.look.palette;
+        self.error.as_ref().map(|message| h_flex().px(space::LG).gap(space::SM)
+            .child(ty::CAPTION.apply(div()).flex_1().text_color(p.danger).child(message.clone()))
+            .child(action(I::X, "Dismiss error", p).on_click(cx.listener(|v, _, _, cx| { v.error = None; cx.notify(); }))))
+    }
+}
+
+impl Render for Downloads {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.look.palette;
+        let rem = px(self.look.rem);
+        if window.rem_size() != rem { window.set_rem_size(rem); }
+        let width = f32::from(window.viewport_size().width);
         ty::BODY.apply(v_flex()).relative().size_full().bg(p.window).text_color(p.text)
             .font_family(cx.global::<rf_ui::Theme>().font_family.clone())
             .on_key_down(cx.listener(Self::key))
@@ -348,20 +388,10 @@ impl Render for Downloads {
             .on_file_drop_exit(cx.listener(|v, _, _, cx| { v.dragging = false; cx.notify(); }))
             .on_drop(cx.listener(Self::dropped))
             .child(self.title(width, window, cx))
-            .children(self.banner.as_ref().filter(|_| !short).map(|text| {
-                let name = crate::add::batch::parse(text).iter().find(|l| l.valid()).map(|l| l.label()).unwrap_or_default();
-                h_flex().flex_none().gap(space::SM).px(space::MD).py(space::XS).bg(p.card)
-                    .child(div().flex_1().truncate().child(format!("A link is on the clipboard: {name}")))
-                    .child(button("clipboard", "Download", p).px(space::SM).h(rems(2.)).text_color(p.accent).child("Download")
-                        .on_click(cx.listener(|v, _, window, cx| {
-                            if let Some(text) = v.banner.take() { v.add(text, window, cx); }
-                        })))
-                    .child(action(I::X, "Dismiss link", p).on_click(cx.listener(|v, _, _, cx| { v.banner = None; cx.notify(); })))
-            }))
-            .child(h_flex().flex_1().min_h_0().items_stretch()
-                .when(!full, |d| d.child(self.sidebar(compact, cx)).child(panel))
-                .children(self.detail(full, detail_width, window, cx)))
-            .when(!short && !self.loading && self.offline.is_none(), |d| d.child(footer))
+            .child(match self.page {
+                Page::Downloads => self.downloads_page(width, window, cx),
+                Page::Settings => self.settings(cx),
+            })
             .children(self.dialog.clone())
             .children(self.sheet.clone())
             .when(self.dragging, |d| d.child(v_flex().id("drop-target").absolute().inset_0().occlude().items_center().justify_center()

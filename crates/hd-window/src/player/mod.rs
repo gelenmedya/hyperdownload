@@ -11,6 +11,7 @@ use tao::window::{Fullscreen, ResizeDirection, WindowBuilder};
 use wry::{WebContext, WebViewBuilder};
 
 use crate::client::Places;
+use crate::launch::Watch;
 
 enum Message {
     Ready(Result<Option<Launch>, String>),
@@ -25,18 +26,8 @@ struct Launch {
     inbox: PathBuf,
 }
 
-fn argument(name: &str) -> Option<String> {
-    let mut args = std::env::args_os();
-    args.find(|s| s == name)?;
-    args.next()?.into_string().ok()
-}
-
-fn resolve(places: &Places) -> Result<Option<Launch>, String> {
-    let mut args = std::env::args_os().skip_while(|s| s != "--watch").skip(1);
-    let gid = args.next().and_then(|s| s.into_string().ok()).ok_or("Missing download ID.")?;
-    let file = args.next().and_then(|s| s.into_string().ok())
-        .and_then(|s| s.parse::<usize>().ok()).filter(|n| *n > 0).ok_or("Missing file number.")?;
-    let sub = argument("--subtitle").and_then(|s| s.parse::<usize>().ok()).filter(|n| *n > 0);
+fn resolve(places: &Places, watch: Watch) -> Result<Option<Launch>, String> {
+    let Watch { gid, file, subtitle: sub } = watch;
     let client = places.endpoint()?;
     let start = Instant::now();
     let row = loop {
@@ -63,10 +54,7 @@ fn resolve(places: &Places) -> Result<Option<Launch>, String> {
 }
 
 fn error(message: &str) {
-    use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
-    use windows::core::{PCWSTR, w};
-    let text: Vec<_> = format!("Could not open the player. {message}\0").encode_utf16().collect();
-    unsafe { let _ = MessageBoxW(None, PCWSTR(text.as_ptr()), w!("hyperdownload"), MB_ICONERROR); }
+    crate::launch_error(&format!("Could not open the player. {message}"));
 }
 
 fn awake(playing: bool) {
@@ -87,13 +75,13 @@ fn direction(s: &str) -> Option<ResizeDirection> {
     })
 }
 
-pub fn run(places: Places) {
+pub fn run(places: Places, watch: Watch, theme: String) {
     let events = EventLoopBuilder::<Message>::with_user_event().build();
     let proxy = events.create_proxy();
     let ipc = events.create_proxy();
     let mut context = WebContext::new(Some(places.data.join("player-webview")));
     std::thread::spawn(move || {
-        let result = resolve(&places);
+        let result = resolve(&places, watch);
         let inbox = result.as_ref().ok().and_then(|r| r.as_ref()).map(|r| r.inbox.clone());
         let _ = proxy.send_event(Message::Ready(result));
         // A second Files › Use as subtitles should reach the movie already on screen.
@@ -124,7 +112,7 @@ pub fn run(places: Places) {
                 window.set_title(&launch.title);
                 gid = launch.gid;
                 let mut url = launch.url;
-                if let Some(theme) = argument("--theme").filter(|t| matches!(t.as_str(), "light" | "dark" | "black")) {
+                if matches!(theme.as_str(), "light" | "dark" | "black") {
                     url.push_str(&format!("&theme={theme}"));
                 }
                 let channel = ipc.clone();

@@ -240,6 +240,7 @@ pub struct Snapshot {
     pub down: u64,
     pub up: u64,
     pub disk: Option<String>,
+    pub open_links: bool,
     pub offer_clipboard: bool,
 }
 
@@ -251,6 +252,7 @@ impl Snapshot {
         });
         Ok(Self {
             rows: downloads.iter().filter_map(Row::parse).collect(),
+            open_links: v["options"]["hd-open-windows-links"] != "false",
             offer_clipboard: v["options"]["hd-offer-clipboard"] == "true",
             down: num(&v["stat"]["downloadSpeed"]), up: num(&v["stat"]["uploadSpeed"]), disk,
         })
@@ -282,6 +284,16 @@ impl Snapshot {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn general_settings_follow_the_engine_and_keep_older_defaults() {
+        let old = Snapshot::parse(&json!({"downloads":[]})).unwrap();
+        assert!(old.open_links && !old.offer_clipboard);
+        let saved = Snapshot::parse(&json!({"downloads":[], "options":{
+            "hd-open-windows-links":"false", "hd-offer-clipboard":"true"
+        }})).unwrap();
+        assert!(!saved.open_links && saved.offer_clipboard);
+    }
 
     #[test]
     fn a_status_becomes_a_row() {

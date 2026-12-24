@@ -5,10 +5,12 @@ mod bars;
 mod client;
 mod detail;
 mod downloads;
+mod launch;
 mod look;
 mod model;
 #[cfg(windows)]
 mod player;
+mod settings;
 mod tree;
 mod view;
 
@@ -17,6 +19,7 @@ use std::time::Duration;
 
 use gpui::*;
 use serde::{Deserialize, Serialize};
+use launch::{Page, Request};
 
 #[cfg(windows)]
 fn already_open(key: &str, caption: &str) -> bool {
@@ -103,39 +106,51 @@ impl downloads::Downloads {
     }
 }
 
+fn launch_error(message: &str) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
+        use windows::core::{PCWSTR, w};
+        let text: Vec<_> = format!("{message}\0").encode_utf16().collect();
+        unsafe { let _ = MessageBoxW(None, PCWSTR(text.as_ptr()), w!("hyperdownload"), MB_ICONERROR); }
+    }
+    #[cfg(not(windows))]
+    eprintln!("{message}");
+}
+
 fn main() {
     let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)) else { return };
     let places = client::Places::read(&dir);
+    let args = std::env::args_os().skip(1).map(|s| s.to_string_lossy().into_owned());
+    let (request, fallback) = match launch::parse(args) {
+        Ok(args) => args,
+        Err(e) => return launch_error(&format!("Could not open the player. {e}")),
+    };
+    let page = match request {
+        #[cfg(windows)]
+        Request::Watch(watch) => return player::run(places, watch, fallback),
+        #[cfg(not(windows))]
+        Request::Watch(_) => return launch_error("Playback requires Windows."),
+        Request::Show(page) => Some(page),
+        Request::Add(items) => {
+            if let Err(error) = add::deliver(&places.data, add::Inbox::Add(items)) {
+                return launch_error(&format!("Could not open the Add sheet. {error}"));
+            }
+            None
+        }
+    };
     #[cfg(windows)]
-    if std::env::args_os().any(|a| a == "--watch") {
-        player::run(places);
+    if already_open("window", "hyperdownload") {
+        if let Some(page) = page && let Err(error) = add::deliver(&places.data, add::Inbox::Show(page)) {
+            launch_error(&format!("Could not switch pages. {error}"));
+        }
         return;
     }
-    if std::env::args_os().nth(1).is_some_and(|a| a == "--add") {
-        let items = std::env::args_os().skip(2).map(|s| s.to_string_lossy().into_owned()).collect::<Vec<_>>();
-        if let Err(error) = add::deliver(&places.data, &items) {
-            #[cfg(windows)]
-            {
-                use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
-                use windows::core::{PCWSTR, w};
-                let text: Vec<_> = format!("Could not open the Add sheet. {error}\0").encode_utf16().collect();
-                unsafe { let _ = MessageBoxW(None, PCWSTR(text.as_ptr()), w!("hyperdownload"), MB_ICONERROR); }
-            }
-            #[cfg(not(windows))]
-            eprintln!("Could not open the Add sheet. {error}");
-            return;
-        }
-    }
-    #[cfg(windows)]
-    if already_open("window", "hyperdownload") { return; }
     #[cfg(windows)]
     gpui_platform_windows::dnd_hint::set_virtual_reader(add::read_drop);
     let path = places.data.join("window.json");
     let saved = client::read::<Placement>(&path);
     let source = look::path(&dir);
-    let mut args = std::env::args_os();
-    let fallback = args.find(|a| a == "--theme").and_then(|_| args.next())
-        .and_then(|v| v.into_string().ok()).unwrap_or_else(|| "system".into());
     let initial = std::fs::read(&source).ok();
     gpui_platform::application().with_assets(rf_ui::IconAssets).run(move |cx| {
         rf_ui::init(cx, rf_ui::Interface::Workspace);
@@ -157,7 +172,9 @@ fn main() {
             window.set_window_title("hyperdownload");
             cx.new(|cx| {
                 let placement = Placement::watch(path, window, cx);
-                downloads::Downloads::new(places, look, source, fallback, wide_detail, placement, window, cx)
+                let mut view = downloads::Downloads::new(places, look, source, fallback, wide_detail, placement, window, cx);
+                if page == Some(Page::Settings) { view.navigate(Page::Settings, window, cx); }
+                view
             })
         });
         if opened.is_err() { cx.quit(); }
