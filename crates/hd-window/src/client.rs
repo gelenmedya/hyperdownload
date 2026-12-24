@@ -11,7 +11,7 @@ use crate::model::{Filter, Snapshot};
 #[derive(Clone)]
 pub struct Places {
     pub data: PathBuf,
-    downloads: PathBuf,
+    pub downloads: PathBuf,
     engine: PathBuf,
 }
 
@@ -91,6 +91,10 @@ pub struct Client {
 }
 
 impl Client {
+    pub fn same_engine(&self, other: &Self) -> bool {
+        self.endpoint.token == other.endpoint.token && self.endpoint.port == other.endpoint.port
+    }
+
     fn new(endpoint: Endpoint) -> Self {
         // The engine secret must stay on the loopback connection.
         let agent = ureq::Agent::config_builder().proxy(None).max_redirects(0)
@@ -99,8 +103,12 @@ impl Client {
     }
 
     fn call(&self, method: &str, gid: Option<&str>) -> Result<Value, String> {
+        self.rpc(method, gid.into_iter().map(|g| json!(g)).collect())
+    }
+
+    pub fn rpc(&self, method: &str, args: Vec<Value>) -> Result<Value, String> {
         let mut params = vec![json!(format!("token:{}", self.endpoint.token))];
-        if let Some(gid) = gid { params.push(json!(gid)); }
+        params.extend(args);
         let request = json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params});
         let body = self.agent.post(&format!("http://127.0.0.1:{}/jsonrpc", self.endpoint.port))
             .header("Content-Type", "application/json").send(request.to_string())

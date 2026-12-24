@@ -1,10 +1,12 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod add;
 mod bars;
 mod client;
 mod downloads;
 mod look;
 mod model;
+mod tree;
 mod view;
 
 use std::path::PathBuf;
@@ -89,10 +91,27 @@ impl Placement {
 }
 
 fn main() {
-    #[cfg(windows)]
-    if already_open() { return; }
     let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)) else { return };
     let places = client::Places::read(&dir);
+    if std::env::args_os().nth(1).is_some_and(|a| a == "--add") {
+        let items = std::env::args_os().skip(2).map(|s| s.to_string_lossy().into_owned()).collect::<Vec<_>>();
+        if let Err(error) = add::deliver(&places.data, &items) {
+            #[cfg(windows)]
+            {
+                use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR};
+                use windows::core::{PCWSTR, w};
+                let text: Vec<_> = format!("Could not open the Add sheet. {error}\0").encode_utf16().collect();
+                unsafe { let _ = MessageBoxW(None, PCWSTR(text.as_ptr()), w!("hyperdownload"), MB_ICONERROR); }
+            }
+            #[cfg(not(windows))]
+            eprintln!("Could not open the Add sheet. {error}");
+            return;
+        }
+    }
+    #[cfg(windows)]
+    if already_open() { return; }
+    #[cfg(windows)]
+    gpui_platform_windows::dnd_hint::set_virtual_reader(add::read_drop);
     let path = places.data.join("window.json");
     let saved = client::read::<Placement>(&path);
     let source = look::path(&dir);

@@ -16,6 +16,7 @@ mod console;
 mod host;
 mod hub;
 mod launch;
+mod options;
 mod register;
 mod rpc;
 
@@ -126,6 +127,8 @@ fn serve(args: &[String]) {
 
         let app = Router::new()
             .route("/jsonrpc", post(jsonrpc))
+            // A 64 MiB torrent crosses the RPC boundary as base64.
+            .layer(axum::extract::DefaultBodyLimit::max(86 << 20))
             .with_state(hub.clone())
             .merge(hd_torrent::server::router(engine))
             .layer(middleware::from_fn_with_state((hub.clone(), port), guard));

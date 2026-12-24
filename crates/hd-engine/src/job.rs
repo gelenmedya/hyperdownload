@@ -109,6 +109,13 @@ const MAX_FRUITLESS: u32 = 6;
 const BUF: usize = 256 * 1024;
 
 impl Download {
+    /// A new paused job has no partial file and must not contact the server until Resume.
+    pub fn paused(req: Request) -> Download {
+        let d = Download::new(req);
+        d.shared.book.lock().unwrap().phase = Phase::Paused;
+        d
+    }
+
     /// Starts a new download.
     pub fn start(req: Request) -> Download {
         let d = Download::new(req);

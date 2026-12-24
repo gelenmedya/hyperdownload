@@ -16,6 +16,12 @@ rf-ui = { git = "https://github.com/gelenmedya/rustyfiles", rev = "de911e52678fa
 serde.workspace = true
 serde_json.workspace = true
 ureq.workspace = true
+base64 = "0.23"
+url = "2"
+
+[target.'cfg(windows)'.dependencies]
+gpui_platform_windows = { version = "=0.3.0", default-features = false }
+windows = { version = "0.62", features = ["Win32_System_Com", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_DataExchange", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 embed-resource = "3"

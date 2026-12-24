@@ -61,6 +61,7 @@ struct Listed {
 }
 
 pub struct Hub {
+    pub options: crate::options::Options,
     pub token: String,
     pub data: PathBuf,
     /// Where a download goes when nothing else is said.
@@ -94,7 +95,8 @@ pub struct EndedJob {
 impl Hub {
     pub fn new(token: String, data: PathBuf, downloads: PathBuf, torrent: Arc<Engine>) -> Hub {
         let seeding = Seeding::new(torrent.clone(), &data);
-        let hub = Hub { token, data, downloads, torrent, seeding, http: Mutex::new(Vec::new()), ended: Mutex::new(Vec::new()), next: AtomicU64::new(1), saved: Mutex::new(Vec::new()) };
+        let options = crate::options::Options::read(&data);
+        let hub = Hub { options, token, data, downloads, torrent, seeding, http: Mutex::new(Vec::new()), ended: Mutex::new(Vec::new()), next: AtomicU64::new(1), saved: Mutex::new(Vec::new()) };
         hub.restore();
         hub
     }
@@ -118,6 +120,10 @@ impl Hub {
             top = top.max(l.gid);
             let resumable = l.target.as_deref().map(state_of).filter(|s| s.exists());
             match (l.status.as_str(), resumable) {
+                ("paused", None) if l.target.is_none() => {
+                    let download = Download::paused(Request { url: l.url, dir: l.dir.clone(), ..Default::default() });
+                    self.http.lock().unwrap().push(HttpJob { gid: l.gid, download, dir: l.dir });
+                }
                 ("paused" | "active", Some(state)) => {
                     if let Ok(d) = Download::paused_from(&state, Request { dir: l.dir.clone(), ..Default::default() }) {
                         self.http.lock().unwrap().push(HttpJob { gid: l.gid, download: d, dir: l.dir });
@@ -173,10 +179,10 @@ impl Hub {
         }
     }
 
-    pub fn add_http(&self, req: Request) -> u64 {
+    pub fn add_http(&self, req: Request, paused: bool) -> u64 {
         let gid = self.next.fetch_add(1, Ordering::SeqCst);
         let dir = req.dir.clone();
-        let download = Download::start(req);
+        let download = if paused { Download::paused(req) } else { Download::start(req) };
         self.http.lock().unwrap().push(HttpJob { gid, download, dir });
         self.save();
         gid

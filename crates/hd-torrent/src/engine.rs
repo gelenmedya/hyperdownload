@@ -95,8 +95,29 @@ pub struct Pending {
     pub error: Option<String>,
     pub choice: Option<PendingChoice>,
     #[serde(skip)]
+    options: AddOptions,
+    #[serde(skip)]
+    claim: Option<(String, Instant)>,
+    #[serde(skip)]
     started: Instant,
     pub elapsed: u64,
+}
+
+#[derive(Clone, Default)]
+pub struct AddOptions {
+    pub dir: Option<PathBuf>,
+    pub paused: bool,
+    /// A preview always waits, even for one file. It is private until Download.
+    pub preview: bool,
+    pub ask: bool,
+}
+
+impl Pending {
+    pub fn options(&self) -> &AddOptions { &self.options }
+
+    pub fn claimed(&self) -> bool {
+        self.claim.as_ref().is_some_and(|(_, at)| at.elapsed() < Duration::from_secs(90))
+    }
 }
 
 #[derive(Serialize)]
@@ -429,12 +450,38 @@ impl Engine {
         // Hatalı eklemeler bir süre görünür kalır, sonra kendiliğinden düşer.
         list.retain(|p| p.error.is_none() || p.started.elapsed() < Duration::from_secs(30));
         list.iter()
+            .filter(|p| !p.options.preview)
             .cloned()
             .map(|mut p| {
                 p.elapsed = p.started.elapsed().as_secs();
                 p
             })
             .collect()
+    }
+
+    pub fn preview(&self, key: u64) -> Option<Pending> {
+        let mut list = self.pending.lock().unwrap();
+        let p = list.iter_mut().find(|p| p.key == key && p.options.preview)?;
+        p.started = Instant::now();
+        Some(p.clone())
+    }
+
+    pub fn discard_preview(&self, key: u64) {
+        let mut list = self.pending.lock().unwrap();
+        if let Some(i) = list.iter().position(|p| p.key == key && p.options.preview) {
+            list.remove(i);
+            self.choosers.lock().unwrap().remove(&key);
+        }
+    }
+
+    pub fn claim_choice(&self, key: u64, owner: &str, release: bool) -> bool {
+        let mut list = self.pending.lock().unwrap();
+        let Some(p) = list.iter_mut().find(|p| p.key == key && !p.options.preview && p.choice.is_some()) else { return false };
+        if p.claimed() && (owner.is_empty() || p.claim.as_ref().is_some_and(|(id, _)| id != owner)) {
+            return false;
+        }
+        p.claim = (!release).then(|| (owner.to_owned(), Instant::now()));
+        true
     }
 
     pub fn dismiss_pending(&self, key: u64) {
@@ -470,17 +517,32 @@ impl Engine {
 
     /// Seçim penceresinden gelen dosyalar; beklemedeki eklemeyi sürdürür.
     pub fn choose(&self, key: u64, files: Vec<usize>) -> anyhow::Result<()> {
-        anyhow::ensure!(!files.is_empty(), "en az bir dosya seçilmeli");
-        let tx = self.choosers.lock().unwrap().remove(&key).context("seçim artık beklemiyor")?;
-        if let Some(p) = self.pending.lock().unwrap().iter_mut().find(|p| p.key == key) {
+        self.accept(key, Some(files), None, "")
+    }
+
+    pub fn accept(&self, key: u64, files: Option<Vec<usize>>, options: Option<AddOptions>, owner: &str) -> anyhow::Result<()> {
+        let mut list = self.pending.lock().unwrap();
+        let p = list.iter_mut().find(|p| p.key == key).context("The addition has expired.")?;
+        anyhow::ensure!(p.options.preview == options.is_some(), "This addition is no longer available.");
+        anyhow::ensure!(p.error.is_none(), "Could not read the torrent.");
+        anyhow::ensure!(!p.claimed() || p.claim.as_ref().is_some_and(|(id, _)| id == owner), "Files are being chosen elsewhere.");
+        if let Some(mut files) = files {
+            let n = p.choice.as_ref().context("No file list is waiting.")?.files.len();
+            files.sort_unstable();
+            files.dedup();
+            anyhow::ensure!(!files.is_empty() && files.iter().all(|i| *i < n), "Choose at least one valid file.");
+            let tx = self.choosers.lock().unwrap().remove(&key).context("The file list has closed.")?;
+            tx.send(files).map_err(|_| anyhow::anyhow!("The addition was cancelled."))?;
             p.choice = None;
         }
-        tx.send(files).map_err(|_| anyhow::anyhow!("ekleme iptal edilmiş"))
+        if let Some(options) = options {
+            p.options = options;
+        }
+        Ok(())
     }
 
     async fn ask_choice(&self, key: u64, files: &[(String, u64)], suggested: Option<Vec<usize>>) -> anyhow::Result<Vec<usize>> {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        self.choosers.lock().unwrap().insert(key, tx);
         let choice = PendingChoice {
             files: files
                 .iter()
@@ -494,18 +556,29 @@ impl Engine {
                 .collect(),
             suggested: suggested.unwrap_or_else(|| (0..files.len()).collect()),
         };
-        if let Some(p) = self.pending.lock().unwrap().iter_mut().find(|p| p.key == key) {
+        let visible = {
+            let mut list = self.pending.lock().unwrap();
+            let p = list.iter_mut().find(|p| p.key == key).context("Addition cancelled.")?;
+            self.choosers.lock().unwrap().insert(key, tx);
             p.choice = Some(choice);
-        }
-        (self.ui)(UiEvent::Focus);
+            !p.options.preview
+        };
+        if visible { (self.ui)(UiEvent::Focus); }
         rx.await.map_err(|_| anyhow::anyhow!("İptal edildi"))
     }
 
     /// Ekleme arka planda sürer: magnet'te meta veri birkaç saniye ile dakikalar arası sürebilir.
     pub fn add(self: &Arc<Self>, source: AddSource) -> u64 {
+        self.add_with(source, AddOptions::default())
+    }
+
+    pub fn add_with(self: &Arc<Self>, source: AddSource, options: AddOptions) -> u64 {
         let key = self.pending_seq.fetch_add(1, Ordering::Relaxed);
+        let preview = options.preview;
         self.pending.lock().unwrap().push(Pending {
             key,
+            options,
+            claim: None,
             name: source.display_name(),
             error: None,
             choice: None,
@@ -514,7 +587,10 @@ impl Engine {
         });
         let this = self.clone();
         tokio::spawn(async move {
-            let res = this.add_inner(key, source.clone()).await;
+            let res = tokio::select! {
+                result = this.add_inner(key, source.clone()) => result,
+                _ = this.wait_for_discard(key), if preview => return,
+            };
             let mut list = this.pending.lock().unwrap();
             match res {
                 Ok(id) => {
@@ -536,6 +612,20 @@ impl Engine {
         key
     }
 
+    // A closed window must not leave a metadata lookup or a choice channel alive.
+    async fn wait_for_discard(&self, key: u64) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let mut list = self.pending.lock().unwrap();
+            let Some(i) = list.iter().position(|p| p.key == key) else { return };
+            if list[i].options.preview && list[i].started.elapsed() > Duration::from_secs(300) {
+                list.remove(i);
+                self.choosers.lock().unwrap().remove(&key);
+                return;
+            }
+        }
+    }
+
     async fn add_inner(&self, key: u64, source: AddSource) -> anyhow::Result<usize> {
         let listing = self
             .session
@@ -551,6 +641,7 @@ impl Engine {
             info,
             seen_peers,
             torrent_bytes,
+            output_folder,
             ..
         } = match listing {
             AddTorrentResponse::ListOnly(r) => r,
@@ -566,14 +657,20 @@ impl Engine {
         let suggested = media::pick_files(&files);
         // Yalnızca ≥2 aday video varsa sor; tek video + altyazı/nfo için öneri doğrudan uygulanır.
         let s = self.settings();
-        let only_files = if s.ask_files && files.len() > 1 && (s.ask_all_files || media::needs_choice(&files)) {
+        let options = || self.pending.lock().unwrap().iter().find(|p| p.key == key)
+            .map(|p| p.options.clone()).context("Addition cancelled.");
+        let initial = options()?;
+        let only_files = if initial.preview || initial.ask || (s.ask_files && files.len() > 1 && (s.ask_all_files || media::needs_choice(&files))) {
             let chosen = self.ask_choice(key, &files, suggested).await?;
             (chosen.len() < files.len()).then_some(chosen)
         } else {
             suggested
         };
 
-        self.add_managed(torrent_bytes, only_files, seen_peers).await
+        let opts = options()?;
+        // Preserve the torrent's own subfolder when changing the destination drive.
+        let folder = opts.dir.map(|root| root.join(output_folder.strip_prefix(&s.download_dir).unwrap_or(Path::new(""))));
+        self.add_to(torrent_bytes, only_files, seen_peers, folder, opts.paused).await
     }
 
     /// Meta verisi hazır torrent'i oturuma ekler. Window kipinde duraklatılmış eklenir, pencere
@@ -585,6 +682,11 @@ impl Engine {
         only_files: Option<Vec<usize>>,
         initial_peers: Vec<SocketAddr>,
     ) -> anyhow::Result<usize> {
+        self.add_to(torrent_bytes, only_files, initial_peers, None, false).await
+    }
+
+    async fn add_to(&self, torrent_bytes: Bytes, only_files: Option<Vec<usize>>, initial_peers: Vec<SocketAddr>,
+        folder: Option<PathBuf>, paused: bool) -> anyhow::Result<usize> {
         let window = self.storage == StorageMode::Window;
         let res = self
             .session
@@ -594,13 +696,15 @@ impl Engine {
                     only_files,
                     overwrite: true,
                     initial_peers: (!initial_peers.is_empty()).then_some(initial_peers),
-                    paused: window,
+                    output_folder: folder.map(|p| p.to_string_lossy().into_owned()),
+                    paused: window || paused,
                     ..Default::default()
                 }),
             )
             .await?;
         match res {
             AddTorrentResponse::Added(id, h) => {
+                if paused { self.set_user_paused(&h.info_hash().as_string(), true); }
                 if window {
                     // Pencere seçimi uygulanana dek duraklatılmış kalır (tam seçimle ASLA başlamaz);
                     // uygulanamazsa bakım döngüsü yeniden dener ve başarınca başlatır.
@@ -1363,9 +1467,9 @@ fn remove_empty_dirs(dir: &Path) -> std::io::Result<()> {
 fn friendly_error(e: &anyhow::Error) -> String {
     let s = format!("{e:#}");
     if s.contains("not a valid magnet") || s.contains("error decoding torrent") {
-        "Geçerli bir magnet linki veya .torrent dosyası değil".into()
+        "Invalid magnet link or torrent file.".into()
     } else if s.contains("no known way to resolve peers") {
-        "Eş bulunamadı: linkte izleyici yok ve DHT kapalı".into()
+        "No peers found. The link has no tracker and DHT is off.".into()
     } else {
         s
     }

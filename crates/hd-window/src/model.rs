@@ -22,7 +22,7 @@ impl Filter {
         }
     }
 
-    fn kind(name: &str) -> Self {
+    pub fn kind(name: &str) -> Self {
         match name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).as_deref() {
             Some("mp4" | "mkv" | "webm" | "avi" | "mov" | "wmv" | "m4v" | "ts" | "flv" | "mpg") => Videos,
             Some("mp3" | "flac" | "opus" | "ogg" | "m4a" | "wav" | "aac" | "wma") => Music,
@@ -228,6 +228,7 @@ pub struct Snapshot {
     pub down: u64,
     pub up: u64,
     pub disk: Option<String>,
+    pub offer_clipboard: bool,
 }
 
 impl Snapshot {
@@ -238,6 +239,7 @@ impl Snapshot {
         });
         Ok(Self {
             rows: downloads.iter().filter_map(Row::parse).collect(),
+            offer_clipboard: v["options"]["hd-offer-clipboard"] == "true",
             down: num(&v["stat"]["downloadSpeed"]), up: num(&v["stat"]["uploadSpeed"]), disk,
         })
     }

@@ -188,6 +188,17 @@ fn done_path(d: &Download) -> PathBuf {
 const MB: usize = 1 << 20;
 
 #[test]
+fn added_paused_makes_no_request_until_resumed() {
+    let s = serve(1024, Rules::default());
+    let d = Download::paused(Request { url: url(&s, "test.bin"), dir: folder("added-paused"), ..Default::default() });
+    assert_eq!(d.status().phase, Phase::Paused);
+    assert_eq!(s.answers.load(Ordering::SeqCst), 0);
+    assert!(d.target().is_none());
+    d.resume();
+    assert_eq!(std::fs::read(done_path(&d)).unwrap(), *s.body);
+}
+
+#[test]
 fn a_file_comes_in_pieces_through_several_connections_and_takes_the_servers_name() {
     let s = serve(9 * MB + 123, Rules { ranges: true, disposition: Some(r#"attachment; filename="büyük dosya.bin""#.into()), ..Default::default() });
     let dir = folder("ranges");

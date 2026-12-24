@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use hd_engine::{Phase, Request};
-use hd_torrent::engine::{AddSource, TorrentView};
+use hd_torrent::engine::{AddOptions, AddSource, Pending, TorrentView};
 use hd_torrent::seeding::{Limits, Overrides};
 use serde_json::{Value, json};
 
@@ -91,6 +91,11 @@ const METHODS: &[&str] = &[
     "system.listMethods",
     "hd.state",
     "hd.choices",
+    "hd.claimChoice",
+    "hd.previewStatus",
+    "hd.discardPreview",
+    "hd.acceptPreview",
+    "hd.disk",
     "hd.choose",
     "hd.streamUrl",
 ];
@@ -101,6 +106,28 @@ fn param_gid(params: &[Value], i: usize) -> Result<u64, Fail> {
 
 fn opt_str(options: &Value, key: &str) -> Option<String> {
     options.get(key).and_then(Value::as_str).map(str::to_string)
+}
+
+fn flag(options: &Value, key: &str) -> bool {
+    options[key] == true || options[key] == "true"
+}
+
+fn add_options(options: &Value) -> AddOptions {
+    AddOptions {
+        dir: opt_str(options, "dir").map(PathBuf::from),
+        paused: flag(options, "pause"),
+        preview: flag(options, "hd-preview"),
+        ask: flag(options, "hd-ask"),
+    }
+}
+
+fn choice(p: &Pending) -> Value {
+    let Some(c) = &p.choice else { return Value::Null };
+    json!({
+        "gid": gid_text(ADDING | p.key), "name": p.name, "dir": p.options().dir, "paused": p.options().paused,
+        "files": c.files.iter().map(|f| json!({ "index": (f.idx + 1).to_string(), "path": f.name, "length": f.len.to_string(), "kind": f.kind })).collect::<Vec<_>>(),
+        "suggested": c.suggested.iter().map(|i| (i + 1).to_string()).collect::<Vec<_>>(),
+    })
 }
 
 async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Value, Fail> {
@@ -114,7 +141,7 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
             let dir = opt_str(options, "dir").map(PathBuf::from).unwrap_or_else(|| hub.downloads.clone());
             if uri.to_ascii_lowercase().starts_with("magnet:") {
                 let seed = Overrides::from_options(options).map_err(bad)?;
-                let key = hub.torrent.add(AddSource::Url(uri));
+                let key = hub.torrent.add_with(AddSource::Url(uri), add_options(options));
                 hub.seeding.note_pending(key, seed);
                 return Ok(json!(gid_text(ADDING | key)));
             }
@@ -141,7 +168,7 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
             let sha256 = opt_str(options, "checksum").and_then(|c| c.split_once('=').filter(|(k, _)| k.eq_ignore_ascii_case("sha-256")).map(|(_, v)| v.to_string()));
             // HyperDownload's own: where the browser's download had got to, tried once when the link itself is refused
             let fallback_url = opt_str(options, "hd-fallback-uri").filter(|u| u.starts_with("http://") || u.starts_with("https://"));
-            let gid = hub.add_http(Request { url: uri, dir, name: opt_str(options, "out"), referer: opt_str(options, "referer"), cookie, user_agent, connections, sha256, fallback_url });
+            let gid = hub.add_http(Request { url: uri, dir, name: opt_str(options, "out"), referer: opt_str(options, "referer"), cookie, user_agent, connections, sha256, fallback_url }, flag(options, "pause"));
             Ok(json!(gid_text(gid)))
         }
         "aria2.addTorrent" => {
@@ -149,8 +176,10 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
             let b64 = params.first().and_then(Value::as_str).ok_or_else(|| bad("addTorrent needs the torrent file in base64"))?;
             let data = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| bad(format!("not base64: {e}")))?;
             // aria2's addTorrent(torrent, [uris], options)
-            let seed = Overrides::from_options(params.get(2).unwrap_or(&empty)).map_err(bad)?;
-            let key = hub.torrent.add(AddSource::Bytes { name: "torrent".into(), data: data.into() });
+            let options = params.get(2).unwrap_or(&empty);
+            let seed = Overrides::from_options(options).map_err(bad)?;
+            let source = AddSource::Bytes { name: opt_str(options, "out").unwrap_or_else(|| "torrent".into()), data: data.into() };
+            let key = hub.torrent.add_with(source, add_options(options));
             hub.seeding.note_pending(key, seed);
             Ok(json!(gid_text(ADDING | key)))
         }
@@ -232,10 +261,12 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
         }
         "aria2.changeGlobalOption" => {
             let options = params.first().unwrap_or(&empty);
-            hub.seeding.set_defaults(Overrides::from_options(options).map_err(bad)?);
+            let seed = Overrides::from_options(options).map_err(bad)?;
+            hub.options.change(&hub.data, options).map_err(bad)?;
+            if !seed.is_empty() { hub.seeding.set_defaults(seed); }
             Ok(json!("OK"))
         }
-        "aria2.getGlobalOption" => Ok(global_options(hub.seeding.defaults(), &hub.downloads)),
+        "aria2.getGlobalOption" => Ok(hub.options.export(global_options(hub.seeding.defaults(), &hub.downloads))),
         "aria2.getOption" => {
             let gid = param_gid(params, 0)?;
             match torrent_hash(hub, gid) {
@@ -255,31 +286,49 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
         // ---- HyperDownload's own
         "hd.state" => {
             let disk = hub.download_disk().await;
-            let options = global_options(hub.seeding.defaults(), &hub.downloads);
+            let options = hub.options.export(global_options(hub.seeding.defaults(), &hub.downloads));
             Ok(state(downloads(hub, true), options, disk))
         }
-        // the torrents whose file list waits for a choice: [{gid, name, files: [{index, path, length}], suggested: [index]}]
+        "hd.disk" => {
+            let dir = PathBuf::from(params.first().and_then(Value::as_str).ok_or_else(|| bad("Choose a folder."))?);
+            Ok(tokio::task::spawn_blocking(move || {
+                let existing = dir.ancestors().find(|p| p.is_dir()).unwrap_or(&dir);
+                hd_torrent::engine::Engine::disk_for(existing)
+            }).await.unwrap_or_default())
+        }
+        "hd.previewStatus" | "hd.discardPreview" | "hd.claimChoice" => {
+            let Named::Adding(key) = hub::named(param_gid(params, 0)?) else { return Err(bad("Expected a pending torrent.")) };
+            if method == "hd.discardPreview" {
+                hub.torrent.discard_preview(key);
+                return Ok(json!("OK"));
+            }
+            if method == "hd.claimChoice" {
+                let owner = params.get(1).and_then(Value::as_str).unwrap_or_default();
+                return Ok(json!(hub.torrent.claim_choice(key, owner, params.get(2) == Some(&Value::Bool(true)))));
+            }
+            let p = hub.torrent.preview(key).ok_or_else(|| bad("The preview has expired. Try again."))?;
+            if p.error.is_some() { return Err(bad("Could not read the torrent. Check the file or link.")); }
+            if params.get(1).and_then(Value::as_bool) == Some(true) { return Ok(Value::Null); }
+            Ok(choice(&p))
+        }
         "hd.choices" => Ok(Value::Array(
             hub.torrent
                 .pending()
                 .into_iter()
-                .filter_map(|p| {
-                    let c = p.choice?;
-                    Some(json!({
-                        "gid": gid_text(ADDING | p.key),
-                        "name": p.name,
-                        "files": c.files.iter().map(|f| json!({ "index": (f.idx + 1).to_string(), "path": f.name, "length": f.len.to_string() })).collect::<Vec<_>>(),
-                        "suggested": c.suggested.iter().map(|i| (i + 1).to_string()).collect::<Vec<_>>(),
-                    }))
-                })
+                .filter(|p| p.choice.is_some() && !p.claimed())
+                .map(|p| choice(&p))
                 .collect(),
         )),
-        "hd.choose" => {
+        "hd.choose" | "hd.acceptPreview" => {
             let gid = param_gid(params, 0)?;
             let Named::Adding(key) = hub::named(gid) else { return Err(bad("not a torrent waiting for a choice")) };
             let files: Vec<usize> =
                 params.get(1).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().and_then(|s| s.parse::<usize>().ok()).or(v.as_u64().map(|n| n as usize))).filter(|n| *n > 0).map(|n| n - 1).collect()).unwrap_or_default();
-            hub.torrent.choose(key, files).map_err(|e| bad(e.to_string()))?;
+            let preview = method == "hd.acceptPreview";
+            let options = preview.then(|| AddOptions { ask: true, preview: false, ..add_options(params.get(2).unwrap_or(&empty)) });
+            let owner = params.get(2).and_then(Value::as_str).unwrap_or_default();
+            let later = preview && params.get(1).is_some_and(Value::is_null);
+            hub.torrent.accept(key, (!later).then_some(files), options, owner).map_err(|e| bad(e.to_string()))?;
             Ok(json!("OK"))
         }
         // where a player streams a file of a torrent while it downloads (the program's own address, with the secret)
@@ -539,6 +588,15 @@ fn adding_row(key: u64, name: &str, error: Option<&str>, choosing: bool) -> Valu
 #[cfg(test)]
 mod state_tests {
     use super::*;
+
+    #[test]
+    fn pause_accepts_aria2_strings_and_json_booleans() {
+        assert!(add_options(&json!({"pause":"true"})).paused);
+        assert!(add_options(&json!({"pause":true})).paused);
+        assert!(!add_options(&json!({"pause":"false"})).paused);
+        assert!(!add_options(&json!({})).paused);
+        assert!(METHODS.contains(&"hd.claimChoice"));
+    }
 
     #[test]
     fn hd_state_includes_http_torrent_adding_and_video_with_their_bars() {

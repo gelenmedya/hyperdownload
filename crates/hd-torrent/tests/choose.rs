@@ -5,8 +5,44 @@ mod support;
 
 use std::sync::Arc;
 
-use hd_torrent::engine::{AddSource, Engine, EngineConfig, StorageMode};
+use hd_torrent::engine::{AddOptions, AddSource, Engine, EngineConfig, StorageMode};
 use support::*;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn private_preview_can_be_discarded_or_claimed_later_and_added_paused() {
+    let _g = engine_lock().await;
+    let sw = Swarm::start(&[MIB]).await;
+    let data = tempfile::tempdir().unwrap();
+    let cfg = EngineConfig { data_dir: data.path().to_owned(), default_download_dir: data.path().join("dl"), storage: StorageMode::Disk, listen_port: 0 };
+    let e = Engine::start(cfg, Arc::new(|_| {})).await.unwrap();
+    let preview = || e.add_with(AddSource::Bytes { name: "film.torrent".into(), data: sw.torrent_bytes.clone() },
+        AddOptions { preview: true, ..Default::default() });
+    let first = preview();
+    assert!(wait_for(30, || e.preview(first).is_some_and(|p| p.choice.is_some())).await);
+    assert!(e.pending().is_empty());
+    assert!(e.list().is_empty());
+    assert!(e.choose(first, vec![0]).is_err());
+    e.discard_preview(first);
+    assert!(e.preview(first).is_none());
+
+    let key = preview();
+    let dir = data.path().join("chosen");
+    let options = AddOptions { dir: Some(dir.clone()), paused: true, ask: true, ..Default::default() };
+    e.accept(key, None, Some(options), "").unwrap();
+    assert!(wait_for(30, || e.pending().iter().any(|p| p.key == key && p.choice.is_some())).await);
+    assert!(e.claim_choice(key, "one", false));
+    assert!(!e.claim_choice(key, "two", false));
+    assert!(e.choose(key, vec![0]).is_err());
+    assert!(e.claim_choice(key, "one", true));
+    assert!(e.claim_choice(key, "two", false));
+    assert!(e.accept(key, Some(vec![10]), None, "two").is_err());
+    e.accept(key, Some(vec![0]), None, "two").unwrap();
+    assert!(wait_for(30, || e.resolved(key).and_then(|id| e.view(id, false)).is_some_and(|v| v.state == "paused")).await);
+    let view = e.view(e.resolved(key).unwrap(), false).unwrap();
+    assert!(std::path::Path::new(&view.output_folder).starts_with(dir));
+    assert!(e.resolved(first).is_none());
+    e.shutdown().await;
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_torrent_of_two_files_waits_for_the_choice_and_downloads_only_the_chosen_one() {

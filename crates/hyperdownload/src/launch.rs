@@ -1,6 +1,5 @@
 //! `hyperdownload <file.torrent | magnet:...>`: what Windows runs for "Open with" on a .torrent file and for a magnet link. The
-//! torrent or link is handed to the running program (started first when it is not running, the way the browser host does it) and
-//! shown in rustyfiles.
+//! window handles these when installed. Older installations still hand them to rustyfiles.
 
 use std::path::{Path, PathBuf};
 
@@ -57,10 +56,54 @@ pub fn request(target: &Target, dir: &Path) -> Result<(&'static str, Vec<Value>)
     }
 }
 
-/// Opens every target. 0 when all were added, 1 when one was not (the reason has been told to the person).
+#[cfg(windows)]
+fn window_open() -> bool {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn OpenMutexW(access: u32, inherit: i32, name: *const u16) -> *mut c_void;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    let name: Vec<_> = "Local\\hyperdownload.window\0".encode_utf16().collect();
+    unsafe {
+        let handle = OpenMutexW(0x00100000, 0, name.as_ptr());
+        if handle.is_null() { return false; }
+        CloseHandle(handle);
+        true
+    }
+}
+
+#[cfg(not(windows))]
+fn window_open() -> bool { false }
+
+fn open_sheet(data: &Path, list: &[Target]) -> std::io::Result<bool> {
+    let exe = std::env::current_exe()?.with_file_name("hyperdownload-window.exe");
+    if !exe.is_file() { return Ok(false); }
+    if !crate::options::Options::read(data).open_links() && !window_open() { return Ok(false); }
+    let mut command = std::process::Command::new(exe);
+    command.arg("--add");
+    for target in list {
+        match target {
+            Target::Torrent(path) => command.arg(std::path::absolute(path)?),
+            Target::Magnet(uri) => command.arg(uri),
+        };
+    }
+    command.spawn()?;
+    Ok(true)
+}
+
+/// Opens every target. Do not silently start a transfer if the sheet fails to open.
 pub fn run(args: &[String], has_console: bool) -> i32 {
     let list = targets(args);
     let p = host::places();
+    match open_sheet(&p.data, &list) {
+        Ok(true) => return 0,
+        Ok(false) => {}
+        Err(e) => {
+            crate::console::fail(has_console, &format!("Could not open the Add sheet. {e}"));
+            return 1;
+        }
+    }
     let (port, token) = match host::connect(&p) {
         Ok(r) => r,
         Err(e) => {

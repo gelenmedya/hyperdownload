@@ -10,7 +10,7 @@ use crate::downloads::{Downloads, Remove};
 use crate::look::Palette;
 use crate::model::{Filter, KINDS, STATES, Sort, bytes};
 
-fn glyph(filter: Filter) -> I {
+pub fn glyph(filter: Filter) -> I {
     match filter {
         Filter::All => I::Layers, Filter::Downloading => I::Download, Filter::Queued => I::Clock,
         Filter::Seeding => I::Upload, Filter::Paused => I::Pause, Filter::Finished => I::CircleCheck,
@@ -20,7 +20,7 @@ fn glyph(filter: Filter) -> I {
     }
 }
 
-fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, p: Palette) -> Stateful<Div> {
+pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, p: Palette) -> Stateful<Div> {
     let label = label.into();
     h_flex().id(id).role(Role::Button).aria_label(label.clone()).focusable().tab_stop(true)
         .flex_shrink_0().justify_center().gap(space::XS).rounded(radius::SMALL)
@@ -103,6 +103,13 @@ impl Downloads {
         }
         v_flex().h_full().flex_shrink_0().bg(p.sidebar).border_r(BORDER).border_color(p.divider)
             .w(if compact { rems(3.5) } else { rems(12.5) })
+            .child(button("add", "Add downloads · Ctrl+N", p).mx(space::SM).mt(space::MD).mb(space::XS)
+                .h(rems(2.125)).bg(p.accent).text_color(p.accent_text)
+                .hover(|s| s.bg(p.accent.opacity(0.9))).active(|s| s.bg(p.accent.opacity(0.8)))
+                .focus_visible(|s| s.border_color(p.text)).child(Icon::new(I::Plus).size(icon::MD))
+                .when(!compact, |d| d.px(space::SM).child("Add").child(div().flex_1())
+                    .child(ty::CAPTION.apply(div()).child("Ctrl+N")))
+                .on_click(cx.listener(|v, _, window, cx| v.add(crate::add::clipboard(cx).unwrap_or_default(), window, cx))))
             .child(v_flex().relative().min_h_0().flex_1().child(filters)
                 .child(Scrollbar::vertical("filter-scroll", &self.sidebar_scroll, ScrollbarMode::Hover)))
             .when(!compact, |d| d.children(self.state.disk.as_ref().map(|label|
@@ -182,6 +189,13 @@ impl Downloads {
         let kind = if r.raw.to_lowercase().ends_with(".iso") { I::Disc3 }
             else if r.torrent && r.kind == Filter::Other { I::Magnet } else { glyph(r.kind) };
         let mut actions = h_flex().gap(space::XXS).flex_shrink_0();
+        if r.choice {
+            actions = actions.child(action(I::FolderTree, "Choose files · Enter", p)
+                .on_click(cx.listener(move |v, _, window, cx| {
+                    cx.stop_propagation();
+                    v.activate_row(ix, window, cx);
+                })));
+        }
         if let Some((word, _)) = r.toggle() {
             let glyph = match r.state { Filter::Paused => I::Play, Filter::Seeding => I::Square, _ => I::Pause };
             let gid = r.gid.clone();
@@ -217,7 +231,7 @@ impl Downloads {
             .on_click(cx.listener(move |v, event: &ClickEvent, window, cx| {
                 v.focus.focus(window, cx);
                 v.select(ix, event.modifiers().shift, event.modifiers().control, cx);
-                if event.click_count() == 2 { v.open(ix, false, cx); }
+                if event.click_count() == 2 { v.activate_row(ix, window, cx); }
             }))
             .child(line)
             .child(v_flex().pl(icon::XL + space::SM.to_pixels(window.rem_size())).gap(space::SM).pb(space::XS)
@@ -234,12 +248,13 @@ impl Downloads {
         } else if let Some(message) = &self.offline {
             (I::WifiOff, "Engine unavailable", message.clone())
         } else if self.state.rows.is_empty() {
-            (I::Inbox, "Nothing is downloading", "Downloads from your browser or rustyfiles will appear here.".into())
+            (I::Inbox, "Nothing is downloading", "Paste a link with Ctrl+V or drop a .torrent file here.".into())
         } else {
             (I::SearchX, "No matching downloads", "Try another search or show all downloads.".into())
         };
         let retry = self.offline.is_some();
-        let label = if retry { "Retry" } else { "Show all" };
+        let add = self.state.rows.is_empty() && !retry;
+        let label = if retry { "Retry" } else if add { "Add" } else { "Show all" };
         let symbol = if self.loading && self.look.animations && !cx.reduce_motion() {
             Icon::pulsing(symbol, px(36.), p.secondary).into_any_element()
         } else {
@@ -249,7 +264,7 @@ impl Downloads {
             .child(div().flex_1()).child(symbol)
             .child(ty::LABEL.apply(div()).child(heading))
             .when(!hint.is_empty(), |d| d.child(ty::BODY.apply(div()).max_w(rems(23.)).text_color(p.secondary).child(hint)))
-            .when(retry || !self.state.rows.is_empty(), |d| d.child(h_flex().id("empty-action")
+            .when(!self.loading, |d| d.child(h_flex().id("empty-action")
                 .role(Role::Button).aria_label(label).focusable().tab_stop(true).cursor_pointer().flex_shrink_0()
                 .rounded(radius::SMALL).border(px(2.)).border_color(transparent_black())
                 .focus_visible(|s| s.border_color(p.text))
@@ -258,6 +273,7 @@ impl Downloads {
                 .child(label).on_click(cx.listener(move |v, _, window, cx| {
                     v.focus.focus(window, cx);
                     if retry { v.connect(cx); }
+                    else if add { v.add(crate::add::clipboard(cx).unwrap_or_default(), window, cx); }
                     else {
                         v.search.update(cx, |s, cx| s.set_value("", window, cx));
                         v.set_filter(Filter::All, cx);
@@ -300,9 +316,41 @@ impl Render for Downloads {
         ty::BODY.apply(v_flex()).relative().size_full().bg(p.window).text_color(p.text)
             .font_family(cx.global::<rf_ui::Theme>().font_family.clone())
             .on_key_down(cx.listener(Self::key))
+            .capture_action(cx.listener(|v, edit: &rf_ui::input::Edit, window, cx| {
+                if *edit == rf_ui::input::Edit::Paste && v.dialog.is_none()
+                    && let Some(text) = crate::add::clipboard(cx)
+                    && (v.sheet.is_none() || crate::add::batch::parse(&text).iter().any(|l| l.kind == crate::add::batch::Kind::File)) {
+                    cx.stop_propagation();
+                    v.add(text, window, cx);
+                }
+            }))
+            .on_drag_move(cx.listener(|v, _: &DragMoveEvent<ExternalPaths>, _, cx| {
+                #[cfg(windows)]
+                gpui_platform_windows::dnd_hint::set(gpui_platform_windows::dnd_hint::COPY);
+                if !v.dragging { v.dragging = true; cx.notify(); }
+            }))
+            .on_file_drop_exit(cx.listener(|v, _, _, cx| { v.dragging = false; cx.notify(); }))
+            .on_drop(cx.listener(Self::dropped))
             .child(self.title(width, window, cx))
+            .children(self.banner.as_ref().map(|text| {
+                let name = crate::add::batch::parse(text).iter().find(|l| l.valid()).map(|l| l.label()).unwrap_or_default();
+                h_flex().flex_none().gap(space::SM).px(space::MD).py(space::XS).bg(p.card)
+                    .child(div().flex_1().truncate().child(format!("A link is on the clipboard: {name}")))
+                    .child(button("clipboard", "Download", p).px(space::SM).h(rems(2.)).text_color(p.accent).child("Download")
+                        .on_click(cx.listener(|v, _, window, cx| {
+                            if let Some(text) = v.banner.take() { v.add(text, window, cx); }
+                        })))
+                    .child(action(I::X, "Dismiss link", p).on_click(cx.listener(|v, _, _, cx| { v.banner = None; cx.notify(); })))
+            }))
             .child(h_flex().flex_1().min_h_0().items_stretch().child(self.sidebar(compact, cx)).child(panel))
             .when(!self.loading && self.offline.is_none(), |d| d.child(footer))
             .children(self.dialog.clone())
+            .children(self.sheet.clone())
+            .when(self.dragging, |d| d.child(v_flex().id("drop-target").absolute().inset_0().occlude().items_center().justify_center()
+                .on_drop(cx.listener(Self::dropped))
+                .on_file_drop_exit(cx.listener(|v, _, _, cx| { v.dragging = false; cx.notify(); }))
+                .bg(p.content.opacity(0.94)).border(px(2.)).border_color(p.accent).gap(space::SM)
+                .child(Icon::new(I::Download).size(icon::XL).text_color(p.accent))
+                .child(ty::TITLE.apply(div()).child("Drop to download"))))
     }
 }

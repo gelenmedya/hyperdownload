@@ -16,8 +16,14 @@ use crate::model::{Filter, Row, Snapshot, Sort, STATES};
 type Jobs = Vec<(&'static str, String)>;
 
 pub struct Downloads {
-    places: Places,
-    client: Option<Client>,
+    pub places: Places,
+    pub client: Option<Client>,
+    pub sheet: Option<Entity<crate::add::Sheet>>,
+    pub incoming: Vec<String>,
+    pub offer_clipboard: bool,
+    pub banner: Option<String>,
+    pub seen: HashSet<String>,
+    pub dragging: bool,
     pub look: Look,
     pub logo: Arc<Image>,
     pub search: Entity<InputState>,
@@ -77,7 +83,9 @@ impl Downloads {
             }
         }).detach();
 
+        Self::intake(places.data.clone(), window, cx);
         let mut view = Self {
+            sheet: None, incoming: vec![], offer_clipboard: false, banner: None, seen: HashSet::new(), dragging: false,
             places, client: None, look, focus, search,
             logo: Arc::new(Image::from_bytes(ImageFormat::PNG, include_bytes!("../../../assets/hyperdownload-256.png").to_vec())),
             state: Snapshot::default(), offline: None, error: None, busy: false, revision: 0, dialog: None,
@@ -270,11 +278,14 @@ impl Downloads {
     }
 
     pub fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.dialog.is_some() { return; }
+        if self.dialog.is_some() || self.sheet.is_some() { return; }
         let k = &event.keystroke;
         let m = k.modifiers;
         if m.alt || m.platform { return; }
-        if self.sort_open && matches!(k.key.as_str(), "up" | "down") {
+        if m.control && matches!(k.key.as_str(), "n" | "v") && !event.is_held {
+            let text = crate::add::clipboard(cx);
+            if k.key == "n" || text.is_some() { self.add(text.unwrap_or_default(), window, cx); }
+        } else if self.sort_open && matches!(k.key.as_str(), "up" | "down") {
             if k.key == "up" { window.focus_prev(cx); } else { window.focus_next(cx); }
         } else if m.control && k.key == "f" {
             self.sort_open = false;
@@ -297,7 +308,7 @@ impl Downloads {
                 "space" if !event.is_held => self.toggle(None, cx),
                 "delete" if !event.is_held => self.confirm(Remove::Selection, window, cx),
                 "enter" if !event.is_held => {
-                    if let Some(ix) = current { self.open(ix, false, cx); }
+                    if let Some(ix) = current { self.activate_row(ix, window, cx); }
                 }
                 "home" => self.select(0, m.shift, false, cx),
                 "end" => self.select(last, m.shift, false, cx),
@@ -308,6 +319,14 @@ impl Downloads {
         } else { return; }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    pub fn activate_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(&i) = self.visible.get(ix) else { return };
+        let row = &self.state.rows[i];
+        if row.choice {
+            self.show_sheet(row.name.clone(), Some(row.gid.clone()), window, cx);
+        } else { self.open(ix, false, cx); }
     }
 
     pub fn open(&self, ix: usize, reveal: bool, cx: &App) {
