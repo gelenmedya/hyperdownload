@@ -30,6 +30,7 @@ impl Start {
 }
 
 struct Entry {
+    external: bool,
     id: usize,
     line: Line,
     gid: Option<String>,
@@ -52,7 +53,7 @@ struct Entry {
 impl Entry {
     fn new(id: usize, line: Line, cx: &App) -> Self {
         let next = line.valid().then(|| Instant::now() + Duration::from_millis(350));
-        Self { id, line, next, gid: None, tree: None, error: None, length: None, running: false,
+        Self { id, line, next, external: false, gid: None, tree: None, error: None, length: None, running: false,
             folder: None, available: None, start: None, expanded: false,
             scroll: UniformListScrollHandle::new(), rows: vec![], cursor: 0, group: cx.focus_handle(),
             focus: cx.focus_handle().tab_stop(true) }
@@ -371,7 +372,7 @@ impl Sheet {
             }
             let start = e.start.unwrap_or(self.start);
             let options = json!({"dir": dir, "pause": start == Start::Paused, "hd-queue": start == Start::Queue,
-                "hd-force-start": watch});
+                "hd-force-start": watch, "hd-from-sheet": !e.external});
             jobs.push((e.id, transfer::Job { line: e.line.clone(), gid: e.gid.clone(),
                 files: e.tree.as_ref().map(Tree::indices), existing: self.existing.is_some(), options }));
         }

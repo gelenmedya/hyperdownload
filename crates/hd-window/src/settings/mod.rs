@@ -9,7 +9,7 @@ use crate::launch::Page;
 
 pub struct Settings {
     scroll: ScrollHandle,
-    controls: [FocusHandle; 3],
+    controls: [FocusHandle; 7],
 }
 
 impl Settings {
@@ -17,8 +17,8 @@ impl Settings {
         let controls = std::array::from_fn(|index| {
             let focus = cx.focus_handle().tab_stop(true);
             cx.on_focus(&focus, window, move |v, _, cx| {
-                // The section heading is the first child of the scroll area.
-                v.settings.scroll.scroll_to_item(index + 1);
+                // Each section heading takes a slot in the scroll area.
+                v.settings.scroll.scroll_to_item(index + if index < 3 { 1 } else { 2 });
                 cx.notify();
             }).detach();
             focus
@@ -85,7 +85,17 @@ impl Downloads {
                         if self.state.concurrent == 0 { "Unlimited downloads".to_string() }
                         else { format!("{} at once", self.state.concurrent) }))))
                 .child("Edit")
-                .on_click(cx.listener(|v, _, window, cx| v.edit_limits(None, window, cx))));
+                .on_click(cx.listener(|v, _, window, cx| v.edit_limits(None, window, cx))))
+            .when(cfg!(windows), |rows| rows
+                .child(ty::LABEL.apply(div()).flex_none().w_full().max_w(rems(42.)).mt(space::MD).child("Notifications"))
+                .child(self.setting(3, "hd-notify-started", "Notify when a download starts",
+                    "Skip links you add directly in this window.", self.state.notify_started, cx))
+                .child(self.setting(4, "hd-notify-finished", "Notify when a download finishes",
+                    "Include failed downloads with an option to retry.", self.state.notify_finished, cx))
+                .child(self.setting(5, "hd-notify-torrents-only", "Only for torrents",
+                    "Keep notifications for web downloads off.", self.state.torrents_only, cx))
+                .child(self.setting(6, "hd-show-tray", "Show hyperdownload in the notification area",
+                    "Check progress and control downloads while the window is closed.", self.state.show_tray, cx)));
         page.child(v_flex().flex_1().min_h_0().relative().child(rows)
             .child(Scrollbar::vertical("settings-scroll", &self.settings.scroll, ScrollbarMode::Hover)))
     }

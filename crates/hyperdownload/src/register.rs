@@ -79,6 +79,8 @@ pub fn register() -> Result<Report, String> {
 }
 
 pub fn unregister() {
+    #[cfg(windows)]
+    crate::win::toast::unregister();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             unregister_in(&Layout::real(), &exe, dir);
@@ -212,7 +214,7 @@ fn open_rw(path: &str) -> Option<windows_registry::Key> {
 }
 
 #[cfg(windows)]
-fn remove_tree(path: &str) {
+pub(crate) fn remove_tree(path: &str) {
     if let Some((parent, name)) = path.rsplit_once('\\') {
         if let Some(k) = open_rw(parent) {
             let _ = k.remove_tree(name);

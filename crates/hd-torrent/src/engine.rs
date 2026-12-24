@@ -87,9 +87,13 @@ pub struct PendingChoice {
     pub suggested: Vec<usize>,
 }
 
+pub enum PendingAttention { Failed, Choosing, Claimed }
+
 /// Meta verisi henüz çözülmemiş (DHT/izleyici bekleyen) ekleme.
 #[derive(Clone, Serialize)]
 pub struct Pending {
+    #[serde(skip)]
+    retry: Option<AddSource>,
     pub key: u64,
     pub name: String,
     pub error: Option<String>,
@@ -535,7 +539,19 @@ impl Engine {
 
     // Queue maintenance does not need a copy of every file in every open chooser.
     pub fn pending_keys(&self) -> HashSet<u64> {
-        self.pending.lock().unwrap().iter().filter(|p| p.error.is_none()).map(|p| p.key).collect()
+        // A failed addition keeps its queue options until dismissed or expired.
+        self.pending.lock().unwrap().iter().map(|p| p.key).collect()
+    }
+
+    // A background observer should not copy every filename in an open chooser on each tick.
+    pub fn pending_attention(&self) -> Vec<(u64, PendingAttention)> {
+        self.pending.lock().unwrap().iter().filter(|p| !p.options.preview).filter_map(|p| {
+            let state = if p.error.is_some() { PendingAttention::Failed }
+                else if p.choice.is_none() { return None; }
+                else if p.claimed() || p.started.elapsed() < Duration::from_secs(2) { PendingAttention::Claimed }
+                else { PendingAttention::Choosing };
+            Some((p.key, state))
+        }).collect()
     }
 
     pub fn set_passthrough(&self, on: bool) -> anyhow::Result<()> {
@@ -610,6 +626,7 @@ impl Engine {
         let key = self.pending_seq.fetch_add(1, Ordering::Relaxed);
         let preview = options.preview;
         self.pending.lock().unwrap().push(Pending {
+            retry: None,
             key,
             options,
             claim: None,
@@ -619,6 +636,11 @@ impl Engine {
             started: Instant::now(),
             elapsed: 0,
         });
+        self.spawn_add(key, source, preview);
+        key
+    }
+
+    fn spawn_add(self: &Arc<Self>, key: u64, source: AddSource, preview: bool) {
         let this = self.clone();
         tokio::spawn(async move {
             let res = tokio::select! {
@@ -638,12 +660,25 @@ impl Engine {
                     tracing::warn!("torrent eklenemedi: {e:#}");
                     if let Some(p) = list.iter_mut().find(|p| p.key == key) {
                         p.error = Some(friendly_error(&e));
+                        if !p.options.preview { p.retry = Some(source); }
                         p.started = Instant::now();
                     }
                 }
             }
         });
-        key
+    }
+
+    // Reuse the key so clients following the magnet and its queue and seed limits stay together.
+    pub fn retry_pending(self: &Arc<Self>, key: u64) -> anyhow::Result<()> {
+        let mut list = self.pending.lock().unwrap();
+        let p = list.iter_mut().find(|p| p.key == key).context("This addition has expired.")?;
+        let source = p.retry.take().context("This addition cannot be retried.")?;
+        p.started = Instant::now();
+        p.error = None;
+        p.claim = None;
+        drop(list);
+        self.spawn_add(key, source, false);
+        Ok(())
     }
 
     // A closed window must not leave a metadata lookup or a choice channel alive.
@@ -1596,7 +1631,7 @@ impl AddSource {
                 .split(['?', '&'])
                 .find_map(|kv| kv.strip_prefix("dn="))
                 .map(|dn| percent_decode(&dn.replace('+', " ")))
-                .unwrap_or_else(|| "Magnet linki".into()),
+                .unwrap_or_else(|| "Magnet link".into()),
             AddSource::Url(u) => u.rsplit('/').next().unwrap_or(u).to_string(),
             AddSource::Bytes { name, .. } => name.clone(),
         }

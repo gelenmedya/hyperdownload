@@ -15,6 +15,7 @@ use crate::launch::Page;
 pub enum Inbox {
     Add(Vec<String>),
     Show(Page),
+    Choose { gid: String },
 }
 
 // Publish one complete batch before the second instance raises the first window.
@@ -28,21 +29,23 @@ pub fn deliver(data: &Path, request: Inbox) -> std::io::Result<()> {
     fs::rename(&path, path.with_extension("json"))
 }
 
-fn receive(dir: &Path) -> (Vec<String>, Option<Page>) {
+fn receive(dir: &Path) -> (Vec<String>, Option<Page>, Vec<String>) {
     let mut files: Vec<_> = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
     files.sort();
     let mut items = Vec::new();
     let mut page = None;
+    let mut choices = Vec::new();
     for path in files {
         if let Some(request) = client::read::<Inbox>(&path) && fs::remove_file(path).is_ok() {
             match request {
                 Inbox::Add(batch) => items.extend(batch),
                 Inbox::Show(target) => page = Some(target),
+                Inbox::Choose { gid } => choices.push(gid),
             }
         }
     }
-    (items, page)
+    (items, page, choices)
 }
 
 fn paths(paths: &ExternalPaths) -> String {
@@ -66,9 +69,12 @@ impl Downloads {
         cx.spawn_in(window, async move |this, cx| {
             let dir = data.join("add-inbox");
             let mut pending = None;
+            let mut choices = std::collections::VecDeque::new();
+            let mut external = std::collections::HashSet::new();
             loop {
                 let folder = dir.clone();
-                let (items, page) = cx.background_spawn(async move { receive(&folder) }).await;
+                let (items, page, requested) = cx.background_spawn(async move { receive(&folder) }).await;
+                choices.extend(requested);
                 pending = page.or(pending);
                 if this.update_in(cx, |v, window, cx| {
                     let offer = v.state.offer_clipboard;
@@ -78,15 +84,39 @@ impl Downloads {
                         else if window.is_window_active() { v.offer(cx); }
                         cx.notify();
                     }
+                    for text in &items {
+                        external.extend(batch::parse(text).into_iter().map(|line| line.source));
+                    }
                     v.incoming.extend(items);
                     if !v.incoming.is_empty() && v.dialog.is_none()
                         && v.sheet.as_ref().is_none_or(|s| s.read(cx).editable())
                     {
                         let text = std::mem::take(&mut v.incoming).join("\n");
-                        v.add(text, window, cx);
+                        // An empty --add asks the window to read the clipboard, including copied files.
+                        if text.is_empty() {
+                            v.add(clipboard(cx).unwrap_or_default(), window, cx);
+                        } else {
+                            v.add(text, window, cx);
+                            if let Some(sheet) = &v.sheet {
+                                sheet.update(cx, |s, _| {
+                                    for entry in &mut s.entries {
+                                        if external.contains(&entry.line.source) {
+                                            entry.external = true;
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                        external.clear();
                     }
                     if v.dialog.is_none() && v.sheet.is_none() && let Some(page) = pending.take() {
                         v.navigate(page, window, cx);
+                    }
+                    if v.dialog.is_none() && v.sheet.is_none() && !v.loading && v.offline.is_none()
+                        && let Some(gid) = choices.pop_front() {
+                        let name = v.state.rows.iter().find(|r| r.gid == gid).map(|r| r.name.clone())
+                            .unwrap_or_else(|| "Torrent".to_owned());
+                        v.show_sheet(name, Some(gid), window, cx);
                     }
                 }).is_err() { break; }
                 cx.background_executor().timer(Duration::from_millis(500)).await;
@@ -197,13 +227,15 @@ mod tests {
         deliver(&root, Inbox::Add(vec!["one file.torrent".into(), "two.torrent".into()])).unwrap();
         deliver(&root, Inbox::Show(Page::Settings)).unwrap();
         deliver(&root, Inbox::Add(vec!["magnet:?xt=urn:btih:abc".into()])).unwrap();
-        let (mut items, page) = receive(&dir);
+        deliver(&root, Inbox::Choose { gid: "6164000000000001".into() }).unwrap();
+        let (mut items, page, choices) = receive(&dir);
+        assert_eq!(choices, ["6164000000000001"]);
         assert_eq!(page, Some(Page::Settings));
         items.sort();
         assert_eq!(items, ["magnet:?xt=urn:btih:abc", "one file.torrent", "two.torrent"]);
-        assert_eq!(receive(&dir), (vec![], None));
+        assert_eq!(receive(&dir), (vec![], None, vec![]));
         deliver(&root, Inbox::Show(Page::Downloads)).unwrap();
-        assert_eq!(receive(&dir), (vec![], Some(Page::Downloads)));
+        assert_eq!(receive(&dir), (vec![], Some(Page::Downloads), vec![]));
         fs::remove_dir(dir).unwrap();
         fs::remove_dir(root).unwrap();
     }

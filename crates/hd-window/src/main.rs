@@ -133,7 +133,14 @@ fn main() {
         #[cfg(not(windows))]
         Request::Watch(_) => return launch_error("Playback requires Windows."),
         Request::Show(page) => Some(page),
-        Request::Add(items) => {
+        Request::Choose(gid) => {
+            if let Err(error) = add::deliver(&places.data, add::Inbox::Choose { gid }) {
+                return launch_error(&format!("Could not open the file list. {error}"));
+            }
+            None
+        }
+        Request::Add(mut items) => {
+            if items.is_empty() { items.push(String::new()); }
             if let Err(error) = add::deliver(&places.data, add::Inbox::Add(items)) {
                 return launch_error(&format!("Could not open the Add sheet. {error}"));
             }

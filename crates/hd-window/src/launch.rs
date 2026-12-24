@@ -14,6 +14,7 @@ pub struct Watch {
 pub enum Request {
     Show(Page),
     Add(Vec<String>),
+    Choose(String),
     Watch(Watch),
 }
 
@@ -28,6 +29,11 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<(Request, String)
             "--theme" => if let Some(value) = args.next() { theme = value; },
             "--lang" => { args.next(); }
             "--settings" => request = Request::Show(Page::Settings),
+            "--choose" => {
+                let gid = args.next().filter(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .ok_or("Missing download ID.")?;
+                request = Request::Choose(gid);
+            }
             // Everything after --add belongs to the sheet, even a line that looks like a flag.
             "--add" => return Ok((Request::Add(args.collect()), theme)),
             "--watch" => {
@@ -58,6 +64,14 @@ mod tests {
             (Request::Show(Page::Settings), "dark".into()));
         assert_eq!(launch(&["--settings", "--theme", "black"]).unwrap(),
             (Request::Show(Page::Settings), "black".into()));
+    }
+
+    #[test]
+    fn a_choice_click_only_accepts_a_download_id() {
+        let gid = "6164000000000001";
+        assert_eq!(launch(&["--choose", gid]).unwrap().0, Request::Choose(gid.into()));
+        assert!(launch(&["--choose", "--settings"]).is_err());
+        assert!(launch(&["--choose"]).is_err());
     }
 
     #[test]

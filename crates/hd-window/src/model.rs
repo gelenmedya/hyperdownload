@@ -252,6 +252,10 @@ pub struct Snapshot {
     pub disk: Option<String>,
     pub open_links: bool,
     pub offer_clipboard: bool,
+    pub notify_started: bool,
+    pub notify_finished: bool,
+    pub torrents_only: bool,
+    pub show_tray: bool,
 }
 
 impl Snapshot {
@@ -267,6 +271,10 @@ impl Snapshot {
             rows: downloads.iter().filter_map(Row::parse).collect(),
             open_links: v["options"]["hd-open-windows-links"] != "false",
             offer_clipboard: v["options"]["hd-offer-clipboard"] == "true",
+            notify_started: v["options"]["hd-notify-started"] != "false",
+            notify_finished: v["options"]["hd-notify-finished"] != "false",
+            torrents_only: v["options"]["hd-notify-torrents-only"] == "true",
+            show_tray: v["options"]["hd-show-tray"] == "true",
             down: num(&v["stat"]["downloadSpeed"]), up: num(&v["stat"]["uploadSpeed"]), disk,
         })
     }
@@ -321,10 +329,14 @@ mod tests {
     fn general_settings_follow_the_engine_and_keep_older_defaults() {
         let old = Snapshot::parse(&json!({"downloads":[]})).unwrap();
         assert!(old.open_links && !old.offer_clipboard);
+        assert!(old.notify_started && old.notify_finished && !old.torrents_only && !old.show_tray);
         let saved = Snapshot::parse(&json!({"downloads":[], "options":{
-            "hd-open-windows-links":"false", "hd-offer-clipboard":"true"
+            "hd-open-windows-links":"false", "hd-offer-clipboard":"true",
+            "hd-notify-started":"false", "hd-notify-finished":"false",
+            "hd-notify-torrents-only":"true", "hd-show-tray":"true"
         }})).unwrap();
         assert!(!saved.open_links && saved.offer_clipboard);
+        assert!(!saved.notify_started && !saved.notify_finished && saved.torrents_only && saved.show_tray);
     }
 
     #[test]

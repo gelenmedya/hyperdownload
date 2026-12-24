@@ -140,7 +140,7 @@ fn choice(p: &Pending) -> Value {
     })
 }
 
-async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Value, Fail> {
+pub(crate) async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Value, Fail> {
     if matches!(method, "aria2.addUri" | "aria2.addTorrent" | "hd.acceptPreview" | "hd.choose" |
         "aria2.pause" | "aria2.forcePause" | "aria2.unpause" | "aria2.forceStart" | "aria2.changePosition" |
         "aria2.remove" | "aria2.forceRemove" | "aria2.changeGlobalOption") {
@@ -158,7 +158,7 @@ fn add_torrent(hub: &Hub, source: AddSource, options: &Value) -> Result<Value, F
     let rate = crate::options::job_rate(options).map_err(bad)?;
     let key = hub.torrent.add_with(source, add_options(options));
     if !flag(options, "hd-preview") {
-        hub.note_addition(key, force_on_add(options), rate);
+        hub.note_addition(key, force_on_add(options), rate, flag(options, "hd-from-sheet"));
     }
     hub.seeding.note_pending(key, seed);
     Ok(json!(gid_text(ADDING | key)))
@@ -201,7 +201,7 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             let fallback_url = opt_str(options, "hd-fallback-uri").filter(|u| u.starts_with("http://") || u.starts_with("https://"));
             let rate = crate::options::job_rate(options).map_err(bad)?.unwrap_or(0);
             let gid = hub.add_http(Request { url: uri, dir, name: opt_str(options, "out"), referer: opt_str(options, "referer"), cookie, user_agent, connections, sha256, fallback_url },
-                flag(options, "pause"), force_on_add(options), rate);
+                flag(options, "pause"), force_on_add(options), rate, flag(options, "hd-from-sheet"));
             Ok(json!(gid_text(gid)))
         }
         "aria2.addTorrent" => {
@@ -248,7 +248,7 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             let force = method == "aria2.forceStart";
             match hub::named(actual) {
                 Named::Http(g) => {
-                    let job = hub.http(g).ok_or_else(|| bad("no such download"))?;
+                    let job = hub.http(g).or_else(|| hub.retry_http(g)).ok_or_else(|| bad("no such download"))?;
                     if matches!(job.phase(), Phase::Paused | Phase::Failed(_)) { hub.enqueue(g, force); }
                 }
                 Named::Torrent(id) => {
@@ -257,7 +257,11 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
                     hub.seeding.resume(&handle.info_hash().as_string());
                     if handle.is_paused() || stats.error.is_some() { hub.enqueue(actual, force || stats.finished); }
                 },
-                Named::Adding(_) => return Err(bad("the torrent is still being added")),
+                Named::Adding(key) => {
+                    hub.torrent.retry_pending(key).map_err(|e| bad(e.to_string()))?;
+                    #[cfg(windows)]
+                    hub.notices.resumed(actual);
+                }
             }
             Ok(json!(gid_text(gid)))
         }
@@ -394,7 +398,7 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             hub.torrent.accept(key, (!later).then_some(files), options, owner).map_err(|e| bad(e.to_string()))?;
             if preview {
                 let opts = params.get(2).unwrap_or(&empty);
-                hub.note_addition(key, force_on_add(opts), rate);
+                hub.note_addition(key, force_on_add(opts), rate, flag(opts, "hd-from-sheet"));
             }
             Ok(json!("OK"))
         }
@@ -481,6 +485,23 @@ fn all(hub: &Hub) -> Vec<Value> {
     downloads(hub, false)
 }
 
+#[cfg(windows)]
+pub async fn pause_all(hub: &Arc<Hub>, pause: bool) {
+    // Hold admission across the whole batch so a pause doesn't immediately fill the slot again.
+    let _guard = hub.admission.lock().await;
+    hub.resolve_additions();
+    for row in all(hub) {
+        let method = if pause && ((row["status"] == "active" && row["hdSeeding"] != true)
+            || row["hdQueuePosition"].is_number()) {
+            "aria2.pause"
+        } else if !pause && row["status"] == "paused" {
+            "aria2.unpause"
+        } else { continue };
+        if let Err((_, e)) = call_method(hub, method, &[row["gid"].clone()]).await { eprintln!("{e}"); }
+    }
+    hub.advance().await;
+}
+
 // Only the window needs the piece maps for the whole list on every poll.
 fn downloads(hub: &Hub, maps: bool) -> Vec<Value> {
     let mut out: Vec<Value> = hub.http_jobs().into_iter().map(http_row).collect();
@@ -496,6 +517,15 @@ fn downloads(hub: &Hub, maps: bool) -> Vec<Value> {
     }
     hub.mark_waiting(&mut out);
     out
+}
+
+#[cfg(windows)]
+pub fn notice_row(hub: &Hub, gid: u64) -> Option<Value> {
+    // Only the window needs a map of every piece. A toast needs the selected file names.
+    match hub::named(gid) {
+        Named::Torrent(id) => hub.torrent.view(id, true).map(|t| torrent_status(hub, &t, false)),
+        _ => status_of(hub, gid),
+    }
 }
 
 fn status_of(hub: &Hub, gid: u64) -> Option<Value> {
@@ -684,6 +714,42 @@ mod swarm;
 #[cfg(test)]
 mod state_tests {
     use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn retry_keeps_the_request_and_the_pending_torrent_id() {
+        use hd_torrent::engine::{Engine, EngineConfig, StorageMode};
+        let _lock = swarm::engine_lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().to_path_buf();
+        let downloads = data.join("downloads");
+        let engine = Engine::start(EngineConfig {
+            data_dir: data.clone(), default_download_dir: downloads.clone(), storage: StorageMode::Disk, listen_port: 0,
+        }, Arc::new(|_| {})).await.unwrap();
+        let checksum = "a".repeat(64);
+        std::fs::write(data.join("jobs.json"), json!([{
+            "gid":1, "url":"https://example.org/file", "dir":downloads, "name":"report.pdf",
+            "sha256":checksum, "limit":2048, "target":null, "status":"error", "error":"Timed out"
+        }]).to_string()).unwrap();
+        let hub = Arc::new(Hub::new("test".into(), data, downloads, engine.clone()));
+        let job = hub.retry_http(1).unwrap();
+        assert!(hub.ended().is_empty());
+        assert_eq!(job.requested_name(), Some("report.pdf"));
+        assert_eq!(job.expected_sha256(), Some(checksum.as_str()));
+        assert_eq!(job.limit(), 2048);
+        assert!(matches!(job.phase(), Phase::Paused));
+        assert!(hub.retry_http(1).is_none());
+
+        let id = add_torrent(&hub, AddSource::Bytes {
+            name: "invalid.torrent".into(), data: bytes::Bytes::from_static(b"invalid"),
+        }, &json!({"max-download-limit":"64K"})).unwrap();
+        let gid = gid_of(id.as_str().unwrap()).unwrap();
+        let failed = || status_of(&hub, gid).is_some_and(|row| row["status"] == "error");
+        assert!(swarm::wait_for(10, failed).await);
+        assert_eq!(dispatch(&hub, "aria2.unpause", std::slice::from_ref(&id)).await.unwrap(), id);
+        assert!(swarm::wait_for(10, failed).await);
+        assert_eq!(hub.limit(gid), 64 << 10);
+        engine.shutdown().await;
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn queue_admits_one_at_a_time_and_obeys_rpc_changes() {

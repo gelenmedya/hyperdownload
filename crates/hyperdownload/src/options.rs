@@ -6,6 +6,11 @@ use serde_json::{Value, json};
 const OPEN: &str = "hd-open-windows-links";
 const OFFER: &str = "hd-offer-clipboard";
 const SLOW: &str = "hd-slow-mode";
+const SWITCHES: [(&str, bool); 7] = [
+    (OPEN, true), (OFFER, false), (SLOW, false),
+    ("hd-notify-started", true), ("hd-notify-finished", true),
+    ("hd-notify-torrents-only", false), ("hd-show-tray", false),
+];
 const COUNT: &str = "max-concurrent-downloads";
 const RATES: [(&str, u32); 4] = [
     ("max-overall-download-limit", 0), ("max-overall-upload-limit", 0),
@@ -58,7 +63,7 @@ impl Options {
 
     pub fn export(&self, mut options: Value) -> Value {
         let values = self.0.lock().unwrap();
-        for (key, default) in [(OPEN, true), (OFFER, false), (SLOW, false)] {
+        for (key, default) in SWITCHES {
             options[key] = json!(boolean(&values[key]).unwrap_or(default).to_string());
         }
         for (key, default) in RATES.into_iter().chain([(COUNT, 0)]) {
@@ -80,7 +85,7 @@ impl Options {
     pub fn change(&self, data: &Path, changes: &Value) -> Result<(), String> {
         let mut values = self.0.lock().unwrap();
         let mut next = values.clone();
-        for key in [OPEN, OFFER, SLOW] {
+        for (key, _) in SWITCHES {
             if let Some(value) = changes.get(key) {
                 next[key] = json!(boolean(value).ok_or_else(|| format!("{key} must be true or false"))?);
             }
@@ -106,6 +111,22 @@ impl Options {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notification_defaults_and_changes_survive_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = Options::read(dir.path());
+        let defaults = options.export(json!({}));
+        let changes = json!({"hd-notify-started":false, "hd-notify-finished":"false",
+            "hd-notify-torrents-only":true, "hd-show-tray":"true"});
+        options.change(dir.path(), &changes).unwrap();
+        let restored = Options::read(dir.path()).export(json!({}));
+        for (key, value) in changes.as_object().unwrap() {
+            let on = boolean(value).unwrap();
+            assert_eq!(defaults[key], (!on).to_string());
+            assert_eq!(restored[key], on.to_string());
+        }
+    }
 
     #[test]
     fn both_speed_profiles_and_the_queue_survive_restart() {

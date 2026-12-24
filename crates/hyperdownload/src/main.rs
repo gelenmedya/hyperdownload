@@ -16,6 +16,15 @@ mod console;
 mod host;
 mod hub;
 mod launch;
+#[cfg(any(windows, test))]
+mod notify;
+#[cfg(windows)]
+mod tray;
+#[cfg(windows)]
+mod win {
+    pub mod activator;
+    pub mod toast;
+}
 mod options;
 mod player_routes;
 mod players;
@@ -58,7 +67,13 @@ fn main() {
                 std::process::exit(1);
             }
         },
-        Some("--unregister") => {
+        #[cfg(windows)]
+        Some(win::activator::ARG) => {
+            if let Some(action) = win::activator::receive(Duration::from_secs(10)) {
+                win::toast::activate(&action);
+            }
+        }
+        Some("--unregister" | "--uninstall") => {
             register::unregister();
             println!("unregistered");
         }
@@ -118,6 +133,8 @@ fn serve(args: &[String]) {
         // finished torrents keep seeding until their ratio or time limit
         hub.seeding.spawn();
         hub.spawn_queue();
+        #[cfg(windows)]
+        notify::spawn(hub.clone());
 
         // the list on the disk follows the downloads while they run
         let saver = hub.clone();
@@ -167,6 +184,8 @@ pub async fn shutdown(hub: &Hub) {
         job.download.pause();
     }
     hub.torrent.shutdown().await;
+    #[cfg(windows)]
+    tray::remove();
     let _ = std::fs::remove_file(hub.data.join("rpc.json"));
     std::process::exit(0);
 }

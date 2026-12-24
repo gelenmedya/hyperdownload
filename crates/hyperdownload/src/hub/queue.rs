@@ -18,6 +18,7 @@ pub(super) struct Queue {
 
 #[derive(Default)]
 struct Admission {
+    from_sheet: bool,
     force: bool,
     limit: Option<u32>,
 }
@@ -91,6 +92,14 @@ fn split(total: u32, http: u64, torrents: u64) -> (u32, u32) {
 }
 
 impl Hub {
+    #[cfg(windows)]
+    pub fn has_waiting(&self) -> bool { !self.queue.lock().unwrap().waiting.is_empty() }
+
+    #[cfg(windows)]
+    pub fn from_sheet(&self, key: u64) -> bool {
+        self.queue.lock().unwrap().pending.get(&key).is_some_and(|a| a.from_sheet)
+    }
+
     pub(super) fn restore_queue(&self) {
         let mut queue = self.queue.lock().unwrap();
         let hashes = queue.hashes.clone();
@@ -128,8 +137,8 @@ impl Hub {
         gid
     }
 
-    pub fn note_addition(&self, key: u64, force: bool, limit: Option<u32>) {
-        self.queue.lock().unwrap().pending.insert(key, Admission { force, limit });
+    pub fn note_addition(&self, key: u64, force: bool, limit: Option<u32>, from_sheet: bool) {
+        self.queue.lock().unwrap().pending.insert(key, Admission { force, limit, from_sheet });
     }
 
     pub fn resolve_additions(&self) {
@@ -137,6 +146,7 @@ impl Hub {
         for (key, id, paused) in self.torrent.take_additions() {
             let add = self.queue.lock().unwrap().pending.remove(&key).unwrap_or_default();
             let gid = TORRENT | id as u64;
+            self.note_start(gid, add.from_sheet);
             if let Some(rate) = add.limit { let _ = self.set_limit(gid, rate); }
             if !paused && self.torrent.handle(id).is_ok_and(|h| h.is_paused()) {
                 self.enqueue(gid, add.force);
@@ -271,7 +281,7 @@ impl Hub {
         let queued = self.queue.lock().unwrap().hashes.clone();
         for (gid, hash) in queued {
             if let Named::Torrent(id) = named(gid)
-                && !self.torrent.handle(id).is_ok_and(|h| h.is_paused() && h.info_hash().as_string() == hash) {
+                && !self.torrent.handle(id).is_ok_and(|h| (h.is_paused() || h.stats().error.is_some()) && h.info_hash().as_string() == hash) {
                 self.queue.lock().unwrap().remove(gid);
             }
         }
@@ -287,9 +297,13 @@ impl Hub {
                     self.bandwidth.set(down);
                     self.torrent.set_rates(up_to, traffic.up);
                     d.resume();
+                    #[cfg(windows)]
+                    self.notices.resumed(gid);
                 }
                 Named::Torrent(id) => {
                     if self.torrent.start_torrent(id).await.is_err() { continue; }
+                    #[cfg(windows)]
+                    self.notices.resumed(gid);
                     torrents += demand(self.limit(gid));
                 }
                 Named::Adding(_) => continue,

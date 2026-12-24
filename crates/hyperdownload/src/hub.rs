@@ -74,6 +74,8 @@ struct Listed {
 }
 
 pub struct Hub {
+    #[cfg(windows)]
+    pub notices: crate::notify::Tracker,
     // Serialize admission with pause, removal and playback, including across session awaits.
     pub admission: tokio::sync::Mutex<()>,
     queue: Mutex<Queue>,
@@ -103,6 +105,9 @@ fn needs_writing(last: &[u8], now: &[u8]) -> bool {
 /// A finished (or failed) HTTP download from an earlier run.
 #[derive(Clone)]
 pub struct EndedJob {
+    name: Option<String>,
+    sha256: Option<String>,
+    limit: u32,
     pub gid: u64,
     pub url: String,
     pub dir: PathBuf,
@@ -118,6 +123,8 @@ impl Hub {
         torrent.enable_queue();
         torrent.set_rates(traffic.down, traffic.up);
         let hub = Hub {
+            #[cfg(windows)]
+            notices: Default::default(),
             admission: Default::default(), queue: Mutex::new(Queue::read(&data)), bandwidth: hd_engine::Limit::new(traffic.down),
             options, token, links: Default::default(), data, downloads, torrent, seeding, http: Mutex::new(Vec::new()),
             ended: Mutex::new(Vec::new()), next: AtomicU64::new(1), saved: Mutex::new(Vec::new())
@@ -159,9 +166,11 @@ impl Hub {
                         self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download: d, dir: l.dir });
                     }
                 }
-                ("complete", _) => self.ended.lock().unwrap().push(EndedJob { gid: l.gid, url: l.url, dir: l.dir, target: l.target.clone(), phase: Phase::Done(l.target.unwrap_or_default()) }),
+                ("complete", _) => self.ended.lock().unwrap().push(EndedJob { name: l.name, sha256: l.sha256, limit: l.limit,
+                    gid: l.gid, url: l.url, dir: l.dir, target: l.target.clone(), phase: Phase::Done(l.target.unwrap_or_default()) }),
                 ("removed", _) => {}
                 _ => self.ended.lock().unwrap().push(EndedJob {
+                    name: l.name, sha256: l.sha256, limit: l.limit,
                     gid: l.gid,
                     url: l.url,
                     dir: l.dir,
@@ -195,7 +204,8 @@ impl Hub {
                 Phase::Failed(m) => ("error", Some(m.clone())),
                 _ => ("removed", None),
             };
-            list.push(Listed { name: None, sha256: None, limit: 0, gid: e.gid, url: e.url.clone(), dir: e.dir.clone(), target: e.target.clone(), status: status.into(), error });
+            list.push(Listed { name: e.name.clone(), sha256: e.sha256.clone(), limit: e.limit,
+                gid: e.gid, url: e.url.clone(), dir: e.dir.clone(), target: e.target.clone(), status: status.into(), error });
         }
         if let Ok(bytes) = serde_json::to_vec_pretty(&list) {
             // The timer asks every five seconds, also while nothing is being downloaded: the same list was written over the file
@@ -212,7 +222,7 @@ impl Hub {
         }
     }
 
-    pub fn add_http(&self, req: Request, paused: bool, force: bool, rate: u32) -> u64 {
+    pub fn add_http(&self, req: Request, paused: bool, force: bool, rate: u32, from_sheet: bool) -> u64 {
         let gid = self.next.fetch_add(1, Ordering::SeqCst);
         let dir = req.dir.clone();
         let added = Some(hd_torrent::history::now_unix());
@@ -220,13 +230,42 @@ impl Hub {
         download.share_limit(self.bandwidth.clone());
         download.set_limit(rate);
         self.http.lock().unwrap().push(HttpJob { gid, added, download, dir });
+        self.note_start(gid, from_sheet);
         if !paused { self.enqueue(gid, force); }
         self.save();
         gid
     }
 
+    pub fn note_start(&self, gid: u64, from_sheet: bool) {
+        #[cfg(windows)]
+        self.notices.add(gid, from_sheet);
+        #[cfg(not(windows))]
+        let _ = (gid, from_sheet);
+    }
+
     pub fn http(&self, gid: u64) -> Option<Download> {
         self.http.lock().unwrap().iter().find(|j| j.gid == gid).map(|j| j.download.clone())
+    }
+
+    // Notification Center keeps Retry across restarts. Reuse the saved part, checksum and
+    // bandwidth ceiling, but never persist the browser's session headers.
+    pub fn retry_http(&self, gid: u64) -> Option<Download> {
+        let failed = self.ended.lock().unwrap().iter()
+            .find(|e| e.gid == gid && matches!(e.phase, Phase::Failed(_))).cloned()?;
+        let req = Request { url: failed.url, dir: failed.dir.clone(), name: failed.name,
+            sha256: failed.sha256, ..Default::default() };
+        let download = failed.target.as_deref().map(state_of)
+            .and_then(|state| Download::paused_from(&state, req.clone()).ok())
+            .unwrap_or_else(|| Download::paused(req));
+        download.share_limit(self.bandwidth.clone());
+        download.set_limit(failed.limit);
+        let mut http = self.http.lock().unwrap();
+        let mut ended = self.ended.lock().unwrap();
+        let index = ended.iter().position(|e| e.gid == gid)?;
+        ended.remove(index);
+        http.push(HttpJob { gid, added: None, download: download.clone(), dir: failed.dir });
+        self.note_start(gid, true);
+        Some(download)
     }
 
     pub fn http_job(&self, gid: u64) -> Option<HttpJob> {
