@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use gpui::{App, Hsla, WindowBackgroundAppearance, rgba};
+use gpui::{App, Hsla, WindowAppearance, WindowBackgroundAppearance, rgba};
 use rf_ui::{Theme, look::Material};
 use serde_json::Value;
 
@@ -32,6 +32,8 @@ pub struct Look {
     pub rem: f32,
     pub animations: bool,
     dark: bool,
+    /// The theme was named (by the file or `--theme`), not left to Windows.
+    named: bool,
     font: String,
     material: Material,
     /// HyperGlass' frost, tint, refraction and saturation, with `glass`.
@@ -126,6 +128,7 @@ impl Look {
         let glass = [value("frost", 52.), value("tint", 50.), value("refraction", 67.), value("saturation", 62.)];
         Self {
             palette, dark, material, glass,
+            named: matches!(theme, "light" | "dark" | "black"),
             font: v["font"].as_str().unwrap_or_default().to_string(),
             rem: 16. * v["text_percent"].as_u64().unwrap_or(100).clamp(75, 200) as f32 / 100.,
             animations: v["animations"].as_bool().unwrap_or(v["animations"] != "off"),
@@ -133,6 +136,11 @@ impl Look {
     }
 
     pub fn dark(&self) -> bool { self.dark }
+
+    /// The light or dark the window's frame and material are given; `None` follows Windows.
+    pub fn appearance(&self) -> Option<WindowAppearance> {
+        self.named.then_some(if self.dark { WindowAppearance::Dark } else { WindowAppearance::Light })
+    }
 
     pub fn glass(&self) -> Option<[f32; 4]> {
         (self.material == Material::Glass).then_some(self.glass)
@@ -151,6 +159,9 @@ impl Look {
 
     pub fn install(&self, cx: &mut App) {
         MOTION.store(self.animations, Ordering::Relaxed);
+        // Mica's and Acrylic's tint and the caption take the window's light or dark, which is Windows' unless the program sets
+        // it: rustyfiles light on a dark Windows (or the other way round) got a material of the wrong tone under its palette.
+        cx.set_window_appearance(self.appearance());
         let p = self.palette;
         if self.font.trim().eq_ignore_ascii_case(INAL_SANS) { register_inal_sans(cx); }
         let font_family = if self.font.is_empty() { rf_ui::theme::system_font(cx) } else { self.font.clone().into() };
@@ -197,6 +208,7 @@ mod tests {
         }"##;
         let look = Look::resolve(Some(data), "light", false, None);
         assert!(look.dark);
+        assert_eq!(look.appearance(), Some(WindowAppearance::Dark));
         assert_eq!(look.font, "Segoe UI Variable Text");
         assert_eq!(look.material, Material::Glass);
         assert_eq!(look.glass(), Some([50.; 4]));
@@ -220,7 +232,9 @@ mod tests {
     #[test]
     fn missing_file_uses_the_launch_or_system_theme() {
         assert!(Look::resolve(None, "system", true, None).dark);
+        assert_eq!(Look::resolve(None, "system", true, None).appearance(), None);
         let look = Look::resolve(None, "light", true, None);
+        assert_eq!(look.appearance(), Some(WindowAppearance::Light));
         assert!(!look.dark);
         assert_eq!(look.rem, 16.);
         assert_eq!(look.glass(), None);
