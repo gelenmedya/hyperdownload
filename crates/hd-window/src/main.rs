@@ -5,6 +5,7 @@ mod bars;
 mod client;
 mod detail;
 mod downloads;
+mod glass;
 mod launch;
 mod limits;
 mod look;
@@ -171,7 +172,7 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(bounds),
             window_min_size: Some(size(px(560.), px(400.))),
-            window_background: look.background(),
+            window_background: look.background(false),
             ..rf_ui::title_bar::window_options()
         };
         cx.on_window_closed(|cx, _| cx.quit()).detach();

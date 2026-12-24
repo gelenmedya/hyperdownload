@@ -16,10 +16,14 @@ rf-ui = { git = "https://github.com/gelenmedya/rustyfiles", rev = "de911e52678fa
 serde.workspace = true
 serde_json.workspace = true
 ureq.workspace = true
+# the window's own handle, for HyperGlass
+raw-window-handle = "0.6"
 base64 = "0.23"
 url = "2"
 
 [target.'cfg(windows)'.dependencies]
+# HyperGlass, from the same rustyfiles commit as rf-ui (docs/addons.md, "HyperGlass")
+rf-glass = { git = "https://github.com/gelenmedya/rustyfiles", rev = "de911e52678fae944db8dd656333b9f2493b59fd" }
 tao = "0.37"
 wry = "0.57"
 gpui_platform_windows = { version = "=0.3.0", default-features = false }

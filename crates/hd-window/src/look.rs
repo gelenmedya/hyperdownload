@@ -34,6 +34,8 @@ pub struct Look {
     dark: bool,
     font: String,
     material: Material,
+    /// HyperGlass' frost, tint, refraction and saturation, with `glass`.
+    glass: [f32; 4],
 }
 
 /// rustyfiles' `RUSTYFILES_LOOK`, else `look.json` two folders above the program (`<add-ons folder>\<id>\<version>\`), else the
@@ -89,7 +91,8 @@ impl Look {
             _ if black => Material::Solid,
             Some("mica") => Material::Mica,
             Some("mica_alt") => Material::MicaAlt,
-            Some("acrylic" | "glass") => Material::Acrylic,
+            Some("acrylic") => Material::Acrylic,
+            Some("glass") => Material::Glass,
             _ => Material::Solid,
         };
         let c = &v["colors"];
@@ -117,16 +120,33 @@ impl Look {
             palette.content = gpui::black();
             palette.sidebar = gpui::black();
         }
+        let g = &v["glass"];
+        let value = |key: &str, d: f32| g[key].as_f64().map_or(d, |n| (n as f32).clamp(0., 100.));
+        // (rustyfiles' shipped look where the file has no values)
+        let glass = [value("frost", 52.), value("tint", 50.), value("refraction", 67.), value("saturation", 62.)];
         Self {
-            palette, dark, material,
+            palette, dark, material, glass,
             font: v["font"].as_str().unwrap_or_default().to_string(),
             rem: 16. * v["text_percent"].as_u64().unwrap_or(100).clamp(75, 200) as f32 / 100.,
             animations: v["animations"].as_bool().unwrap_or(v["animations"] != "off"),
         }
     }
 
-    pub fn background(&self) -> WindowBackgroundAppearance {
-        self.material.resolve(false, false, true, false).background(false)
+    pub fn dark(&self) -> bool { self.dark }
+
+    pub fn glass(&self) -> Option<[f32; 4]> {
+        (self.material == Material::Glass).then_some(self.glass)
+    }
+
+    /// With `glass` the window is transparent once the glass is drawn, and Acrylic until then or when it cannot start, as
+    /// rustyfiles falls back.
+    pub fn background(&self, glass_shown: bool) -> WindowBackgroundAppearance {
+        let material = match self.material {
+            Material::Glass if glass_shown => return WindowBackgroundAppearance::Transparent,
+            Material::Glass => Material::Acrylic,
+            other => other,
+        };
+        material.resolve(false, false, true, false).background(false)
     }
 
     pub fn install(&self, cx: &mut App) {
@@ -165,7 +185,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn documented_look_preserves_alpha_and_uses_acrylic_for_glass() {
+    fn documented_look_preserves_alpha_and_uses_hyperglass_for_glass() {
         let data = br##"{
             "version":1, "theme":"dark", "theme_setting":"system", "language":"en",
             "font":"Segoe UI Variable Text", "accent":"#29F7FF", "text_percent":100,
@@ -178,7 +198,10 @@ mod tests {
         let look = Look::resolve(Some(data), "light", false, None);
         assert!(look.dark);
         assert_eq!(look.font, "Segoe UI Variable Text");
-        assert_eq!(look.material, Material::Acrylic);
+        assert_eq!(look.material, Material::Glass);
+        assert_eq!(look.glass(), Some([50.; 4]));
+        assert_eq!(look.background(false), WindowBackgroundAppearance::Blurred);
+        assert_eq!(look.background(true), WindowBackgroundAppearance::Transparent);
         assert_eq!(look.palette.window, Hsla::from(rgba(0x20202066)));
         assert_eq!(look.palette.sidebar.a, 0.);
         assert_eq!(look.palette.accent, Hsla::from(gpui::rgb(0x29f7ff)));
@@ -200,6 +223,8 @@ mod tests {
         let look = Look::resolve(None, "light", true, None);
         assert!(!look.dark);
         assert_eq!(look.rem, 16.);
+        assert_eq!(look.glass(), None);
+        assert_eq!(look.background(true), WindowBackgroundAppearance::Opaque);
     }
 
     #[test]

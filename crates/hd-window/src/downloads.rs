@@ -32,6 +32,8 @@ pub struct Downloads {
     pub seen: HashSet<String>,
     pub dragging: bool,
     pub look: Look,
+    glass: crate::glass::Glass,
+    glass_watch: Option<Task<()>>,
     pub logo: Arc<Image>,
     pub search: Entity<InputState>,
     pub focus: FocusHandle,
@@ -81,9 +83,9 @@ impl Downloads {
                 let next = cx.background_spawn(async move { Look::read(&file, &theme, dark, Some(&old)) }).await;
                 if this.update_in(cx, |v, window, cx| {
                     if v.look != next {
-                        if next.background() != v.look.background() { window.set_background_appearance(next.background()); }
                         next.install(cx);
                         v.look = next;
+                        v.follow_glass(window, cx);
                         v.list.remeasure();
                         window.refresh();
                         cx.notify();
@@ -97,7 +99,7 @@ impl Downloads {
             page: Page::Downloads, settings: crate::settings::Settings::new(window, cx),
             placement, wide_detail, pane: None, history: Default::default(),
             sheet: None, incoming: vec![], offer_clipboard: false, banner: None, seen: HashSet::new(), dragging: false,
-            places, client: None, look, focus, search,
+            places, client: None, look, glass: crate::glass::Glass::new(window), glass_watch: None, focus, search,
             logo: Arc::new(Image::from_bytes(ImageFormat::PNG, include_bytes!("../../../assets/hyperdownload-256.png").to_vec())),
             state: Snapshot::default(), offline: None, error: None, busy: false, revision: 0, dialog: None,
             filter: Filter::All, sorts: HashMap::new(), visible: vec![],
@@ -106,6 +108,7 @@ impl Downloads {
             sort_focus: cx.focus_handle().tab_stop(true), sidebar_scroll: ScrollHandle::new(),
         };
         view.connect(cx);
+        view.follow_glass(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let mut delay = 500;
             loop {
@@ -127,6 +130,44 @@ impl Downloads {
             }
         }).detach();
         view
+    }
+
+    /// HyperGlass goes on and off with the look's material, and the window's background follows what the glass is doing.
+    fn follow_glass(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::glass::{Glass, Poll};
+        match self.look.glass() {
+            Some(values) => {
+                Glass::set_look(values);
+                if self.glass.attached() {
+                    self.glass.set_dark(self.look.dark());
+                } else if !self.glass.failed() && self.glass.start(self.look.dark()) {
+                    self.glass_watch = Some(cx.spawn_in(window, async move |this, cx| {
+                        loop {
+                            let Ok(next) = this.update_in(cx, |v, window, _| {
+                                let poll = v.glass.poll();
+                                if matches!(poll, Poll::Shown { first: true } | Poll::Failed) {
+                                    window.set_background_appearance(v.look.background(v.glass.shown()));
+                                    window.refresh();
+                                }
+                                match poll {
+                                    Poll::Starting => Some(50),
+                                    // (the engine can still give up later, a lost graphics device say)
+                                    Poll::Shown { .. } => Some(500),
+                                    Poll::Off | Poll::Failed => None,
+                                }
+                            }) else { break };
+                            let Some(ms) = next else { break };
+                            cx.background_executor().timer(Duration::from_millis(ms)).await;
+                        }
+                    }));
+                }
+            }
+            None => {
+                self.glass_watch = None;
+                self.glass.stop();
+            }
+        }
+        window.set_background_appearance(self.look.background(self.glass.shown()));
     }
 
     pub fn connect(&mut self, cx: &mut Context<Self>) {
