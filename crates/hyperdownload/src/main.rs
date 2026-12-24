@@ -163,25 +163,75 @@ pub async fn shutdown(hub: &Hub) {
     std::process::exit(0);
 }
 
-/// Every request: only from this machine's loopback by its own address (no other Host: a web page that names its own domain and
-/// points it at 127.0.0.1 is turned away), never from a web page (no Origin), and with the secret: in the JSON-RPC body (as aria2),
-/// or for the other routes as `?token=` or the `X-HD-Token` header.
 async fn guard(State((hub, port)): State<(Arc<Hub>, u16)>, req: HttpRequest, next: Next) -> Response {
-    let headers = req.headers();
-    let host_ok = headers.get(header::HOST).and_then(|h| h.to_str().ok()).is_some_and(|h| h == format!("127.0.0.1:{port}") || h == format!("localhost:{port}"));
-    if !host_ok || headers.contains_key(header::ORIGIN) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    if req.uri().path() != "/jsonrpc" && !token_given(headers, req.uri().query(), &hub.token) {
-        return StatusCode::UNAUTHORIZED.into_response();
+    if let Err(status) = check_request(&req, port, &hub.token) {
+        return status.into_response();
     }
     next.run(req).await
+}
+
+// Check the listener's address independently of Host. The player's WebView sends Origin on POST,
+// while native clients usually omit it. Neither gets to skip the token.
+fn check_request(req: &HttpRequest, port: u16, token: &str) -> Result<(), StatusCode> {
+    let headers = req.headers();
+    let address = format!("127.0.0.1:{port}");
+    let mut hosts = headers.get_all(header::HOST).iter();
+    let host_ok = hosts.next().and_then(|h| h.to_str().ok()).is_some_and(|h| h == address || h == format!("localhost:{port}"));
+    if !host_ok || hosts.next().is_some() {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let mut origins = headers.get_all(header::ORIGIN).iter();
+    if let Some(origin) = origins.next() {
+        if origin.as_bytes() != format!("http://{address}").as_bytes() || origins.next().is_some() {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+    // JSON-RPC checks the first parameter of each call, including calls in a batch.
+    if req.uri().path() != "/jsonrpc" && !token_given(headers, req.uri().query(), token) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(())
 }
 
 fn token_given(headers: &HeaderMap, query: Option<&str>, token: &str) -> bool {
     let in_header = headers.get("x-hd-token").and_then(|v| v.to_str().ok()) == Some(token);
     let in_query = query.is_some_and(|q| q.split('&').any(|kv| kv.strip_prefix("token=") == Some(token)));
     in_header || in_query
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+    use axum::body::Body;
+
+    const OWN: &str = "http://127.0.0.1:4711";
+
+    fn post() -> axum::http::request::Builder {
+        axum::http::Request::post("/api/torrents/1/position").header(header::HOST, "127.0.0.1:4711")
+    }
+
+    #[test]
+    fn the_player_and_native_clients_need_the_token() {
+        let player = post().header(header::ORIGIN, OWN).header("x-hd-token", "secret").body(Body::empty()).unwrap();
+        assert_eq!(check_request(&player, 4711, "secret"), Ok(()));
+        let native = post().uri("/api/state?token=secret").body(Body::empty()).unwrap();
+        assert_eq!(check_request(&native, 4711, "secret"), Ok(()));
+        let missing = post().header(header::ORIGIN, OWN).body(Body::empty()).unwrap();
+        assert_eq!(check_request(&missing, 4711, "secret"), Err(StatusCode::UNAUTHORIZED));
+        assert_eq!(check_request(&player, 4711, "different"), Err(StatusCode::UNAUTHORIZED));
+    }
+
+    #[test]
+    fn only_the_listener_origin_is_allowed_even_with_the_token() {
+        for origin in ["http://127.0.0.1:4712", "http://localhost:4711", "https://127.0.0.1:4711", "https://example.org", "null"] {
+            let req = post().header(header::ORIGIN, origin).header("x-hd-token", "secret").body(Body::empty()).unwrap();
+            assert_eq!(check_request(&req, 4711, "secret"), Err(StatusCode::FORBIDDEN), "{origin}");
+        }
+        let duplicate = post().header(header::ORIGIN, OWN).header(header::ORIGIN, OWN).header("x-hd-token", "secret").body(Body::empty()).unwrap();
+        assert_eq!(check_request(&duplicate, 4711, "secret"), Err(StatusCode::FORBIDDEN));
+        let wrong_host = axum::http::Request::post("/jsonrpc").header(header::HOST, "example.org:4711").header(header::ORIGIN, OWN).body(Body::empty()).unwrap();
+        assert_eq!(check_request(&wrong_host, 4711, "secret"), Err(StatusCode::FORBIDDEN));
+    }
 }
 
 async fn jsonrpc(State(hub): State<Arc<Hub>>, body: bytes::Bytes) -> Response {

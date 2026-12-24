@@ -103,6 +103,12 @@ impl Hub {
         self.data.join("jobs.json")
     }
 
+    /// A network drive can take time to answer. Keep the engine's workers available for transfers.
+    pub async fn download_disk(&self) -> serde_json::Value {
+        let dir = self.downloads.clone();
+        tokio::task::spawn_blocking(move || Engine::disk_for(&dir)).await.unwrap_or_default()
+    }
+
     /// The HTTP downloads of the last run: the unfinished ones paused (from their state beside the file), the rest as they ended.
     fn restore(&self) {
         let Ok(bytes) = std::fs::read(self.jobs_file()) else { return };

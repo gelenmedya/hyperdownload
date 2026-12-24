@@ -101,9 +101,12 @@ it installs the add-on (by hand: `hyperdownload --register`). While loaded unpac
 `hyperdownload serve` listens on `127.0.0.1` on a free port and writes the port and a secret to
 `%LOCALAPPDATA%\HyperDownload\rpc.json`. `POST /jsonrpc` takes aria2's JSON-RPC (`aria2.addUri`, `aria2.addTorrent`,
 `aria2.tellStatus`, `aria2.pause`, `aria2.unpause`, `aria2.remove`, `aria2.changeOption` with `select-file`, ...), with
-`"token:<secret>"` as the first parameter. hyperdownload's own calls: `hd.choices` and `hd.choose` (a torrent's file list waiting
-for a choice) and `hd.streamUrl` (a torrent's file to play while it downloads). Requests from web pages (with an `Origin`) and for
-another host name are refused.
+`"token:<secret>"` as the first parameter. Requests must use the local server's host and port. If an `Origin` header is present,
+it must match `http://127.0.0.1:<port>` exactly.
+
+`hd.state` returns `downloads` (including HTTP segments and torrent piece maps), `stat` (global speeds and counts),
+`options` (download folder and limits) and `disk` (`drive`, `free` and `total`, with sizes in bytes or `null` when unavailable).
+`hd.choices` and `hd.choose` handle torrent file selection. `hd.streamUrl` gives the address for playing a file while it downloads.
 
 #### Project layout
 

@@ -1065,10 +1065,15 @@ impl Engine {
 
     /// İndirme klasörünün bulunduğu diskte kullanılabilir alan.
     pub fn disk(&self) -> serde_json::Value {
-        let dir = self.settings().download_dir;
+        Self::disk_for(&self.settings().download_dir)
+    }
+
+    /// The server's default folder can differ from the saved torrent folder.
+    pub fn disk_for(dir: &Path) -> serde_json::Value {
+        let stats = fs4::statvfs(dir).ok();
         serde_json::json!({
-            "free": fs4::available_space(&dir).ok(),
-            "total": fs4::total_space(&dir).ok(),
+            "free": stats.as_ref().map(|s| s.available_space()),
+            "total": stats.as_ref().map(|s| s.total_space()),
             "drive": dir.components().next().map(|c| c.as_os_str().to_string_lossy().into_owned()),
         })
     }

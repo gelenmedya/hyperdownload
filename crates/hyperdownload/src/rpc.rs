@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use hd_engine::{Phase, Request};
 use hd_torrent::engine::{AddSource, TorrentView};
-use hd_torrent::seeding::Overrides;
+use hd_torrent::seeding::{Limits, Overrides};
 use serde_json::{Value, json};
 
 use crate::hub::{self, ADDING, Hub, Named, TORRENT, gid_of, gid_text};
@@ -53,7 +53,11 @@ async fn one(hub: &Arc<Hub>, call: Value) -> Value {
         dispatch(hub, &method, &params).await
     };
     match result {
-        Ok(v) => json!({ "jsonrpc": "2.0", "id": id, "result": v }),
+        Ok(v) => {
+            let mut reply = json!({ "jsonrpc": "2.0", "id": id });
+            reply["result"] = v;
+            reply
+        }
         Err((code, message)) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }),
     }
 }
@@ -85,6 +89,7 @@ const METHODS: &[&str] = &[
     "aria2.shutdown",
     "aria2.forceShutdown",
     "system.listMethods",
+    "hd.state",
     "hd.choices",
     "hd.choose",
     "hd.streamUrl",
@@ -230,7 +235,7 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
             hub.seeding.set_defaults(Overrides::from_options(options).map_err(bad)?);
             Ok(json!("OK"))
         }
-        "aria2.getGlobalOption" => Ok(seed_options(hub.seeding.defaults())),
+        "aria2.getGlobalOption" => Ok(global_options(hub.seeding.defaults(), &hub.downloads)),
         "aria2.getOption" => {
             let gid = param_gid(params, 0)?;
             match torrent_hash(hub, gid) {
@@ -238,19 +243,7 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
                 None => Ok(json!({})),
             }
         }
-        "aria2.getGlobalStat" => {
-            let list = all(hub);
-            let sum = |k: &str| list.iter().filter_map(|s| s[k].as_str()?.parse::<u64>().ok()).sum::<u64>().to_string();
-            let count = |f: &dyn Fn(&str) -> bool| list.iter().filter(|s| f(s["status"].as_str().unwrap_or_default())).count().to_string();
-            Ok(json!({
-                "downloadSpeed": sum("downloadSpeed"),
-                "uploadSpeed": sum("uploadSpeed"),
-                "numActive": count(&|s| s == "active"),
-                "numWaiting": count(&|s| s == "paused" || s == "waiting"),
-                "numStopped": count(&|s| matches!(s, "complete" | "error" | "removed")),
-                "numStoppedTotal": count(&|s| matches!(s, "complete" | "error" | "removed")),
-            }))
-        }
+        "aria2.getGlobalStat" => Ok(global_stat(&all(hub))),
         "aria2.shutdown" | "aria2.forceShutdown" => {
             let hub = hub.clone();
             tokio::spawn(async move {
@@ -260,6 +253,11 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
             Ok(json!("OK"))
         }
         // ---- HyperDownload's own
+        "hd.state" => {
+            let disk = hub.download_disk().await;
+            let options = global_options(hub.seeding.defaults(), &hub.downloads);
+            Ok(state(downloads(hub, true), options, disk))
+        }
         // the torrents whose file list waits for a choice: [{gid, name, files: [{index, path, length}], suggested: [index]}]
         "hd.choices" => Ok(Value::Array(
             hub.torrent
@@ -306,12 +304,53 @@ fn torrent_hash(hub: &Hub, gid: u64) -> Option<String> {
 }
 
 /// The seeding limits as aria2 writes its options.
-fn seed_options(l: hd_torrent::seeding::Limits) -> Value {
+fn seed_options(l: Limits) -> Value {
     let mut o = json!({ "seed-ratio": format!("{:.1}", l.ratio) });
     if let Some(m) = l.time_minutes {
         o["seed-time"] = json!(m.to_string());
     }
     o
+}
+
+fn global_options(limits: Limits, dir: &std::path::Path) -> Value {
+    let mut options = seed_options(limits);
+    options["dir"] = json!(dir.display().to_string());
+    // Zero means unlimited. These are the effective settings until the speed and queue controls land.
+    options["max-overall-download-limit"] = json!("0");
+    options["max-overall-upload-limit"] = json!("0");
+    options["max-concurrent-downloads"] = json!("0");
+    options
+}
+
+fn global_stat(list: &[Value]) -> Value {
+    let (mut down, mut up) = (0u64, 0u64);
+    let (mut active, mut waiting, mut stopped) = (0, 0, 0);
+    for row in list {
+        let speed = |key: &str| row[key].as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+        down += speed("downloadSpeed");
+        up += speed("uploadSpeed");
+        match row["status"].as_str() {
+            Some("active") => active += 1,
+            Some("paused" | "waiting") => waiting += 1,
+            Some("complete" | "error" | "removed") => stopped += 1,
+            _ => {}
+        }
+    }
+    json!({
+        "downloadSpeed": down.to_string(),
+        "uploadSpeed": up.to_string(),
+        "numActive": active.to_string(),
+        "numWaiting": waiting.to_string(),
+        "numStopped": stopped.to_string(),
+        "numStoppedTotal": stopped.to_string(),
+    })
+}
+
+fn state(downloads: Vec<Value>, options: Value, disk: Value) -> Value {
+    // A second look at the engine could count jobs that changed since we built the rows.
+    let mut result = json!({ "stat": global_stat(&downloads), "options": options, "disk": disk });
+    result["downloads"] = Value::Array(downloads);
+    result
 }
 
 /// aria2's `offset, num` paging of tellWaiting and tellStopped.
@@ -323,26 +362,23 @@ fn window(list: Vec<Value>, params: &[Value]) -> Value {
 
 /// Every download, as tellStatus answers.
 fn all(hub: &Hub) -> Vec<Value> {
+    downloads(hub, false)
+}
+
+// Only the window needs the piece maps for the whole list on every poll.
+fn downloads(hub: &Hub, maps: bool) -> Vec<Value> {
     let mut out: Vec<Value> = hub.http_jobs().into_iter().map(|(gid, d, dir)| http_status(gid, &d.status(), &d.url(), &dir, d.target())).collect();
     for e in hub.ended() {
         let s = hd_engine::Status { phase: e.phase.clone(), name: e.target.as_ref().and_then(|t| t.file_name()).map(|n| n.to_string_lossy().into_owned()), total: None, done: 0, speed: 0, connections: 0, resumable: false, segments: Vec::new() };
         out.push(http_status(e.gid, &s, &e.url, &e.dir, e.target.clone()));
     }
     for t in hub.torrent.list() {
-        out.push(torrent_status(hub, &t));
+        out.push(torrent_status(hub, &t, maps));
     }
     for p in hub.torrent.pending() {
         out.push(adding_status(&p));
     }
     out
-}
-
-/// A torrent's status with its piece map ("hdMap": [`piece_map`] of 120 stretches), asked for one torrent at a time.
-fn with_map(hub: &Hub, id: usize, mut v: Value) -> Value {
-    if let Some(have) = hub.torrent.have_pieces(id) {
-        v["hdMap"] = json!(piece_map(&have, 120));
-    }
-    v
 }
 
 fn status_of(hub: &Hub, gid: u64) -> Option<Value> {
@@ -351,10 +387,10 @@ fn status_of(hub: &Hub, gid: u64) -> Option<Value> {
             Some(d) => Some(http_status(g, &d.status(), &d.url(), &hub.http_dir(g).unwrap_or_default(), d.target())),
             None => all(hub).into_iter().find(|s| s["gid"] == gid_text(g)),
         },
-        Named::Torrent(id) => hub.torrent.view(id, true).map(|t| with_map(hub, id, torrent_status(hub, &t))),
+        Named::Torrent(id) => hub.torrent.view(id, true).map(|t| torrent_status(hub, &t, true)),
         // (an addition that has become a torrent answers as that torrent: the caller follows one GID from the link to the end)
         Named::Adding(key) => match hub.torrent.resolved(key) {
-            Some(id) => hub.torrent.view(id, true).map(|t| with_map(hub, id, torrent_status(hub, &t))),
+            Some(id) => hub.torrent.view(id, true).map(|t| torrent_status(hub, &t, true)),
             None => hub.torrent.pending().into_iter().find(|p| p.key == key).map(|p| adding_status(&p)),
         },
     }
@@ -424,9 +460,14 @@ pub fn piece_map(have: &[bool], buckets: usize) -> String {
 
 /// A torrent as tellStatus answers. One that has finished and is still uploading is "active" with everything downloaded and
 /// `hdSeeding: true` (aria2 says the same with `seeder: "true"`); once its limit is reached, or when it was paused, it is "complete".
-fn torrent_status(hub: &Hub, t: &TorrentView) -> Value {
+fn torrent_status(hub: &Hub, t: &TorrentView, map: bool) -> Value {
     let seeding = hub.seeding.is_seeding(t);
     let limits = hub.seeding.limits(&t.info_hash);
+    let have = if map { hub.torrent.have_pieces(t.id) } else { None };
+    torrent_row(t, seeding, limits, have.as_deref())
+}
+
+fn torrent_row(t: &TorrentView, seeding: bool, limits: Limits, have: Option<&[bool]>) -> Value {
     let status = match (t.state, t.finished) {
         ("error", _) => "error",
         _ if seeding => "active",
@@ -440,7 +481,7 @@ fn torrent_status(hub: &Hub, t: &TorrentView) -> Value {
         .as_ref()
         .map(|fs| fs.iter().map(|f| json!({ "index": (f.idx + 1).to_string(), "path": f.path, "length": f.len.to_string(), "completedLength": f.progress.to_string(), "selected": f.included.to_string() })).collect())
         .unwrap_or_default();
-    json!({
+    let mut row = json!({
         "gid": gid_text(TORRENT | t.id as u64),
         "status": status,
         "totalLength": t.total_bytes.to_string(),
@@ -465,26 +506,112 @@ fn torrent_status(hub: &Hub, t: &TorrentView) -> Value {
         "hdTitle": t.display_title,
         "hdMainFile": t.main_file.map(|i| (i + 1).to_string()),
         "hdEta": t.eta,
-    })
+    });
+    if let Some(have) = have {
+        row["hdMap"] = json!(piece_map(have, 120));
+    }
+    row
 }
 
 fn adding_status(p: &hd_torrent::engine::Pending) -> Value {
+    adding_row(p.key, &p.name, p.error.as_deref(), p.choice.is_some())
+}
+
+fn adding_row(key: u64, name: &str, error: Option<&str>, choosing: bool) -> Value {
     json!({
-        "gid": gid_text(ADDING | p.key),
-        "status": if p.error.is_some() { "error" } else { "waiting" },
+        "gid": gid_text(ADDING | key),
+        "status": if error.is_some() { "error" } else { "waiting" },
         "totalLength": "0",
         "completedLength": "0",
         "downloadSpeed": "0",
         "uploadSpeed": "0",
         "connections": "0",
-        "errorCode": if p.error.is_some() { "1" } else { "0" },
-        "errorMessage": p.error.clone().unwrap_or_default(),
-        "bittorrent": { "info": { "name": p.name } },
+        "errorCode": if error.is_some() { "1" } else { "0" },
+        "errorMessage": error.unwrap_or_default(),
+        "bittorrent": { "info": { "name": name } },
         "files": [],
         "hdKind": "torrent",
         // the file list is waiting for the user's choice (hd.choices / hd.choose)
-        "hdChoice": p.choice.is_some(),
+        "hdChoice": choosing,
     })
+}
+
+#[cfg(test)]
+mod state_tests {
+    use super::*;
+
+    #[test]
+    fn hd_state_includes_http_torrent_adding_and_video_with_their_bars() {
+        assert!(METHODS.contains(&"hd.state"));
+        let dir = PathBuf::from("Downloads");
+        let limits = Limits { ratio: 1.5, time_minutes: Some(30.0) };
+        let http = hd_engine::Status {
+            phase: Phase::Running, name: Some("book.pdf".into()), total: Some(100), done: 25,
+            speed: 1024, connections: 1, resumable: true,
+            segments: vec![hd_engine::Segment { start: 0, end: 100, done: 25, active: true }],
+        };
+        let torrent = TorrentView {
+            id: 2, info_hash: "a".repeat(40), name: "archive.iso".into(), state: "live", error: None,
+            progress_bytes: 50, total_bytes: 100, torrent_bytes: 100, finished: false, uploaded: 10,
+            down: 1.0, up: 0.5, eta: Some(1), peers: 3, seen_peers: 5, file_count: 1, main_file: None,
+            output_folder: "Downloads".into(), files: None, display_title: "archive.iso".into(), year: None, quality: None,
+        };
+        let plain = torrent_row(&torrent, false, limits, Some(&[true, false]));
+        let video = TorrentView {
+            id: 4, info_hash: "b".repeat(40), name: "Film.2026.mkv".into(), display_title: "Film (2026)".into(),
+            state: "paused", finished: true, progress_bytes: 100, down: 0.0, up: 0.0, eta: None,
+            main_file: Some(0), ..torrent
+        };
+        let rows = vec![
+            http_status(1, &http, "https://example.org/book.pdf", &dir, Some(dir.join("book.pdf"))),
+            plain,
+            adding_row(3, "magnet", None, false),
+            torrent_row(&video, false, limits, Some(&[true, true])),
+        ];
+        let answer = state(rows, global_options(limits, &dir), json!({ "free": 5_000_000_000u64, "drive": "D:" }));
+        let downloads = answer["downloads"].as_array().unwrap();
+        assert_eq!(downloads.len(), 4);
+        assert_eq!(downloads[0]["hdKind"], "http");
+        assert_eq!(downloads[0]["hdSegments"], json!([[0, 100, 25, true]]));
+        assert_eq!(downloads[1]["hdKind"], "torrent");
+        assert_eq!(downloads[1]["hdMap"], "90");
+        assert!(downloads[1]["hdMainFile"].is_null());
+        assert_eq!(downloads[2]["gid"], gid_text(ADDING | 3));
+        assert_eq!(downloads[2]["status"], "waiting");
+        assert_eq!(downloads[2]["hdChoice"], false);
+        assert_eq!(downloads[3]["status"], "complete");
+        assert_eq!(downloads[3]["hdTitle"], "Film (2026)");
+        assert_eq!(downloads[3]["hdMainFile"], "1");
+        assert_eq!(downloads[3]["hdMap"], "99");
+        assert_eq!(answer["stat"], json!({
+            "downloadSpeed": "1049600", "uploadSpeed": "524288", "numActive": "2",
+            "numWaiting": "1", "numStopped": "1", "numStoppedTotal": "1"
+        }));
+        assert_eq!(answer["options"], json!({
+            "dir": "Downloads", "seed-ratio": "1.5", "seed-time": "30",
+            "max-overall-download-limit": "0", "max-overall-upload-limit": "0", "max-concurrent-downloads": "0"
+        }));
+        assert_eq!(answer["disk"]["free"], 5_000_000_000u64);
+    }
+
+    #[test]
+    fn paused_and_failed_jobs_stay_visible_when_disk_space_is_unknown() {
+        let dir = PathBuf::from("Downloads");
+        let paused = hd_engine::Status {
+            phase: Phase::Paused, name: Some("clip.mp4".into()), total: Some(200), done: 50,
+            speed: 0, connections: 0, resumable: true, segments: vec![],
+        };
+        let rows = vec![
+            http_status(1, &paused, "https://example.org/clip.mp4", &dir, Some(dir.join("clip.mp4"))),
+            adding_row(1, "magnet", Some("no peers"), false),
+        ];
+        let answer = state(rows, json!({}), json!({ "free": null }));
+        assert_eq!(answer["stat"]["numWaiting"], "1");
+        assert_eq!(answer["stat"]["numStopped"], "1");
+        assert_eq!(answer["downloads"][0]["files"][0]["path"], dir.join("clip.mp4").display().to_string());
+        assert_eq!(answer["downloads"][1]["errorMessage"], "no peers");
+        assert!(answer["disk"]["free"].is_null());
+    }
 }
 
 #[cfg(test)]
