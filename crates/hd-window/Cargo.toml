@@ -1,0 +1,21 @@
+[package]
+name = "hd-window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "hyperdownload-window"
+path = "src/main.rs"
+
+[dependencies]
+gpui = { version = "=0.3.0", default-features = false }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["image", "wayland", "x11"] }
+rf-ui = { git = "https://github.com/gelenmedya/rustyfiles", rev = "de911e52678fae944db8dd656333b9f2493b59fd" }
+serde.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+
+[build-dependencies]
+embed-resource = "3"

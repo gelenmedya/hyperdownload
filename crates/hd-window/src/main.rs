@@ -1,0 +1,127 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
+mod bars;
+mod client;
+mod downloads;
+mod look;
+mod model;
+mod view;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui::*;
+use serde::{Deserialize, Serialize};
+
+#[cfg(windows)]
+fn already_open() -> bool {
+    use std::ffi::c_void;
+    type Handle = *mut c_void;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateMutexW(attributes: Handle, owner: i32, name: *const u16) -> Handle;
+        fn GetLastError() -> u32;
+    }
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn FindWindowW(class: *const u16, title: *const u16) -> Handle;
+        fn IsIconic(window: Handle) -> i32;
+        fn ShowWindowAsync(window: Handle, command: i32) -> i32;
+        fn SetForegroundWindow(window: Handle) -> i32;
+    }
+    let name: Vec<_> = "Local\\hyperdownload.window\0".encode_utf16().collect();
+    let title: Vec<_> = "hyperdownload\0".encode_utf16().collect();
+    // The process owns this handle for its entire lifetime. A second launch
+    // can precede the first window's creation while the renderer starts.
+    unsafe {
+        let mutex = CreateMutexW(std::ptr::null_mut(), 0, name.as_ptr());
+        if mutex.is_null() || GetLastError() != 183 { return false; }
+        for _ in 0..100 {
+            let window = FindWindowW(std::ptr::null(), title.as_ptr());
+            if !window.is_null() {
+                if IsIconic(window) != 0 { ShowWindowAsync(window, 9); }
+                SetForegroundWindow(window);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    true
+}
+
+#[derive(Deserialize, Serialize)]
+struct Placement {
+    rect: [f32; 4],
+    maximized: bool,
+}
+
+impl Placement {
+    fn bounds(&self, cx: &App) -> Option<WindowBounds> {
+        let [x, y, w, h] = self.rect;
+        if w < 560. || h < 400. { return None; }
+        let mut rect = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        let area = cx.displays().into_iter().map(|d| d.visible_bounds()).find(|b| b.contains(&rect.center()))?;
+        rect.size.width = rect.size.width.min(area.size.width);
+        rect.size.height = rect.size.height.min(area.size.height);
+        rect.origin.x = rect.origin.x.clamp(area.left(), area.right() - rect.size.width);
+        rect.origin.y = rect.origin.y.clamp(area.top(), area.bottom() - rect.size.height);
+        Some(if self.maximized { WindowBounds::Maximized(rect) } else { WindowBounds::Windowed(rect) })
+    }
+
+    fn watch(path: PathBuf, window: &mut Window, cx: &Context<downloads::Downloads>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok(mut last) = rx.recv() {
+                while let Ok(next) = rx.recv_timeout(Duration::from_millis(200)) { last = next; }
+                if let Ok(data) = serde_json::to_vec(&last) {
+                    let _ = std::fs::write(&path, data);
+                }
+            }
+        });
+        cx.observe_window_bounds(window, move |_, window, _| {
+            if !window.is_visible() { return; }
+            let bounds = window.window_bounds();
+            let b = bounds.get_bounds();
+            let rect = [b.origin.x.into(), b.origin.y.into(), b.size.width.into(), b.size.height.into()];
+            let _ = tx.send(Self { rect, maximized: matches!(bounds, WindowBounds::Maximized(_)) });
+        }).detach();
+    }
+}
+
+fn main() {
+    #[cfg(windows)]
+    if already_open() { return; }
+    let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)) else { return };
+    let places = client::Places::read(&dir);
+    let path = places.data.join("window.json");
+    let saved = client::read::<Placement>(&path);
+    let source = look::path(&dir);
+    let mut args = std::env::args_os();
+    let fallback = args.find(|a| a == "--theme").and_then(|_| args.next())
+        .and_then(|v| v.into_string().ok()).unwrap_or_else(|| "system".into());
+    let initial = std::fs::read(&source).ok();
+    gpui_platform::application().with_assets(rf_ui::IconAssets).run(move |cx| {
+        rf_ui::init(cx, rf_ui::Interface::Workspace);
+        let dark = rf_ui::theme::dark(cx.window_appearance());
+        let look = look::Look::resolve(initial.as_deref(), &fallback, dark, None);
+        look.install(cx);
+        let bounds = saved.and_then(|s| s.bounds(cx)).unwrap_or_else(|| {
+            WindowBounds::Windowed(Bounds::centered(None, size(px(980.), px(640.)), cx))
+        });
+        let options = WindowOptions {
+            window_bounds: Some(bounds),
+            window_min_size: Some(size(px(560.), px(400.))),
+            window_background: look.background(),
+            ..rf_ui::title_bar::window_options()
+        };
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let opened = rf_ui::root::open(options, cx, move |window, cx| {
+            window.set_window_title("hyperdownload");
+            cx.new(|cx| {
+                Placement::watch(path, window, cx);
+                downloads::Downloads::new(places, look, source, fallback, window, cx)
+            })
+        });
+        if opened.is_err() { cx.quit(); }
+    });
+}

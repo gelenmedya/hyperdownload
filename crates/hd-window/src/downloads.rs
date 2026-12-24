@@ -1,0 +1,360 @@
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui::*;
+use rf_ui::dialog::{Colors, Dialog, Form};
+use rf_ui::input::{InputEvent, InputState};
+use rf_ui::scrollbar::ScrollbarMode;
+use rf_ui::v_flex;
+
+use crate::client::{Client, Places};
+use crate::look::Look;
+use crate::model::{Filter, Row, Snapshot, Sort, STATES};
+
+type Jobs = Vec<(&'static str, String)>;
+
+pub struct Downloads {
+    places: Places,
+    client: Option<Client>,
+    pub look: Look,
+    pub logo: Arc<Image>,
+    pub search: Entity<InputState>,
+    pub focus: FocusHandle,
+    pub state: Snapshot,
+    pub offline: Option<String>,
+    pub error: Option<String>,
+    pub busy: bool,
+    revision: u64,
+    pub dialog: Option<AnyView>,
+    pub filter: Filter,
+    sorts: HashMap<Filter, Sort>,
+    pub visible: Vec<usize>,
+    pub list: ListState,
+    pub selected: HashSet<String>,
+    pub cursor: Option<String>,
+    anchor: Option<String>,
+    pub sort_open: bool,
+    pub sort_focus: FocusHandle,
+    pub sidebar_scroll: ScrollHandle,
+    pub loading: bool,
+}
+
+impl Downloads {
+    pub fn new(places: Places, look: Look, path: PathBuf, fallback: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle().tab_stop(true);
+        focus.focus(window, cx);
+        let search = cx.new(|cx| {
+            let mut field = InputState::new(window, cx).placeholder("Search downloads");
+            field.set_context_menu_enabled(false);
+            field
+        });
+        cx.subscribe_in(&search, window, |this, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Change => this.rebuild(true, cx),
+            InputEvent::PressEnter { .. } => {
+                this.focus.focus(window, cx);
+                this.select(0, false, false, cx);
+            }
+            _ => cx.notify(),
+        }).detach();
+        cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+                let Ok((old, dark)) = this.update_in(cx, |v, _, cx| (v.look.clone(), rf_ui::theme::dark(cx.window_appearance()))) else { break };
+                let (file, theme) = (path.clone(), fallback.clone());
+                let next = cx.background_spawn(async move { Look::read(&file, &theme, dark, Some(&old)) }).await;
+                if this.update_in(cx, |v, window, cx| {
+                    if v.look != next {
+                        if next.background() != v.look.background() { window.set_background_appearance(next.background()); }
+                        next.install(cx);
+                        v.look = next;
+                        v.list.remeasure();
+                        window.refresh();
+                        cx.notify();
+                    }
+                }).is_err() { break; }
+            }
+        }).detach();
+
+        let mut view = Self {
+            places, client: None, look, focus, search,
+            logo: Arc::new(Image::from_bytes(ImageFormat::PNG, include_bytes!("../../../assets/hyperdownload-256.png").to_vec())),
+            state: Snapshot::default(), offline: None, error: None, busy: false, revision: 0, dialog: None,
+            filter: Filter::All, sorts: HashMap::new(), visible: vec![],
+            list: ListState::new(0, ListAlignment::Top, px(160.)),
+            selected: HashSet::new(), cursor: None, anchor: None, sort_open: false, loading: true,
+            sort_focus: cx.focus_handle().tab_stop(true), sidebar_scroll: ScrollHandle::new(),
+        };
+        view.connect(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let mut delay = 500;
+            loop {
+                cx.background_executor().timer(Duration::from_millis(delay)).await;
+                let Ok((client, revision)) = this.update_in(cx, |v, window, _| {
+                    delay = if window.is_visible() { 500 } else { 3000 };
+                    (v.client.clone().filter(|_| !v.busy), v.revision)
+                }) else { break };
+                let Some(client) = client else { continue };
+                let state = cx.background_spawn(async move { client.snapshot() }).await;
+                if this.update_in(cx, |v, _, cx| {
+                    // A poll started before Pause may finish after its reply.
+                    if v.revision != revision { return; }
+                    match state {
+                        Ok(state) => v.replace(state, cx),
+                        Err(error) => v.disconnected(error, cx),
+                    }
+                }).is_err() { break; }
+            }
+        }).detach();
+        view
+    }
+
+    pub fn connect(&mut self, cx: &mut Context<Self>) {
+        self.loading = true;
+        self.offline = None;
+        self.error = None;
+        let places = self.places.clone();
+        cx.spawn(async move |this, cx| {
+            let connected = cx.background_spawn(async move { places.connect() }).await;
+            let _ = this.update(cx, |v, cx| {
+                v.loading = false;
+                match connected {
+                    Ok((client, state)) => {
+                        v.client = Some(client);
+                        v.replace(state, cx);
+                    }
+                    Err(error) => v.disconnected(error, cx),
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    fn disconnected(&mut self, message: String, cx: &mut Context<Self>) {
+        self.client = None;
+        self.offline = Some(message);
+        self.sort_open = false;
+        self.selected.clear();
+        self.cursor = None;
+        self.dialog = None;
+        self.state = Snapshot::default();
+        self.rebuild(true, cx);
+    }
+
+    fn replace(&mut self, state: Snapshot, cx: &mut Context<Self>) {
+        if state != self.state {
+            let layout_changed = self.state.rows.len() != state.rows.len() ||
+                self.state.rows.iter().zip(&state.rows).any(|(a, b)| a.gid != b.gid || a.state != b.state || a.choice != b.choice);
+            self.state = state;
+            if layout_changed || self.sort() != Sort::Default || !self.search.read(cx).value().is_empty()
+                || self.filter != Filter::All {
+                self.rebuild(false, cx);
+            } else {
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn sort(&self) -> Sort {
+        self.sorts.get(&self.filter).copied().unwrap_or_default()
+    }
+
+    pub fn set_sort(&mut self, sort: Sort, cx: &mut Context<Self>) {
+        self.sorts.insert(self.filter, sort);
+        self.sort_open = false;
+        self.rebuild(true, cx);
+    }
+
+    pub fn set_filter(&mut self, filter: Filter, cx: &mut Context<Self>) {
+        self.filter = filter;
+        self.sort_open = false;
+        self.rebuild(true, cx);
+    }
+
+    fn rebuild(&mut self, reset: bool, cx: &mut Context<Self>) {
+        let query = self.search.read(cx).value();
+        let indices = self.state.visible(self.filter, query.as_str(), self.sort());
+        if reset || indices.len() != self.visible.len() {
+            let top = self.list.logical_scroll_top();
+            self.list.reset(indices.len());
+            if !reset && top.item_ix < indices.len() { self.list.scroll_to(top); }
+        } else {
+            self.list.remeasure();
+        }
+        self.visible = indices;
+        let ids: HashSet<_> = self.visible.iter().map(|i| &self.state.rows[*i].gid).collect();
+        self.selected.retain(|gid| ids.contains(gid));
+        self.cursor = self.cursor.take().filter(|gid| ids.contains(gid));
+        self.anchor = self.anchor.take().filter(|gid| ids.contains(gid));
+        cx.notify();
+    }
+
+    pub fn select(&mut self, ix: usize, extend: bool, toggle: bool, cx: &mut Context<Self>) {
+        let Some(&index) = self.visible.get(ix) else { return };
+        let gid = self.state.rows[index].gid.clone();
+        if !toggle { self.selected.clear(); }
+        if extend {
+            let start = self.position(&self.anchor).unwrap_or(ix);
+            for &i in &self.visible[start.min(ix)..=start.max(ix)] {
+                self.selected.insert(self.state.rows[i].gid.clone());
+            }
+        } else {
+            self.anchor = Some(gid.clone());
+            if !toggle || !self.selected.remove(&gid) { self.selected.insert(gid.clone()); }
+        }
+        self.cursor = Some(gid);
+        self.list.scroll_to_reveal_item(ix);
+        cx.notify();
+    }
+
+    fn position(&self, gid: &Option<String>) -> Option<usize> {
+        let gid = gid.as_ref()?;
+        self.visible.iter().position(|i| &self.state.rows[*i].gid == gid)
+    }
+
+    fn change(&mut self, jobs: Jobs, cx: &mut Context<Self>) {
+        if self.busy || jobs.is_empty() { return; }
+        let Some(client) = self.client.clone() else { return };
+        self.busy = true;
+        self.revision += 1;
+        self.error = None;
+        cx.spawn(async move |this, cx| {
+            let (result, state) = cx.background_spawn(async move {
+                (client.change(jobs), client.snapshot())
+            }).await;
+            let _ = this.update(cx, |v, cx| {
+                v.busy = false;
+                v.error = result.err();
+                match state {
+                    Ok(state) => v.replace(state, cx),
+                    Err(e) => v.disconnected(e, cx),
+                }
+                cx.notify();
+            });
+        }).detach();
+        cx.notify();
+    }
+
+    pub fn toggle(&mut self, gid: Option<&str>, cx: &mut Context<Self>) {
+        let jobs = self.state.rows.iter().filter(|r| gid.map_or_else(|| self.selected.contains(&r.gid), |id| id == r.gid))
+            .filter_map(|r| Some((r.toggle()?.1, r.gid.clone()))).collect();
+        self.change(jobs, cx);
+    }
+
+    pub fn confirm(&mut self, scope: Remove, window: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || self.dialog.is_some() { return; }
+        let rows: Vec<&Row> = self.visible.iter().map(|i| &self.state.rows[*i]).filter(|r| match &scope {
+            Remove::One(id) => &r.gid == id,
+            Remove::Selection => self.selected.contains(&r.gid),
+            Remove::Finished => r.state == Filter::Finished,
+        }).collect();
+        if rows.is_empty() { return; }
+        let subject = if rows.len() == 1 { rows[0].name.clone() } else { format!("{} downloads", rows.len()) };
+        let mut explanation = "Completed files stay on disk.".to_string();
+        if rows.iter().any(|r| r.state == Filter::Seeding) { explanation.push_str(" Sharing will stop."); }
+        if rows.iter().any(|r| !r.torrent && !matches!(r.state, Filter::Finished | Filter::Failed)) {
+            explanation.push_str(" Unfinished HTTP files will be discarded.");
+        }
+        let form = Confirmation {
+            focus: cx.focus_handle().tab_stop(true), owner: cx.weak_entity(), subject, explanation,
+            jobs: rows.iter().map(|r| (r.remove(), r.gid.clone())).collect(),
+        };
+        let owner = cx.weak_entity();
+        self.dialog = Some(Dialog::open(form, "Remove from list?", "Cancel", "Remove", ScrollbarMode::Hover,
+            window, cx, move |cx| {
+                let _ = owner.update(cx, |v, cx| { v.dialog = None; cx.notify(); });
+            }));
+        cx.notify();
+    }
+
+    pub fn key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.is_some() { return; }
+        let k = &event.keystroke;
+        let m = k.modifiers;
+        if m.alt || m.platform { return; }
+        if self.sort_open && matches!(k.key.as_str(), "up" | "down") {
+            if k.key == "up" { window.focus_prev(cx); } else { window.focus_next(cx); }
+        } else if m.control && k.key == "f" {
+            self.sort_open = false;
+            self.search.update(cx, |s, cx| { s.focus(window, cx); s.select_all(window, cx); });
+        } else if k.key == "escape" {
+            if self.sort_open { self.sort_open = false; }
+            else if !self.search.read(cx).value().is_empty() {
+                self.search.update(cx, |s, cx| s.set_value("", window, cx));
+            } else { self.selected.clear(); self.cursor = None; self.anchor = None; }
+            self.focus.focus(window, cx);
+        } else if m.control && matches!(k.key.as_str(), "1" | "2" | "3" | "4" | "5" | "6" | "7") {
+            self.set_filter(STATES[k.key.as_bytes()[0] as usize - b'1' as usize], cx);
+            self.focus.focus(window, cx);
+        } else if self.focus.is_focused(window) {
+            let last = self.visible.len().saturating_sub(1);
+            let current = self.position(&self.cursor);
+            let page = (f32::from(window.viewport_size().height) / (self.look.rem * 5.) - 1.).max(1.) as usize;
+            match k.key.as_str() {
+                "a" if m.control => self.selected = self.visible.iter().map(|i| self.state.rows[*i].gid.clone()).collect(),
+                "space" if !event.is_held => self.toggle(None, cx),
+                "delete" if !event.is_held => self.confirm(Remove::Selection, window, cx),
+                "enter" if !event.is_held => {
+                    if let Some(ix) = current { self.open(ix, false, cx); }
+                }
+                "home" => self.select(0, m.shift, false, cx),
+                "end" => self.select(last, m.shift, false, cx),
+                "up" | "pageup" => self.select(current.unwrap_or(0).saturating_sub(if k.key == "up" { 1 } else { page }), m.shift, false, cx),
+                "down" | "pagedown" => self.select(current.map_or(0, |i| i + if k.key == "down" { 1 } else { page }).min(last), m.shift, false, cx),
+                _ => return,
+            }
+        } else { return; }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    pub fn open(&self, ix: usize, reveal: bool, cx: &App) {
+        let Some(&i) = self.visible.get(ix) else { return };
+        let row = &self.state.rows[i];
+        if row.group() == Filter::Finished && !row.deleted {
+            if let Some(file) = &row.file {
+                if reveal { cx.reveal_path(file); } else { cx.open_with_system(file); }
+            } else if !row.folder.is_empty() {
+                cx.open_with_system(std::path::Path::new(&row.folder));
+            }
+        }
+    }
+}
+
+pub enum Remove { One(String), Selection, Finished }
+
+struct Confirmation {
+    focus: FocusHandle,
+    owner: WeakEntity<Downloads>,
+    subject: String,
+    explanation: String,
+    jobs: Jobs,
+}
+
+impl Focusable for Confirmation {
+    fn focus_handle(&self, _: &App) -> FocusHandle { self.focus.clone() }
+}
+
+impl Form for Confirmation {
+    fn body(&self, _: &Window, cx: &mut Context<Dialog<Self>>) -> (Div, Colors) {
+        let p = self.owner.upgrade().expect("the dialog belongs to the window").read(cx).look.palette;
+        let body = v_flex().gap(rf_ui::tokens::space::SM)
+            .child(div().id("subject").track_focus(&self.focus).child(self.subject.clone()))
+            .child(div().text_color(p.secondary).child(self.explanation.clone()));
+        (body, Colors {
+            card: p.card, text: p.text, border: p.border, danger: p.danger,
+            normal: [p.card, p.card.blend(p.hover), p.card.blend(p.pressed)],
+            accent: [p.accent, p.accent.opacity(0.9), p.accent.opacity(0.8)], accent_text: p.accent_text,
+        })
+    }
+
+    fn field_row(&self, window: &Window, _: &App) -> Option<usize> {
+        self.focus.is_focused(window).then_some(0)
+    }
+
+    fn submit(&self, cx: &mut App) -> std::result::Result<(), &'static str> {
+        self.owner.update(cx, |v, cx| v.change(self.jobs.clone(), cx)).map_err(|_| "The window closed.")
+    }
+}

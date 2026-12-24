@@ -1,0 +1,136 @@
+use std::net::{Ipv4Addr, TcpStream};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::model::{Filter, Snapshot};
+
+#[derive(Clone)]
+pub struct Places {
+    pub data: PathBuf,
+    downloads: PathBuf,
+    engine: PathBuf,
+}
+
+impl Places {
+    pub fn read(dir: &Path) -> Self {
+        let v: Value = read(&dir.join("host.json")).unwrap_or_default();
+        let path = |key: &str| v[key].as_str().filter(|s| !s.is_empty()).map(PathBuf::from);
+        Self {
+            data: path("data").unwrap_or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+                .unwrap_or_else(std::env::temp_dir).join("HyperDownload")),
+            downloads: path("downloads").unwrap_or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(".")).join("Downloads")),
+            engine: dir.join("hyperdownload.exe"),
+        }
+    }
+
+    fn start(&self) -> Result<(), String> {
+        let mut cmd = Command::new(&self.engine);
+        cmd.arg("serve").arg("--data").arg(&self.data).arg("--downloads").arg(&self.downloads)
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            const BREAKAWAY: u32 = 0x0100_0000;
+            // Some launchers forbid leaving their job. Retry inside it in that case.
+            match cmd.creation_flags(DETACHED_PROCESS | BREAKAWAY).spawn() {
+                Ok(_) => return Ok(()),
+                Err(e) if e.raw_os_error() == Some(5) => { cmd.creation_flags(DETACHED_PROCESS); }
+                Err(e) => return Err(format!("Could not start hyperdownload.exe. {e}")),
+            }
+        }
+        cmd.spawn().map(|_| ()).map_err(|e| format!("Could not start hyperdownload.exe. {e}"))
+    }
+
+    pub fn connect(&self) -> Result<(Client, Snapshot), String> {
+        let path = self.data.join("rpc.json");
+        let until = Instant::now() + Duration::from_secs(15);
+        let mut started = false;
+        loop {
+            // A busy engine may miss a status deadline. Never replace its token
+            // or start a second writer just because a request timed out.
+            if let Some(endpoint) = read::<Endpoint>(&path)
+                && endpoint.port != 0 && !endpoint.token.is_empty()
+                && TcpStream::connect((Ipv4Addr::LOCALHOST, endpoint.port)).is_ok()
+            {
+                let client = Client::new(endpoint);
+                let snapshot = client.snapshot()?;
+                return Ok((client, snapshot));
+            }
+            if !started {
+                self.start()?;
+                started = true;
+            }
+            if Instant::now() >= until {
+                return Err("The engine did not respond within 15 seconds.".into());
+            }
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    }
+}
+
+pub fn read<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+#[derive(Clone, Deserialize)]
+struct Endpoint {
+    port: u16,
+    token: String,
+}
+
+#[derive(Clone)]
+pub struct Client {
+    endpoint: Endpoint,
+    agent: ureq::Agent,
+}
+
+impl Client {
+    fn new(endpoint: Endpoint) -> Self {
+        // The engine secret must stay on the loopback connection.
+        let agent = ureq::Agent::config_builder().proxy(None).max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(5))).build().into();
+        Self { endpoint, agent }
+    }
+
+    fn call(&self, method: &str, gid: Option<&str>) -> Result<Value, String> {
+        let mut params = vec![json!(format!("token:{}", self.endpoint.token))];
+        if let Some(gid) = gid { params.push(json!(gid)); }
+        let request = json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params});
+        let body = self.agent.post(&format!("http://127.0.0.1:{}/jsonrpc", self.endpoint.port))
+            .header("Content-Type", "application/json").send(request.to_string())
+            .map_err(|e| format!("Could not reach the engine. {e}"))?
+            .into_body().with_config().limit(64 * 1024 * 1024).read_to_string().map_err(|e| e.to_string())?;
+        let mut reply: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
+        if let Some(message) = reply["error"]["message"].as_str() {
+            return Err(message.to_owned());
+        }
+        reply.get_mut("result").map(Value::take).ok_or_else(|| "Invalid engine response.".into())
+    }
+
+    pub fn snapshot(&self) -> Result<Snapshot, String> {
+        let mut state = Snapshot::parse(&self.call("hd.state", None)?)?;
+        for row in &mut state.rows {
+            if row.state == Filter::Finished && let Some(file) = &row.file {
+                match file.metadata() {
+                    Ok(m) if row.total == 0 => row.total = m.len(),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => row.deleted = true,
+                    _ => {}
+                }
+            }
+        }
+        Ok(state)
+    }
+
+    pub fn change(&self, jobs: Vec<(&'static str, String)>) -> Result<(), String> {
+        for (method, gid) in jobs {
+            self.call(method, Some(&gid))?;
+        }
+        Ok(())
+    }
+}

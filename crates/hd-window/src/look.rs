@@ -1,0 +1,167 @@
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use gpui::{App, Hsla, WindowBackgroundAppearance, rgba};
+use rf_ui::{Theme, look::Material};
+use serde_json::Value;
+
+static MOTION: AtomicBool = AtomicBool::new(true);
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Palette {
+    pub window: Hsla,
+    pub sidebar: Hsla,
+    pub content: Hsla,
+    pub card: Hsla,
+    pub text: Hsla,
+    pub secondary: Hsla,
+    pub tertiary: Hsla,
+    pub border: Hsla,
+    pub divider: Hsla,
+    pub accent: Hsla,
+    pub accent_text: Hsla,
+    pub hover: Hsla,
+    pub pressed: Hsla,
+    pub selection: Hsla,
+    pub danger: Hsla,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct Look {
+    pub palette: Palette,
+    pub rem: f32,
+    pub animations: bool,
+    dark: bool,
+    font: String,
+    material: Material,
+}
+
+pub fn path(dir: &Path) -> PathBuf {
+    std::env::var_os("RUSTYFILES_LOOK").filter(|p| !p.is_empty()).map(PathBuf::from)
+        .unwrap_or_else(|| dir.ancestors().nth(2).unwrap_or(dir).join("look.json"))
+}
+
+fn color(value: &Value) -> Option<Hsla> {
+    let s = value.as_str()?.strip_prefix('#')?;
+    let n = u32::from_str_radix(s, 16).ok()?;
+    match s.len() {
+        6 => Some(gpui::rgb(n).into()),
+        8 => Some(rgba(n).into()),
+        _ => None,
+    }
+}
+
+impl Look {
+    pub fn read(path: &Path, fallback: &str, system_dark: bool, last: Option<&Self>) -> Self {
+        match std::fs::read(path) {
+            Ok(data) => Self::resolve(Some(&data), fallback, system_dark, last),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::resolve(None, fallback, system_dark, None),
+            Err(_) => Self::resolve(None, fallback, system_dark, last),
+        }
+    }
+
+    pub fn resolve(data: Option<&[u8]>, fallback: &str, system_dark: bool, last: Option<&Self>) -> Self {
+        let parsed = data.and_then(|s| serde_json::from_slice::<Value>(s).ok())
+            .filter(|v| v["version"] == 1 && v["theme"].is_string() && v["colors"].is_object());
+        if parsed.is_none() && let Some(last) = last {
+            return last.clone();
+        }
+        let v = parsed.unwrap_or_default();
+        let theme = v["theme"].as_str().unwrap_or(fallback);
+        let black = theme == "black";
+        let dark = match theme { "dark" | "black" => true, "light" => false, _ => system_dark };
+        let material = match v["material"].as_str() {
+            _ if black => Material::Solid,
+            Some("mica") => Material::Mica,
+            Some("mica_alt") => Material::MicaAlt,
+            Some("acrylic" | "glass") => Material::Acrylic,
+            _ => Material::Solid,
+        };
+        let c = &v["colors"];
+        let get = |key: &str, d, l| color(&c[key]).unwrap_or_else(|| rgba(if dark { d } else { l }).into());
+        let mut palette = Palette {
+            window: get("window", 0x202020ff, 0xf3f3f3ff),
+            sidebar: get("sidebar", 0, 0),
+            content: get("content", 0x14141473, 0xffffff80),
+            card: get("card", 0x2c2c2cff, 0xffffffff),
+            text: get("text", 0xfffffff0, 0x000000e6),
+            secondary: get("text_secondary", 0xffffffb3, 0x0000009e),
+            tertiary: get("text_tertiary", 0xffffff75, 0x00000073),
+            border: get("border", 0xffffff14, 0x00000012),
+            divider: get("divider", 0xffffff12, 0x00000012),
+            accent: color(&c["accent"]).or_else(|| color(&v["accent"]))
+                .unwrap_or_else(|| gpui::rgb(if dark { 0x60cdff } else { 0x005fb8 }).into()),
+            accent_text: get("accent_text", 0x000000e6, 0xffffffff),
+            hover: get("hover", 0xffffff0f, 0x0000000a),
+            pressed: get("pressed", 0xffffff1a, 0x00000012),
+            selection: get("selection", 0xffffff16, 0x0000000f),
+            danger: get("danger", 0xff99a4ff, 0xc42b1cff),
+        };
+        if black {
+            palette.window = gpui::black();
+            palette.content = gpui::black();
+            palette.sidebar = gpui::black();
+        }
+        Self {
+            palette, dark, material,
+            font: v["font"].as_str().unwrap_or_default().to_string(),
+            rem: 16. * v["text_percent"].as_u64().unwrap_or(100).clamp(75, 200) as f32 / 100.,
+            animations: v["animations"].as_bool().unwrap_or(v["animations"] != "off"),
+        }
+    }
+
+    pub fn background(&self) -> WindowBackgroundAppearance {
+        self.material.resolve(false, false, true, false).background(false)
+    }
+
+    pub fn install(&self, cx: &mut App) {
+        MOTION.store(self.animations, Ordering::Relaxed);
+        let p = self.palette;
+        let font_family = if self.font.is_empty() { rf_ui::theme::system_font(cx) } else { self.font.clone().into() };
+        cx.set_global(Theme {
+            dark: self.dark, card: p.card, text: p.text, text_secondary: p.secondary,
+            border: p.border, accent: p.accent, material: self.material, font_family,
+            animations: || MOTION.load(Ordering::Relaxed),
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn documented_look_preserves_alpha_and_uses_acrylic_for_glass() {
+        let data = br##"{
+            "version":1, "theme":"dark", "theme_setting":"system", "language":"en",
+            "font":"Segoe UI Variable Text", "accent":"#29F7FF", "text_percent":100,
+            "material":"glass", "glass":{"frost":50,"tint":50,"refraction":50,"saturation":50,"surface":50},
+            "colors":{"window":"#20202066","sidebar":"#00000000","content":"#14141473","card":"#2C2C2C",
+                "text":"#FFFFFFF0","text_secondary":"#FFFFFFB3","text_tertiary":"#FFFFFF75","border":"#FFFFFF14",
+                "divider":"#FFFFFF12","accent":"#29F7FF","accent_text":"#000000E6","hover":"#FFFFFF0F",
+                "pressed":"#FFFFFF1A","selection":"#FFFFFF16","danger":"#FF99A4"}
+        }"##;
+        let look = Look::resolve(Some(data), "light", false, None);
+        assert!(look.dark);
+        assert_eq!(look.font, "Segoe UI Variable Text");
+        assert_eq!(look.material, Material::Acrylic);
+        assert_eq!(look.palette.window, Hsla::from(rgba(0x20202066)));
+        assert_eq!(look.palette.sidebar.a, 0.);
+        assert_eq!(look.palette.accent, Hsla::from(gpui::rgb(0x29f7ff)));
+    }
+
+    #[test]
+    fn missing_file_uses_the_launch_or_system_theme() {
+        assert!(Look::resolve(None, "system", true, None).dark);
+        let look = Look::resolve(None, "light", true, None);
+        assert!(!look.dark);
+        assert_eq!(look.rem, 16.);
+    }
+
+    #[test]
+    fn incomplete_update_keeps_the_last_good_look() {
+        let last = Look::resolve(Some(br#"{"version":1,"theme":"dark","colors":{},"text_percent":125}"#), "", false, None);
+        assert_eq!(last.rem, 20.);
+        assert!(Look::resolve(Some(b"{"), "light", false, Some(&last)) == last);
+    }
+}
