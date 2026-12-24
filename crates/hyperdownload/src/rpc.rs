@@ -1,4 +1,4 @@
-//! The aria2-compatible JSON-RPC (https://aria2.github.io/manual/en/html/aria2c.html#rpc-interface): what rustyfiles (or any aria2
+//! The aria2-compatible RPC (https://aria2.github.io/manual/en/html/aria2c.html#rpc-interface): what rustyfiles (or any aria2
 //! front end) speaks to the program. The first parameter of every call is `"token:<secret>"`. Numbers in answers are strings, as
 //! aria2 sends them. HyperDownload's own calls start with `hd.`.
 
@@ -12,8 +12,13 @@ use serde_json::{Value, json};
 
 use crate::hub::{self, ADDING, Hub, Named, TORRENT, gid_of, gid_text};
 
-/// A JSON-RPC error: (code, message).
-type Fail = (i64, String);
+pub(crate) type Fail = (i64, String);
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Client {
+    Json,
+    Xml,
+}
 
 fn bad(msg: impl Into<String>) -> Fail {
     (1, msg.into())
@@ -33,29 +38,32 @@ pub async fn handle(hub: &Arc<Hub>, body: Value) -> Value {
     }
 }
 
-async fn one(hub: &Arc<Hub>, call: Value) -> Value {
-    let id = call.get("id").cloned().unwrap_or(Value::Null);
-    let method = call.get("method").and_then(Value::as_str).unwrap_or_default().to_string();
-    let mut params: Vec<Value> = call.get("params").and_then(Value::as_array).cloned().unwrap_or_default();
-    // the secret first; system.listMethods is answered without it, as aria2 does
-    let authorised = match params.first().and_then(Value::as_str).and_then(|t| t.strip_prefix("token:")) {
-        Some(t) if constant_time_eq(t.as_bytes(), hub.token.as_bytes()) => {
-            params.remove(0);
-            true
-        }
-        _ => false,
+async fn one(hub: &Arc<Hub>, mut request: Value) -> Value {
+    let params = match request.get_mut("params").map(Value::take) {
+        Some(Value::Array(params)) => params,
+        _ => Vec::new(),
     };
-    let result = if method == "system.listMethods" {
-        Ok(json!(METHODS))
-    } else if !authorised {
-        Err((1, "Unauthorized".to_string()))
-    } else {
-        dispatch(hub, &method, &params).await
-    };
-    match result {
+    let id = &request["id"];
+    let method = request["method"].as_str().unwrap_or_default();
+    match call(hub, method, params, Client::Json).await {
         Ok(v) => json!({ "jsonrpc": "2.0", "id": id, "result": v }),
         Err((code, message)) => json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }),
     }
+}
+
+pub(crate) async fn call(hub: &Arc<Hub>, method: &str, params: Vec<Value>, client: Client) -> Result<Value, Fail> {
+    // the secret first; system.listMethods is answered without it, as aria2 does
+    if method == "system.listMethods" {
+        return Ok(json!(METHODS.iter().filter(|m| client == Client::Json || !m.starts_with("hd.")).collect::<Vec<_>>()));
+    }
+    let secret = params.first().and_then(Value::as_str).and_then(|t| t.strip_prefix("token:"));
+    if !secret.is_some_and(|t| constant_time_eq(t.as_bytes(), hub.token.as_bytes())) {
+        return Err(bad("Unauthorized"));
+    }
+    if client == Client::Xml && method.starts_with("hd.") {
+        return Err(bad("No such method"));
+    }
+    dispatch(hub, method, &params[1..], client).await
 }
 
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -98,21 +106,37 @@ fn opt_str(options: &Value, key: &str) -> Option<String> {
     options.get(key).and_then(Value::as_str).map(str::to_string)
 }
 
-async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Value, Fail> {
+fn add_torrent(hub: &Hub, source: AddSource, options: &Value, client: Client) -> Result<Value, Fail> {
+    let seed = Overrides::from_options(options).map_err(bad)?;
+    let key = match client {
+        Client::Json => hub.torrent.add(source),
+        Client::Xml => {
+            let dir = opt_str(options, "dir").filter(|s| !s.is_empty()).map(PathBuf::from).unwrap_or_else(|| hub.downloads.clone());
+            let dir = std::path::absolute(dir).map_err(|e| bad(e.to_string()))?;
+            hub.torrent.add_all(source, dir).map_err(|e| bad(e.to_string()))?
+        }
+    };
+    hub.seeding.note_pending(key, seed);
+    Ok(json!(gid_text(ADDING | key)))
+}
+
+async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value], client: Client) -> Result<Value, Fail> {
     let empty = json!({});
     match method {
+        // XML clients gate their supported calls on the aria2 compatibility version.
+        "aria2.getVersion" if client == Client::Xml => Ok(json!({
+            "version": "1.34.0", "enabledFeatures": ["BitTorrent", "HTTPS", "XML-RPC", "HyperDownload"],
+            "hyperdownloadVersion": env!("CARGO_PKG_VERSION")
+        })),
         "aria2.getVersion" => Ok(json!({ "version": env!("CARGO_PKG_VERSION"), "enabledFeatures": ["BitTorrent", "HTTPS", "HyperDownload"] })),
         "aria2.addUri" => {
             let uris = params.first().and_then(Value::as_array).ok_or_else(|| bad("addUri needs a list of URIs"))?;
             let uri = uris.first().and_then(Value::as_str).ok_or_else(|| bad("no URI"))?.trim().to_string();
             let options = params.get(1).unwrap_or(&empty);
-            let dir = opt_str(options, "dir").map(PathBuf::from).unwrap_or_else(|| hub.downloads.clone());
             if uri.to_ascii_lowercase().starts_with("magnet:") {
-                let seed = Overrides::from_options(options).map_err(bad)?;
-                let key = hub.torrent.add(AddSource::Url(uri));
-                hub.seeding.note_pending(key, seed);
-                return Ok(json!(gid_text(ADDING | key)));
+                return add_torrent(hub, AddSource::Url(uri), options, client);
             }
+            let dir = opt_str(options, "dir").map(PathBuf::from).unwrap_or_else(|| hub.downloads.clone());
             if !(uri.starts_with("http://") || uri.starts_with("https://")) {
                 return Err(bad("only http, https and magnet links"));
             }
@@ -144,16 +168,14 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
             let b64 = params.first().and_then(Value::as_str).ok_or_else(|| bad("addTorrent needs the torrent file in base64"))?;
             let data = base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| bad(format!("not base64: {e}")))?;
             // aria2's addTorrent(torrent, [uris], options)
-            let seed = Overrides::from_options(params.get(2).unwrap_or(&empty)).map_err(bad)?;
-            let key = hub.torrent.add(AddSource::Bytes { name: "torrent".into(), data: data.into() });
-            hub.seeding.note_pending(key, seed);
-            Ok(json!(gid_text(ADDING | key)))
+            let source = AddSource::Bytes { name: "torrent".into(), data: data.into() };
+            add_torrent(hub, source, params.get(2).unwrap_or(&empty), client)
         }
-        "aria2.tellStatus" => status_of(hub, param_gid(params, 0)?).ok_or_else(|| bad("no such download")),
-        "aria2.getFiles" => status_of(hub, param_gid(params, 0)?).and_then(|s| s.get("files").cloned()).ok_or_else(|| bad("no such download")),
-        "aria2.tellActive" => Ok(Value::Array(all(hub).into_iter().filter(|s| s["status"] == "active").collect())),
-        "aria2.tellWaiting" => Ok(window(all(hub).into_iter().filter(|s| s["status"] == "paused" || s["status"] == "waiting").collect(), params)),
-        "aria2.tellStopped" => Ok(window(all(hub).into_iter().filter(|s| matches!(s["status"].as_str(), Some("complete" | "error" | "removed"))).collect(), params)),
+        "aria2.tellStatus" => status_of(hub, param_gid(params, 0)?, client).ok_or_else(|| bad("no such download")),
+        "aria2.getFiles" => status_of(hub, param_gid(params, 0)?, client).and_then(|s| s.get("files").cloned()).ok_or_else(|| bad("no such download")),
+        "aria2.tellActive" => Ok(Value::Array(all(hub, client).into_iter().filter(|s| s["status"] == "active").collect())),
+        "aria2.tellWaiting" => Ok(window(all(hub, client).into_iter().filter(|s| s["status"] == "paused" || s["status"] == "waiting").collect(), params)),
+        "aria2.tellStopped" => Ok(window(all(hub, client).into_iter().filter(|s| matches!(s["status"].as_str(), Some("complete" | "error" | "removed"))).collect(), params)),
         "aria2.pause" | "aria2.forcePause" => {
             let gid = param_gid(params, 0)?;
             match hub::named(gid) {
@@ -183,8 +205,18 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
             }
             Ok(json!(gid_text(gid)))
         }
-        "aria2.remove" | "aria2.forceRemove" => {
+        "aria2.remove" | "aria2.forceRemove" | "aria2.removeDownloadResult" => {
             let gid = param_gid(params, 0)?;
+            let forget = method == "aria2.removeDownloadResult";
+            if forget {
+                if matches!(hub::named(gid), Named::Http(_)) {
+                    return if hub.forget(gid) { Ok(json!("OK")) } else { Err(bad("the download is still going")) };
+                }
+                let status = status_of(hub, gid, client).ok_or_else(|| bad("no such download"))?;
+                if !matches!(status["status"].as_str(), Some("complete" | "error" | "removed")) {
+                    return Err(bad("the download is still going"));
+                }
+            }
             // (removing a seeding torrent ends its seeding, and its limits go with it)
             if let Some(hash) = torrent_hash(hub, gid) {
                 hub.seeding.forget(&hash);
@@ -203,11 +235,7 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
                 },
             }
             hub.save();
-            Ok(json!(gid_text(gid)))
-        }
-        "aria2.removeDownloadResult" => {
-            let gid = param_gid(params, 0)?;
-            if hub.forget(gid) { Ok(json!("OK")) } else { Err(bad("the download is still going")) }
+            Ok(if forget { json!("OK") } else { json!(gid_text(gid)) })
         }
         "aria2.changeOption" => {
             let gid = param_gid(params, 0)?;
@@ -230,7 +258,11 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
             hub.seeding.set_defaults(Overrides::from_options(options).map_err(bad)?);
             Ok(json!("OK"))
         }
-        "aria2.getGlobalOption" => Ok(seed_options(hub.seeding.defaults())),
+        "aria2.getGlobalOption" => {
+            let mut options = seed_options(hub.seeding.defaults());
+            options["dir"] = json!(std::path::absolute(&hub.downloads).map_err(|e| bad(e.to_string()))?);
+            Ok(options)
+        }
         "aria2.getOption" => {
             let gid = param_gid(params, 0)?;
             match torrent_hash(hub, gid) {
@@ -239,7 +271,7 @@ async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Valu
             }
         }
         "aria2.getGlobalStat" => {
-            let list = all(hub);
+            let list = all(hub, client);
             let sum = |k: &str| list.iter().filter_map(|s| s[k].as_str()?.parse::<u64>().ok()).sum::<u64>().to_string();
             let count = |f: &dyn Fn(&str) -> bool| list.iter().filter(|s| f(s["status"].as_str().unwrap_or_default())).count().to_string();
             Ok(json!({
@@ -322,17 +354,17 @@ fn window(list: Vec<Value>, params: &[Value]) -> Value {
 }
 
 /// Every download, as tellStatus answers.
-fn all(hub: &Hub) -> Vec<Value> {
+fn all(hub: &Hub, client: Client) -> Vec<Value> {
     let mut out: Vec<Value> = hub.http_jobs().into_iter().map(|(gid, d, dir)| http_status(gid, &d.status(), &d.url(), &dir, d.target())).collect();
     for e in hub.ended() {
         let s = hd_engine::Status { phase: e.phase.clone(), name: e.target.as_ref().and_then(|t| t.file_name()).map(|n| n.to_string_lossy().into_owned()), total: None, done: 0, speed: 0, connections: 0, resumable: false, segments: Vec::new() };
         out.push(http_status(e.gid, &s, &e.url, &e.dir, e.target.clone()));
     }
-    for t in hub.torrent.list() {
-        out.push(torrent_status(hub, &t));
+    for t in hub.torrent.list_with_files(client == Client::Xml) {
+        out.push(torrent_status(hub, &t, client));
     }
     for p in hub.torrent.pending() {
-        out.push(adding_status(&p));
+        out.push(adding_status(&p, client));
     }
     out
 }
@@ -345,19 +377,25 @@ fn with_map(hub: &Hub, id: usize, mut v: Value) -> Value {
     v
 }
 
-fn status_of(hub: &Hub, gid: u64) -> Option<Value> {
-    match hub::named(gid) {
-        Named::Http(g) => match hub.http(g) {
+fn status_of(hub: &Hub, gid: u64, client: Client) -> Option<Value> {
+    let id = match hub::named(gid) {
+        Named::Http(g) => return match hub.http(g) {
             Some(d) => Some(http_status(g, &d.status(), &d.url(), &hub.http_dir(g).unwrap_or_default(), d.target())),
-            None => all(hub).into_iter().find(|s| s["gid"] == gid_text(g)),
+            None => all(hub, client).into_iter().find(|s| s["gid"] == gid_text(g)),
         },
-        Named::Torrent(id) => hub.torrent.view(id, true).map(|t| with_map(hub, id, torrent_status(hub, &t))),
+        Named::Torrent(id) => id,
         // (an addition that has become a torrent answers as that torrent: the caller follows one GID from the link to the end)
-        Named::Adding(key) => match hub.torrent.resolved(key) {
-            Some(id) => hub.torrent.view(id, true).map(|t| with_map(hub, id, torrent_status(hub, &t))),
-            None => hub.torrent.pending().into_iter().find(|p| p.key == key).map(|p| adding_status(&p)),
-        },
-    }
+        Named::Adding(key) => {
+            // Resolution publishes the id before removing the pending entry.
+            if let Some(p) = hub.torrent.pending().into_iter().find(|p| p.key == key) {
+                return Some(adding_status(&p, client));
+            }
+            hub.torrent.resolved(key)?
+        }
+    };
+    let t = hub.torrent.view(id, true)?;
+    let status = torrent_status(hub, &t, client);
+    Some(if client == Client::Json { with_map(hub, id, status) } else { status })
 }
 
 fn http_status(gid: u64, s: &hd_engine::Status, url: &str, dir: &std::path::Path, target: Option<PathBuf>) -> Value {
@@ -424,22 +462,26 @@ pub fn piece_map(have: &[bool], buckets: usize) -> String {
 
 /// A torrent as tellStatus answers. One that has finished and is still uploading is "active" with everything downloaded and
 /// `hdSeeding: true` (aria2 says the same with `seeder: "true"`); once its limit is reached, or when it was paused, it is "complete".
-fn torrent_status(hub: &Hub, t: &TorrentView) -> Value {
+fn torrent_status(hub: &Hub, t: &TorrentView, client: Client) -> Value {
     let seeding = hub.seeding.is_seeding(t);
     let limits = hub.seeding.limits(&t.info_hash);
     let status = match (t.state, t.finished) {
         ("error", _) => "error",
+        ("initializing", _) if client == Client::Xml => "waiting",
         _ if seeding => "active",
         ("paused", true) => "complete",
         ("paused", false) => "paused",
         (_, true) => "complete",
         _ => "active",
     };
-    let files: Vec<Value> = t
-        .files
-        .as_ref()
-        .map(|fs| fs.iter().map(|f| json!({ "index": (f.idx + 1).to_string(), "path": f.path, "length": f.len.to_string(), "completedLength": f.progress.to_string(), "selected": f.included.to_string() })).collect())
-        .unwrap_or_default();
+    let root = PathBuf::from(&t.output_folder);
+    let files: Vec<Value> = t.files.iter().flatten().map(|f| {
+        let path = match client {
+            Client::Xml => root.join(&f.path),
+            Client::Json => PathBuf::from(&f.path),
+        };
+        json!({ "index": (f.idx + 1).to_string(), "path": path, "length": f.len.to_string(), "completedLength": f.progress.to_string(), "selected": f.included.to_string() })
+    }).collect();
     json!({
         "gid": gid_text(TORRENT | t.id as u64),
         "status": status,
@@ -468,8 +510,8 @@ fn torrent_status(hub: &Hub, t: &TorrentView) -> Value {
     })
 }
 
-fn adding_status(p: &hd_torrent::engine::Pending) -> Value {
-    json!({
+fn adding_status(p: &hd_torrent::engine::Pending, client: Client) -> Value {
+    let mut status = json!({
         "gid": gid_text(ADDING | p.key),
         "status": if p.error.is_some() { "error" } else { "waiting" },
         "totalLength": "0",
@@ -484,7 +526,13 @@ fn adding_status(p: &hd_torrent::engine::Pending) -> Value {
         "hdKind": "torrent",
         // the file list is waiting for the user's choice (hd.choices / hd.choose)
         "hdChoice": p.choice.is_some(),
-    })
+    });
+    if client == Client::Xml {
+        status["uploadLength"] = json!("0");
+        status["infoHash"] = json!(p.info_hash);
+        status["files"] = json!([{ "index": "1", "path": format!("[METADATA]{}", p.name) }]);
+    }
+    status
 }
 
 #[cfg(test)]

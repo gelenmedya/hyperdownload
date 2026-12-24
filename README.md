@@ -105,13 +105,35 @@ it installs the add-on (by hand: `hyperdownload --register`). While loaded unpac
 for a choice) and `hd.streamUrl` (a torrent's file to play while it downloads). Requests from web pages (with an `Origin`) and for
 another host name are refused.
 
+#### Connecting an aria2 client
+
+XML-RPC is off by default. To enable `POST /rpc`, create `aria2.json` in the data folder (by default
+`%LOCALAPPDATA%\HyperDownload`) with `{ "enabled": true }` and restart HyperDownload. Both interfaces use the same secret and queue.
+
+XML-RPC clients can submit magnets and base64 torrent files with `aria2.addUri` and `aria2.addTorrent`. These downloads take all files without
+opening the file picker, honor the optional `dir`, and report absolute file paths in the queue. The desktop file picker still
+works as before. XML-RPC advertises compatibility version `1.34.0` and gives the program version in `hyperdownloadVersion`.
+
+For a client that saves its connection settings, include a fixed port and a private, randomly generated token in `aria2.json`.
+Replace the example token before restarting HyperDownload.
+
+```json
+{ "enabled": true, "port": 6800, "token": "replace-with-a-random-secret" }
+```
+
+Set the client host to `127.0.0.1`, port to `6800`, XML-RPC path to `/rpc`, SSL off, and secret to the token without the
+`token:` prefix. Keep both JSON files private. Omit the port to pick a free port or the token to generate a fresh secret at startup.
+
+If `enabled` is missing or false, the file is invalid, or the configured port is unavailable, HyperDownload starts without
+`/rpc` and uses a free loopback port and a fresh secret for JSON-RPC. The active settings are in `rpc.json`.
+
 #### Project layout
 
 | Path | What |
 |---|---|
 | `crates/hd-engine` | The HTTP/HTTPS engine: pieces, connections, pause, resume |
 | `crates/hd-torrent` | Torrents and magnet links, and watching while downloading: librqbit, the buffer, the local stream, subtitles, audio |
-| `crates/hyperdownload` | The program rustyfiles starts: both engines behind the aria2-compatible JSON-RPC interface |
+| `crates/hyperdownload` | The program rustyfiles starts: both engines behind the aria2-compatible JSON-RPC and XML-RPC interfaces |
 | `extension/` | The Chrome and Edge extension (Manifest V3) |
 | `vendor/librqbit` | [librqbit](https://github.com/ikatson/rqbit) 9.1.0 (Apache-2.0) with a few patches, listed in `vendor/librqbit/TORWATCH.md` |
 

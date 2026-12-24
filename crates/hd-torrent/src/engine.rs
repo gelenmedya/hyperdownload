@@ -17,6 +17,7 @@ use librqbit::{
     TorrentStatsState,
 };
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 
 use crate::history::HistoryEntry;
 use crate::media::{self, FileKind};
@@ -92,6 +93,10 @@ pub struct PendingChoice {
 pub struct Pending {
     pub key: u64,
     pub name: String,
+    #[serde(skip)]
+    pub info_hash: Option<String>,
+    #[serde(skip)]
+    cancel: CancellationToken,
     pub error: Option<String>,
     pub choice: Option<PendingChoice>,
     #[serde(skip)]
@@ -142,6 +147,8 @@ pub struct TorrentView {
 
 pub struct Engine {
     pub session: Arc<Session>,
+    /// Session root stays fixed until restart, even if the user edits the settings.
+    session_dir: PathBuf,
     settings: RwLock<Settings>,
     settings_path: PathBuf,
     /// `(kayıtlı, etkin)` indirme klasörü; kayıtlı klasör aynı kaldığı sürece `settings()` etkini gösterir.
@@ -334,6 +341,7 @@ impl Engine {
         let buffering = Arc::new(crate::buffer::Buffering::new(window_mode.then(|| window.clone())));
         let engine = Arc::new(Self {
             session,
+            session_dir: effective_dir,
             settings: RwLock::new(settings),
             dir_override,
             download_dir_fallback,
@@ -438,7 +446,13 @@ impl Engine {
     }
 
     pub fn dismiss_pending(&self, key: u64) {
-        self.pending.lock().unwrap().retain(|p| p.key != key);
+        self.pending.lock().unwrap().retain(|p| {
+            if p.key == key {
+                p.cancel.cancel();
+                return false;
+            }
+            true
+        });
         // Bekleyen seçim varsa kanal kapanır, ekleme "iptal" ile biter.
         self.choosers.lock().unwrap().remove(&key);
     }
@@ -503,10 +517,26 @@ impl Engine {
 
     /// Ekleme arka planda sürer: magnet'te meta veri birkaç saniye ile dakikalar arası sürebilir.
     pub fn add(self: &Arc<Self>, source: AddSource) -> u64 {
+        self.enqueue(source, None, None)
+    }
+
+    /// An unattended client wants the whole torrent and can poll its hash even while a magnet resolves.
+    pub fn add_all(self: &Arc<Self>, source: AddSource, dir: PathBuf) -> anyhow::Result<u64> {
+        let hash = match &source {
+            AddSource::Url(uri) => librqbit_core::magnet::Magnet::parse(uri)?.as_id20().context("missing v1 info hash")?,
+            AddSource::Bytes { data, .. } => librqbit_core::torrent_metainfo::torrent_from_bytes(data)?.info_hash,
+        };
+        Ok(self.enqueue(source, Some(dir), Some(hash.as_string())))
+    }
+
+    fn enqueue(self: &Arc<Self>, source: AddSource, dir: Option<PathBuf>, info_hash: Option<String>) -> u64 {
         let key = self.pending_seq.fetch_add(1, Ordering::Relaxed);
+        let cancel = CancellationToken::new();
         self.pending.lock().unwrap().push(Pending {
             key,
             name: source.display_name(),
+            info_hash,
+            cancel: cancel.clone(),
             error: None,
             choice: None,
             started: Instant::now(),
@@ -514,7 +544,7 @@ impl Engine {
         });
         let this = self.clone();
         tokio::spawn(async move {
-            let res = this.add_inner(key, source.clone()).await;
+            let res = this.add_inner(key, &source, dir, cancel).await;
             let mut list = this.pending.lock().unwrap();
             match res {
                 Ok(id) => {
@@ -536,21 +566,19 @@ impl Engine {
         key
     }
 
-    async fn add_inner(&self, key: u64, source: AddSource) -> anyhow::Result<usize> {
-        let listing = self
-            .session
-            .add_torrent(
-                source.to_add(),
-                Some(AddTorrentOptions {
-                    list_only: true,
-                    ..Default::default()
-                }),
-            )
-            .await?;
+    async fn add_inner(&self, key: u64, source: &AddSource, dir: Option<PathBuf>, cancel: CancellationToken) -> anyhow::Result<usize> {
+        // A removed magnet must stop looking for metadata and never start a download later.
+        let opts = AddTorrentOptions { list_only: true, ..Default::default() };
+        let listing = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => anyhow::bail!("addition cancelled"),
+            result = self.session.add_torrent(source.to_add(), Some(opts)) => result?,
+        };
         let ListOnlyResponse {
             info,
             seen_peers,
             torrent_bytes,
+            output_folder,
             ..
         } = match listing {
             AddTorrentResponse::ListOnly(r) => r,
@@ -558,6 +586,12 @@ impl Engine {
                 return Ok(id);
             }
         };
+
+        if let Some(dir) = dir {
+            // Keep librqbit's validated multi-file subfolder under the requested download root.
+            let folder = dir.join(output_folder.strip_prefix(&self.session_dir)?);
+            return self.add_to_folder(torrent_bytes, None, seen_peers, Some(folder)).await;
+        }
 
         let files: Vec<(String, u64)> = info
             .iter_file_details()
@@ -585,6 +619,16 @@ impl Engine {
         only_files: Option<Vec<usize>>,
         initial_peers: Vec<SocketAddr>,
     ) -> anyhow::Result<usize> {
+        self.add_to_folder(torrent_bytes, only_files, initial_peers, None).await
+    }
+
+    async fn add_to_folder(
+        &self,
+        torrent_bytes: Bytes,
+        only_files: Option<Vec<usize>>,
+        initial_peers: Vec<SocketAddr>,
+        output_folder: Option<PathBuf>,
+    ) -> anyhow::Result<usize> {
         let window = self.storage == StorageMode::Window;
         let res = self
             .session
@@ -592,6 +636,7 @@ impl Engine {
                 AddTorrent::from_bytes(torrent_bytes),
                 Some(AddTorrentOptions {
                     only_files,
+                    output_folder: output_folder.map(|p| p.to_string_lossy().into_owned()),
                     overwrite: true,
                     initial_peers: (!initial_peers.is_empty()).then_some(initial_peers),
                     paused: window,
@@ -802,10 +847,14 @@ impl Engine {
     }
 
     pub fn list(&self) -> Vec<TorrentView> {
+        self.list_with_files(false)
+    }
+
+    pub fn list_with_files(&self, with_files: bool) -> Vec<TorrentView> {
         let ids: Vec<usize> = self
             .session
             .with_torrents(|it| it.map(|(id, _)| id).collect());
-        let mut out: Vec<TorrentView> = ids.into_iter().filter_map(|id| self.view(id, false)).collect();
+        let mut out: Vec<TorrentView> = ids.into_iter().filter_map(|id| self.view(id, with_files)).collect();
         out.sort_by(|a, b| b.id.cmp(&a.id));
         out
     }
@@ -1100,6 +1149,7 @@ impl Engine {
         self.session
             .delete(librqbit::api::TorrentIdOrHash::Id(id), delete_files)
             .await?;
+        self.resolved.lock().unwrap().retain(|_, resolved| *resolved != id);
 
         let mut leftover = Vec::new();
         for p in &paths {

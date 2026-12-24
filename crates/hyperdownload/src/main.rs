@@ -1,7 +1,7 @@
 //! HyperDownload, the download manager add-on of rustyfiles.
 //!
 //!   hyperdownload serve [--data <folder>] [--downloads <folder>]
-//!       The program rustyfiles starts: a local server on 127.0.0.1 (a free port) with the aria2-compatible JSON-RPC at `/jsonrpc`
+//!       The program rustyfiles starts: a local server on 127.0.0.1 with aria2 JSON-RPC at `/jsonrpc`, optional XML-RPC at `/rpc`
 //!       and the torrent engine's streams under `/api/...`. Its port and its secret are written to `<data>\rpc.json`.
 //!   hyperdownload get <url> [folder]          one download on the command line (to try the engine)
 //!   hyperdownload continue <file.hdpart.json> goes on with one
@@ -18,6 +18,7 @@ mod hub;
 mod launch;
 mod register;
 mod rpc;
+mod xmlrpc;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -31,6 +32,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use hd_engine::{Download, Phase, Request};
 use hd_torrent::engine::{Engine, EngineConfig, StorageMode};
+use tokio::net::TcpListener;
 
 use crate::hub::Hub;
 
@@ -83,6 +85,51 @@ fn arg_value(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
 }
 
+/// Only an explicit opt-in enables XML-RPC and the optional fixed connection settings.
+#[derive(serde::Deserialize)]
+struct RpcConfig {
+    #[serde(default)]
+    enabled: bool,
+    port: Option<std::num::NonZeroU16>,
+    #[serde(default = "secret")]
+    token: String,
+}
+
+impl Default for RpcConfig {
+    fn default() -> Self {
+        Self { enabled: false, port: None, token: secret() }
+    }
+}
+
+fn rpc_config(data: &std::path::Path) -> anyhow::Result<RpcConfig> {
+    let bytes = match std::fs::read(data.join("aria2.json")) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(RpcConfig::default()),
+        Err(e) => return Err(e.into()),
+    };
+    let config: RpcConfig = serde_json::from_slice(&bytes)?;
+    if !config.enabled {
+        return Ok(RpcConfig::default());
+    }
+    anyhow::ensure!(!config.token.trim().is_empty(), "expected a nonempty token");
+    Ok(config)
+}
+
+async fn bind_rpc(data: &std::path::Path) -> std::io::Result<(TcpListener, RpcConfig)> {
+    let mut config = rpc_config(data).unwrap_or_else(|e| {
+        eprintln!("cannot load aria2.json: {e}; XML-RPC disabled");
+        RpcConfig::default()
+    });
+    if let Some(port) = config.port {
+        match TcpListener::bind(("127.0.0.1", port.get())).await {
+            Ok(listener) => return Ok((listener, config)),
+            Err(e) => eprintln!("cannot listen on 127.0.0.1:{port}: {e}; using a free port with XML-RPC disabled"),
+        }
+        config = RpcConfig::default();
+    }
+    Ok((TcpListener::bind(("127.0.0.1", 0)).await?, config))
+}
+
 fn serve(args: &[String]) {
     let data = arg_value(args, "--data").map(PathBuf::from).unwrap_or_else(hub::default_data_dir);
     let downloads = arg_value(args, "--downloads").map(PathBuf::from).unwrap_or_else(hub::default_downloads);
@@ -92,6 +139,11 @@ fn serve(args: &[String]) {
     }
     let rt = tokio::runtime::Runtime::new().expect("tokio");
     rt.block_on(async move {
+        let (listener, config) = bind_rpc(&data).await.unwrap_or_else(|e| {
+            eprintln!("cannot listen on 127.0.0.1: {e}");
+            std::process::exit(1);
+        });
+        let port = listener.local_addr().expect("its port").port();
         let engine = match Engine::start(
             EngineConfig { data_dir: data.join("torrent"), default_download_dir: downloads.clone(), storage: StorageMode::Disk, listen_port: 6891 },
             Arc::new(|_| {}),
@@ -104,13 +156,11 @@ fn serve(args: &[String]) {
                 std::process::exit(1);
             }
         };
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.expect("a local port");
-        let port = listener.local_addr().expect("its port").port();
         let _ = engine.port.set(port);
         // the file list of a torrent with more than one file waits for the user's choice (rustyfiles asks: hd.choices, hd.choose)
         let _ = engine.set_ask_files(true);
         let _ = engine.set_ask_all_files(true);
-        let hub = Arc::new(Hub::new(secret(), data.clone(), downloads, engine.clone()));
+        let hub = Arc::new(Hub::new(config.token, data.clone(), downloads, engine.clone()));
         write_rpc_file(&data, port, &hub.token);
         // finished torrents keep seeding until their ratio or time limit
         hub.seeding.spawn();
@@ -124,8 +174,11 @@ fn serve(args: &[String]) {
             }
         });
 
-        let app = Router::new()
-            .route("/jsonrpc", post(jsonrpc))
+        let mut app = Router::new().route("/jsonrpc", post(jsonrpc));
+        if config.enabled {
+            app = app.route("/rpc", post(xmlrpc::handle));
+        }
+        let app = app
             .with_state(hub.clone())
             .merge(hd_torrent::server::router(engine))
             .layer(middleware::from_fn_with_state((hub.clone(), port), guard));
@@ -164,7 +217,7 @@ pub async fn shutdown(hub: &Hub) {
 }
 
 /// Every request: only from this machine's loopback by its own address (no other Host: a web page that names its own domain and
-/// points it at 127.0.0.1 is turned away), never from a web page (no Origin), and with the secret: in the JSON-RPC body (as aria2),
+/// points it at 127.0.0.1 is turned away), never from a web page (no Origin), and with the secret: in the RPC body (as aria2),
 /// or for the other routes as `?token=` or the `X-HD-Token` header.
 async fn guard(State((hub, port)): State<(Arc<Hub>, u16)>, req: HttpRequest, next: Next) -> Response {
     let headers = req.headers();
@@ -172,7 +225,7 @@ async fn guard(State((hub, port)): State<(Arc<Hub>, u16)>, req: HttpRequest, nex
     if !host_ok || headers.contains_key(header::ORIGIN) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    if req.uri().path() != "/jsonrpc" && !token_given(headers, req.uri().query(), &hub.token) {
+    if !matches!(req.uri().path(), "/jsonrpc" | "/rpc") && !token_given(headers, req.uri().query(), &hub.token) {
         return StatusCode::UNAUTHORIZED.into_response();
     }
     next.run(req).await

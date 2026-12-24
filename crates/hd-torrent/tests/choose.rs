@@ -46,3 +46,30 @@ async fn a_torrent_of_two_files_waits_for_the_choice_and_downloads_only_the_chos
     assert!(a_len == 0 || v.files.unwrap()[0].progress < files[0].1.len() as u64, "the file not chosen was not downloaded");
     e.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn unattended_add_downloads_every_file_to_its_own_directory() {
+    let _g = engine_lock().await;
+    let files = vec![("movie.mkv".to_string(), random_bytes(2 * MIB, 1)), ("extra.bin".to_string(), random_bytes(MIB, 2))];
+    let sw = Swarm::start_named(&files).await;
+    let data = tempfile::tempdir().unwrap();
+    let cfg = EngineConfig { data_dir: data.path().to_path_buf(), default_download_dir: data.path().join("dl"), storage: StorageMode::Disk, listen_port: 0 };
+    let e = Engine::start(cfg, Arc::new(|_| {})).await.unwrap();
+    e.set_ask_files(true).unwrap();
+    e.set_ask_all_files(true).unwrap();
+
+    let dir = data.path().join("other");
+    let source = AddSource::Bytes { name: "test.torrent".into(), data: sw.torrent_bytes.clone() };
+    let key = e.add_all(source, dir.clone()).unwrap();
+    assert!(wait_for(30, || e.resolved(key).is_some()).await);
+    let id = e.resolved(key).unwrap();
+    let port = e.session.listen_addr().unwrap().port();
+    let _seed = sw.add_seeder_dialing(std::net::SocketAddr::from(([127, 0, 0, 1], port))).await;
+    assert!(wait_for(90, || e.view(id, false).is_some_and(|v| v.finished)).await);
+    for (name, bytes) in files {
+        assert!(std::fs::read(dir.join("media").join(&name)).unwrap() == bytes, "unexpected contents for {name}");
+    }
+    assert!(e.settings().ask_all_files);
+    assert_eq!(e.settings().download_dir, data.path().join("dl"));
+    e.shutdown().await;
+}
