@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
-  "name": "HyperDownload",
+  "name": "hyperdownload",
   "version": "0.2.2",
-  "description": "Hands your browser's downloads to HyperDownload, the download manager of rustyfiles: many connections, pause and resume.",
+  "description": "Hands your browser's downloads to hyperdownload, the download manager of rustyfiles: many connections, pause and resume.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAu6DQmMW+xkI8UK+bQkVVJAH85D/XIdpXRgrkoKPXu8oNDhOd256i8OLl6puUhGuz1QhaiiaRK8CE1/UfiGRt5vMQr1kTHZNnRy9/EvbRl2S5KPWtlXlAHJZ+kgqZiGt6fgaGZhT8bfWhJ7YqrVJyXHbBaxXGjc0P4H1WxIMrWGIDqVZNVtFBLbZDgNyEtLqpvGdpRF3X7vBgYwxy0xTmDzy8m5LAtfd9vWfECSHJRtNcBwpsbKqh5zXcKrZiBUBeDfeTshWMmpp6hjNApZwO7JZkUkfImVl+iGF8S0FelSpOcMuK3QIkYvFv7zerVTb6aoc5TfBxz8/NPxygCpwYYwIDAQAB",
   "icons": {
     "16": "icons/16.png",
@@ -11,7 +11,7 @@
     "128": "icons/128.png"
   },
   "action": {
-    "default_title": "HyperDownload",
+    "default_title": "hyperdownload",
     "default_popup": "popup.html",
     "default_icon": {
       "16": "icons/16.png",

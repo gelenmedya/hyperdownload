@@ -1,4 +1,4 @@
-//! HyperDownload, the download manager add-on of rustyfiles.
+//! hyperdownload, the download manager add-on of rustyfiles.
 //!
 //!   hyperdownload serve [--data <folder>] [--downloads <folder>]
 //!       The program rustyfiles starts: a local server on 127.0.0.1 (a free port) with the aria2-compatible JSON-RPC at `/jsonrpc`
@@ -72,7 +72,7 @@ fn main() {
             }
         },
         _ => {
-            console::fail(has_console, "hyperdownload serve [--data <folder>] [--downloads <folder>]\nhyperdownload get <url> [folder]\nhyperdownload continue <file.hdpart.json>\nhyperdownload <file.torrent | magnet:...>\nhyperdownload --register | --unregister\n\nHyperDownload is the download manager add-on of rustyfiles.");
+            console::fail(has_console, "hyperdownload serve [--data <folder>] [--downloads <folder>]\nhyperdownload get <url> [folder]\nhyperdownload continue <file.hdpart.json>\nhyperdownload <file.torrent | magnet:...>\nhyperdownload --register | --unregister\n\nhyperdownload is the download manager add-on of rustyfiles.");
             std::process::exit(2);
         }
     }

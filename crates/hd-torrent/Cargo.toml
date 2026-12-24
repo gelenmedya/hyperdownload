@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
-description = "HyperDownload's torrent engine (from torwatch): librqbit, streaming while downloading, subtitles, audio"
+description = "hyperdownload's torrent engine (from torwatch): librqbit, streaming while downloading, subtitles, audio"
 
 [dependencies]
 anyhow = "1.0.104"

@@ -7,17 +7,18 @@
 //!   - the `magnet:` link, only when nothing handles it yet.
 //!
 //! It never becomes the default program for anything: the person chooses that in Windows (Open with, or Settings > Default apps,
-//! where HyperDownload is listed once registered). `--unregister` removes what `--register` wrote and nothing else.
+//! where hyperdownload is listed once registered). `--unregister` removes what `--register` wrote and nothing else.
 
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
 
 pub const HOST_NAME: &str = "com.gelenmedya.hyperdownload";
+const HOST_DESCRIPTION: &str = "hyperdownload, the download manager of rustyfiles";
 /// The extension's ids: while it is loaded unpacked, and as the Chrome Web Store's item (made 2026-12-05; the store signs it
 /// with its own key, which gives it another id).
 pub const EXTENSION_IDS: &[&str] = &["pbnficneolckhnkmpagjimjbhjahcepa", "leelanjmdoobhhnljlciednenkgkbjjd"];
-/// The ProgID of `.torrent` files opened with HyperDownload, and of magnet links.
+/// The ProgID of `.torrent` files opened with hyperdownload, and of magnet links.
 pub const TORRENT_PROGID: &str = "HyperDownload.Torrent";
 pub const MAGNET_PROGID: &str = "HyperDownload.Magnet";
 /// The browser keys, under the layout's `software` key.
@@ -53,7 +54,7 @@ pub struct Report {
 /// The browser host's manifest for Chrome, Edge, Brave and Chromium.
 pub fn chromium_manifest(exe: &Path) -> serde_json::Value {
     let origins: Vec<String> = EXTENSION_IDS.iter().map(|id| format!("chrome-extension://{id}/")).collect();
-    json!({ "name": HOST_NAME, "description": "HyperDownload, the download manager of rustyfiles", "path": exe, "type": "stdio", "allowed_origins": origins })
+    json!({ "name": HOST_NAME, "description": HOST_DESCRIPTION, "path": exe, "type": "stdio", "allowed_origins": origins })
 }
 
 /// The id of the Firefox extension.
@@ -63,7 +64,7 @@ pub fn firefox_id() -> String {
 
 /// The browser host's manifest for Firefox.
 pub fn firefox_manifest(exe: &Path) -> serde_json::Value {
-    json!({ "name": HOST_NAME, "description": "HyperDownload, the download manager of rustyfiles", "path": exe, "type": "stdio", "allowed_extensions": [firefox_id()] })
+    json!({ "name": HOST_NAME, "description": HOST_DESCRIPTION, "path": exe, "type": "stdio", "allowed_extensions": [firefox_id()] })
 }
 
 /// The command Windows runs to open a file or a link: the exe with the target as its one argument.
@@ -126,7 +127,7 @@ pub fn register_in(layout: &Layout, exe: &Path, dir: &Path, magnet_taken: bool) 
 
     // "Open with" for .torrent: the app (so that it is listed for the type), and a ProgID of its own
     let app = format!(r"{classes}\Applications\{exe_name}");
-    set(app.clone(), "FriendlyAppName", "HyperDownload")?;
+    set(app.clone(), "FriendlyAppName", "hyperdownload")?;
     set(format!(r"{app}\shell\open\command"), "", &command)?;
     set(format!(r"{app}\SupportedTypes"), ".torrent", "")?;
     let torrent = format!(r"{classes}\{TORRENT_PROGID}");
@@ -143,11 +144,14 @@ pub fn register_in(layout: &Layout, exe: &Path, dir: &Path, magnet_taken: bool) 
     set(format!(r"{magnet}\DefaultIcon"), "", &icon)?;
     set(format!(r"{magnet}\shell\open\command"), "", &command)?;
     let caps = format!(r"{software}\HyperDownload\Capabilities");
-    set(caps.clone(), "ApplicationName", "HyperDownload")?;
+    set(caps.clone(), "ApplicationName", "hyperdownload")?;
     set(caps.clone(), "ApplicationDescription", "The download manager of rustyfiles")?;
     set(format!(r"{caps}\FileAssociations"), ".torrent", TORRENT_PROGID)?;
     set(format!(r"{caps}\UrlAssociations"), "magnet", MAGNET_PROGID)?;
-    set(format!(r"{software}\RegisteredApplications"), "HyperDownload", &format!(r"{software}\HyperDownload\Capabilities"))?;
+    let apps = CURRENT_USER.create(format!(r"{software}\RegisteredApplications")).map_err(err)?;
+    // Windows looks up value names without regard to case and can keep the old spelling on overwrite.
+    let _ = apps.remove_value("HyperDownload");
+    apps.set_string("hyperdownload", &caps).map_err(err)?;
     if !magnet_taken {
         let key = format!(r"{classes}\magnet");
         set(key.clone(), "", "URL:Magnet Link")?;
@@ -188,6 +192,7 @@ pub fn unregister_in(layout: &Layout, exe: &Path, dir: &Path) {
         remove_tree(&key);
     }
     if let Some(k) = open_rw(&format!(r"{software}\RegisteredApplications")) {
+        let _ = k.remove_value("hyperdownload");
         let _ = k.remove_value("HyperDownload");
     }
     // `magnet` only when its command is ours
@@ -278,6 +283,13 @@ mod tests {
         assert_eq!(torrent.get_string("").unwrap(), "OtherClient.torrent", "the default handler is not touched");
         assert!(CURRENT_USER.open(format!(r"{c}\.torrent\OpenWithProgids")).unwrap().get_value(TORRENT_PROGID).is_ok());
         assert!(CURRENT_USER.open(format!(r"{c}\Applications\hyperdownload.exe\SupportedTypes")).unwrap().get_string(".torrent").is_ok());
+        let app = CURRENT_USER.open(format!(r"{c}\Applications\hyperdownload.exe")).unwrap();
+        assert_eq!(app.get_string("FriendlyAppName").unwrap(), "hyperdownload");
+        let caps = format!(r"{}\HyperDownload\Capabilities", l.software);
+        assert_eq!(CURRENT_USER.open(&caps).unwrap().get_string("ApplicationName").unwrap(), "hyperdownload");
+        let apps = CURRENT_USER.open(format!(r"{}\RegisteredApplications", l.software)).unwrap();
+        assert_eq!(apps.get_string("hyperdownload").unwrap(), caps);
+        assert!(apps.values().unwrap().any(|(name, _)| name == "hyperdownload"));
         let cmd = CURRENT_USER.open(format!(r"{c}\{TORRENT_PROGID}\shell\open\command")).unwrap().get_string("").unwrap();
         assert!(cmd.ends_with("\"%1\"") && cmd.contains("hyperdownload.exe"), "{cmd}");
         assert!(exists(&format!(r"{c}\magnet\shell\open\command")));
@@ -302,11 +314,31 @@ mod tests {
         assert!(!exists(&format!(r"{c}\Applications\hyperdownload.exe")));
         assert!(!exists(&format!(r"{c}\.torrent\OpenWithProgids")));
         assert!(!exists(&format!(r"{}\HyperDownload", l.software)));
+        assert!(apps.get_value("hyperdownload").is_err());
         // the user's own `.torrent` key, with its default, is still there
         assert_eq!(CURRENT_USER.open(format!(r"{c}\.torrent")).unwrap().get_string("").unwrap(), "OtherClient.torrent");
         for key in BROWSER_KEYS.iter().chain(&[FIREFOX_KEY]) {
             assert!(!exists(&format!(r"{}\{key}\{HOST_NAME}", l.software)), "{key}");
         }
+    }
+
+    #[test]
+    fn registration_updates_the_old_spelling_and_unregistration_accepts_it() {
+        let s = Scratch::new("upgrade");
+        let l = s.layout();
+        let exe = s.dir.join("hyperdownload.exe");
+        let apps = CURRENT_USER.create(format!(r"{}\RegisteredApplications", l.software)).unwrap();
+        let caps = format!(r"{}\HyperDownload\Capabilities", l.software);
+        apps.set_string("HyperDownload", &caps).unwrap();
+        apps.set_string("OtherClient", "other").unwrap();
+
+        register_in(&l, &exe, &s.dir, true).unwrap();
+        assert!(apps.values().unwrap().any(|(name, _)| name == "hyperdownload"));
+        apps.remove_value("hyperdownload").unwrap();
+        apps.set_string("HyperDownload", &caps).unwrap();
+        unregister_in(&l, &exe, &s.dir);
+        assert!(apps.get_value("HyperDownload").is_err());
+        assert_eq!(apps.get_string("OtherClient").unwrap(), "other");
     }
 
     #[test]
@@ -331,9 +363,11 @@ mod tests {
     fn the_manifests_allow_the_right_extensions() {
         let exe = Path::new("C:/HD/hyperdownload.exe");
         let c = chromium_manifest(exe);
+        assert_eq!(c["description"], "hyperdownload, the download manager of rustyfiles");
         assert!(c["allowed_origins"][0].as_str().unwrap().starts_with("chrome-extension://"));
         assert!(c.get("allowed_extensions").is_none());
         let f = firefox_manifest(exe);
+        assert_eq!(f["description"], c["description"]);
         assert_eq!(f["allowed_extensions"][0], "hyperdownload@gelenmedya");
         assert!(f.get("allowed_origins").is_none());
         assert_eq!(f["type"], "stdio");

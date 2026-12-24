@@ -241,9 +241,8 @@ async fn hls_window_mode_end_to_end() {
     let byte = |secs: f64| ti.byte_at(secs.max(0.0), len0, len0 as f64 / TOTAL_SECS as f64);
     let mut allowed: Vec<Range<u64>> = loc.ranges.clone();
     allowed.push(0..ti.header_end().unwrap_or(0).max(1));
-    for p in &heads {
-        allowed.push(byte(p - 300.0)..byte(p + 300.0) + MIB);
-    }
+    let window = |p: f64| byte(p - 300.0)..byte(p + 300.0) + MIB;
+    allowed.extend(heads.iter().copied().map(window));
     for (a, b) in &keeps {
         allowed.push(byte(*a)..byte(*b));
     }
@@ -253,12 +252,19 @@ async fn hls_window_mode_end_to_end() {
         pieces.iter().copied().filter(|p| !allowed.iter().any(|r| overlaps(r, &piece_range(*p)))).collect()
     };
     // Eski pencerenin tahliyesi bir sonraki süpürmede olur: sınırlı süre içinde oturmalı.
-    let settled = wait_for(40, || outside(&pieces_on_disk(&dir)).is_empty()).await;
-    let disk = pieces_on_disk(&dir);
+    let mut disk = Vec::new();
+    let settled = wait_for(40, || {
+        disk = pieces_on_disk(&dir);
+        outside(&disk).is_empty()
+    }).await;
     assert!(settled, "izinli kümenin dışında parça var: {:?} (disk {:?})", outside(&disk), disk);
-    // İlk pencere (0..300 sn) ile uzak pencere arasındaki bölge (330..590 sn) hiç inmemiş/tutulmamış olmalı.
-    let mid = byte(330.0)..byte(590.0);
-    let mid_pieces: Vec<u32> = disk.iter().copied().filter(|p| overlaps(&mid, &piece_range(*p)) && !keeps.iter().any(|(a, b)| overlaps(&(byte(*a)..byte(*b)), &piece_range(*p)))).collect();
+    // A piece touching either window is kept in full, even if it extends into the gap.
+    let gap = window(0.0).end..window(starts[n_far]).start;
+    let mid_pieces: Vec<u32> = disk.iter().copied().filter(|p| {
+        let piece = piece_range(*p);
+        gap.start <= piece.start && piece.end <= gap.end
+            && !keeps.iter().any(|(a, b)| overlaps(&(byte(*a)..byte(*b)), &piece))
+    }).collect();
     assert!(mid_pieces.is_empty(), "ara bölge parçaları: {mid_pieces:?}");
     // Uzak pencere gerçekten indi.
     assert!(disk.contains(&((byte(starts[n_far]) / MIB) as u32)), "uzak segment parçası yok: {disk:?}");

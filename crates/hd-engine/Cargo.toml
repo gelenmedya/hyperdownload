@@ -1,6 +1,6 @@
 [package]
 name = "hd-engine"
-description = "HyperDownload's download engine: several connections per file, pause, resume"
+description = "hyperdownload's download engine: several connections per file, pause, resume"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

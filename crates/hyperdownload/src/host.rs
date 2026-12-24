@@ -131,7 +131,7 @@ pub fn connect(p: &Places) -> Result<(u16, String), String> {
             return Ok(r);
         }
     }
-    Err("HyperDownload did not start".into())
+    Err("hyperdownload did not start".into())
 }
 
 /// What the extension may hand over: a web link, or a magnet link (from the right-click menu).

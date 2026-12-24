@@ -10,8 +10,8 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "FileDescription", "HyperDownload"
-      VALUE "ProductName", "HyperDownload"
+      VALUE "FileDescription", "hyperdownload"
+      VALUE "ProductName", "hyperdownload"
       VALUE "CompanyName", "gelenmedya"
       VALUE "FileVersion", "0.1.0"
       VALUE "ProductVersion", "0.1.0"

@@ -24,13 +24,13 @@ extension). That id has to be added to `EXTENSION_IDS` in `crates/hyperdownload/
 **Description:**
 
 ```
-HyperDownload hands your browser's downloads to HyperDownload, the download manager of rustyfiles (a free, open-source file manager for Windows).
+hyperdownload hands your browser's downloads to hyperdownload, the download manager of rustyfiles (a free, open-source file manager for Windows).
 
 What you get:
 • One file over many connections at once, paused and resumed where it stopped, also after a restart
 • Progress, pause and cancel in rustyfiles' Status Center, with the file in the folder you chose
 • Downloads that need you to be signed in still work: the site's cookies for that download go with it
-• Right-click a link, a picture, a video or an audio file and choose "Download with HyperDownload" to send just that one
+• Right-click a link, a picture, a video or an audio file and choose "Download with hyperdownload" to send just that one
 • The pop-up lists the last downloads and says why each was taken or left to the browser
 
 What stays with the browser:
@@ -39,9 +39,9 @@ What stays with the browser:
 • Any link you click with Alt held
 • Downloads that answer a submitted form
 
-IMPORTANT: this extension needs rustyfiles with the HyperDownload add-on installed (rustyfiles › Settings › Add-ons › HyperDownload › Install). Without it the extension does nothing and every download stays with the browser; its pop-up tells you whether it is connected.
+IMPORTANT: this extension needs rustyfiles with the hyperdownload add-on installed (rustyfiles › Settings › Add-ons › hyperdownload › Install). Without it the extension does nothing and every download stays with the browser; its pop-up tells you whether it is connected.
 
-Nothing is sent to us or to anyone else: what the extension reads about a download goes only to the HyperDownload program on your own computer. Free and open source (MIT): https://github.com/gelenmedya/hyperdownload
+Nothing is sent to us or to anyone else: what the extension reads about a download goes only to the hyperdownload program on your own computer. Free and open source (MIT): https://github.com/gelenmedya/hyperdownload
 ```
 
 ## Privacy practices
@@ -49,7 +49,7 @@ Nothing is sent to us or to anyone else: what the extension reads about a downlo
 **Single purpose:**
 
 ```
-Hand the browser's file downloads to HyperDownload, a download manager installed on the same computer.
+Hand the browser's file downloads to hyperdownload, a download manager installed on the same computer.
 ```
 
 **Permission justifications:**
@@ -57,19 +57,19 @@ Hand the browser's file downloads to HyperDownload, a download manager installed
 - `downloads`
 
 ```
-To notice a download when it starts, hold (pause) it while deciding, remove it from the browser's list once HyperDownload has taken it, or resume it when it stays with the browser.
+To notice a download when it starts, hold (pause) it while deciding, remove it from the browser's list once hyperdownload has taken it, or resume it when it stays with the browser.
 ```
 
 - `nativeMessaging`
 
 ```
-To pass the download (its address, name, size, referrer, cookies for that address, user agent) to the HyperDownload program installed on the user's computer, which does the downloading. This is the extension's whole purpose.
+To pass the download (its address, name, size, referrer, cookies for that address, user agent) to the hyperdownload program installed on the user's computer, which does the downloading. This is the extension's whole purpose.
 ```
 
 - `cookies`
 
 ```
-To give HyperDownload the cookies of the download's own address, so that a download that needs the user to be signed in works as it would in the browser. They are read only for that address, at the moment of a download, and passed only to the local program.
+To give hyperdownload the cookies of the download's own address, so that a download that needs the user to be signed in works as it would in the browser. They are read only for that address, at the moment of a download, and passed only to the local program.
 ```
 
 - `storage`
@@ -81,7 +81,7 @@ To keep the user's three settings (on/off, the size below which files stay with 
 - `contextMenus`
 
 ```
-To add one entry, "Download with HyperDownload", to the right-click menu of links, images, video and audio, so that the user can send one chosen file to the download manager by hand.
+To add one entry, "Download with hyperdownload", to the right-click menu of links, images, video and audio, so that the user can send one chosen file to the download manager by hand.
 ```
 
 - `webRequest`
@@ -101,7 +101,7 @@ A download can come from any site, and the cookies and webRequest APIs need acce
 **Data usage** (what the form asks; these are the owner's own declarations to tick):
 
 - Collected: **Authentication information** (the cookies of a download's address) and **Web history** (the download's address and the
-  page it came from). Both go only to the HyperDownload program on the same computer; nothing leaves it except the request to the
+  page it came from). Both go only to the hyperdownload program on the same computer; nothing leaves it except the request to the
   server the file is on.
 - The three certifications hold for the code as it is: the data is not sold or transferred to third parties, not used for anything
   but the single purpose, and not used for creditworthiness or lending.

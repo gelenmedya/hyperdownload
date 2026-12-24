@@ -81,7 +81,7 @@ mod imp {
 
     pub fn message_box(text: &str) {
         let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-        let (t, c) = (wide(text), wide("HyperDownload"));
+        let (t, c) = (wide(text), wide("hyperdownload"));
         // MB_OK | MB_ICONERROR
         // SAFETY: both strings are NUL-terminated and outlive the call.
         unsafe {

@@ -12,7 +12,7 @@ use crate::host;
 /// A .torrent file larger than this is not a torrent file.
 const MAX_TORRENT_BYTES: u64 = 64 << 20;
 
-/// What a command-line argument asks HyperDownload to open.
+/// What a command-line argument asks hyperdownload to open.
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum Target {
     Torrent(PathBuf),
@@ -64,7 +64,7 @@ pub fn run(args: &[String], has_console: bool) -> i32 {
     let (port, token) = match host::connect(&p) {
         Ok(r) => r,
         Err(e) => {
-            crate::console::fail(has_console, &format!("HyperDownload did not start: {e}"));
+            crate::console::fail(has_console, &format!("hyperdownload did not start: {e}"));
             return 1;
         }
     };

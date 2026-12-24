@@ -22,11 +22,13 @@ chrome.storage.local.get({ log: [] }).then(({ log }) => {
   }
   for (const e of log) {
     const row = document.createElement("div");
-    if (String(e.what).startsWith("taken")) row.className = "taken";
-    row.title = `${e.name}\n${e.site}\n${e.what}\n${new Date(e.at).toLocaleString()}`;
+    // Older versions saved the display name in the log. Keep file names and paths as they were.
+    const message = String(e.what).replace(/(taken by |: )hyperdownload\b/gi, "$1hyperdownload");
+    if (message.startsWith("taken")) row.className = "taken";
+    row.title = `${e.name}\n${e.site}\n${message}\n${new Date(e.at).toLocaleString()}`;
     row.append(`${e.name} `);
     const what = document.createElement("span");
-    what.textContent = e.what;
+    what.textContent = message;
     row.append(what);
     box.append(row);
   }
@@ -35,10 +37,10 @@ chrome.storage.local.get({ log: [] }).then(({ log }) => {
 chrome.runtime.sendMessage({ ping: true }).then((r) => {
   const el = $("state");
   if (r && r.ok) {
-    el.textContent = `Connected · HyperDownload ${r.version || ""}`.trim();
+    el.textContent = `Connected · hyperdownload ${r.version || ""}`.trim();
     el.className = "state ok";
   } else {
-    el.textContent = "Not connected: install HyperDownload in rustyfiles (Settings › Add-ons)";
+    el.textContent = "Not connected: install hyperdownload in rustyfiles (Settings › Add-ons)";
     el.className = "state bad";
   }
 });

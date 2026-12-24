@@ -1,19 +1,19 @@
-// HyperDownload's browser extension: a download the browser starts is handed to HyperDownload (the download manager of
+// hyperdownload's browser extension: a download the browser starts is handed to hyperdownload (the download manager of
 // rustyfiles) through native messaging, with what the server may need to give it (the page it came from, the site's cookies, the
 // browser's user agent, and the address the browser's own download had reached after redirects).
 //
 // THE BROWSER'S DOWNLOAD IS HELD, NOT CANCELLED, WHILE IT IS DECIDED. It is paused the moment it exists (`onCreated`), and the
 // decision waits for `onDeterminingFilename`, where its real name and size are known and before the browser asks "Save as". Taken by
-// HyperDownload, it is cancelled and leaves the browser's list; left to the browser, it is resumed where it was. So a download is
+// hyperdownload, it is cancelled and leaves the browser's list; left to the browser, it is resumed where it was. So a download is
 // never asked for twice by the browser (a one-time link stays good), a small file cannot slip through by finishing first, and the
-// "Save as" window does not come up behind HyperDownload. (The way Chromium allows it; learnt from how other download managers'
+// "Save as" window does not come up behind hyperdownload. (The way Chromium allows it; learnt from how other download managers'
 // extensions do it, written here anew.)
 //
 // Firefox runs the same code (tools/pack_extension.py --firefox makes its package). It has no onDeterminingFilename, so there the
 // download is decided right after it is created, still held meanwhile; a file that finished before it could be held stays with
 // the browser.
 //
-// A right-click on a link, an image, a video or an audio file offers "Download with HyperDownload": the same hand-over as above, for
+// A right-click on a link, an image, a video or an audio file offers "Download with hyperdownload": the same hand-over as above, for
 // an address the person picked by hand (the page it was on is its referrer, and the site's cookies go with it).
 //
 // The browser keeps the download when:
@@ -23,8 +23,8 @@
 //     (issue 12: the browser asks "Save as" for them, and a download taken here never gets that window),
 //   - the file is known to be smaller than the size set in the popup,
 //   - it is not http or https (blob:, data:, a file made by the page itself), or this extension started it,
-//   - it answered a form that was posted (the server wants that form again, which HyperDownload cannot send),
-//   - HyperDownload cannot be reached.
+//   - it answered a form that was posted (the server wants that form again, which hyperdownload cannot send),
+//   - hyperdownload cannot be reached.
 
 const HOST = "com.gelenmedya.hyperdownload";
 const DEFAULTS = { enabled: true, minMb: 1, excluded: [] };
@@ -43,7 +43,7 @@ function settle(id, how) {
   if (settled.size > 200) settled.delete(settled.keys().next().value);
 }
 
-// The last decisions, for the popup: whether a download was taken, or which rule left it to the browser (issue 1: "HyperDownload
+// The last decisions, for the popup: whether a download was taken, or which rule left it to the browser (issue 1: "hyperdownload
 // catches nothing", and no way to see why short of opening the service worker's console). Kept on this computer only.
 const LOG_MAX = 20;
 async function note(item, what) {
@@ -77,13 +77,13 @@ chrome.webRequest.onBeforeRequest.addListener(
 );
 
 // Issue 12: "Save image as..." / "Save link as..." made the browser ask "Save as", and with this extension on, no window came: the
-// download was taken here (a picture of unknown size, or over the size set in the popup) and went to HyperDownload's folder.
+// download was taken here (a picture of unknown size, or over the size set in the popup) and went to hyperdownload's folder.
 // Chromium tells an extension nothing about it: the download's "ask where to save" flag (its target disposition) is not in the
 // chrome.downloads API, and answering onDeterminingFilename with no suggestion leaves that flag alone (checked in
 // download_target_determiner.cc: the prompt reason comes from the disposition before the extensions are asked, and an empty
 // suggestion changes neither it nor the conflict action). So the best signal is the person's own right-click: alt.js sends the
 // addresses under the pointer when the menu opens, and a download of one of them within a couple of minutes is left to the
-// browser. The cost: choosing "Download with HyperDownload" never reaches here (no browser download), but a link right-clicked
+// browser. The cost: choosing "Download with hyperdownload" never reaches here (no browser download), but a link right-clicked
 // and then opened by another way within that time is also left to the browser; alt.js drops the note at the next left click.
 // Kept in storage.session, as the worker may sleep while the menu is open.
 const PICKED_MS = 120000;
@@ -113,7 +113,7 @@ function wasPosted(...urls) {
   });
 }
 
-// Issue 25: repeated taps on the same download button sent the same link to HyperDownload again and again. A link taken a
+// Issue 25: repeated taps on the same download button sent the same link to hyperdownload again and again. A link taken a
 // moment ago is not sent again, and the browser's extra download is cancelled like one taken. Kept in memory, as the window is
 // shorter than the worker's idle life.
 // shortcut: a deliberate second download of the same link within DUPLICATE_MS is dropped too; ask (or key on more) if wanted.
@@ -217,13 +217,13 @@ chrome.downloads.onCreated.addListener(async (item) => {
     if (now && now.state === "complete") return;
     await decide(Object.assign({}, item, now));
   } catch (e) {
-    console.debug(`HyperDownload: ${e}`);
+    console.debug(`hyperdownload: ${e}`);
   }
 });
 
 async function decide(item) {
   const giveBack = async (why) => {
-    console.debug(`HyperDownload: left to the browser (${why}): ${item.url}`);
+    console.debug(`hyperdownload: left to the browser (${why}): ${item.url}`);
     settle(item.id, "browser");
     // (a download that was never ours to take, as with the extension switched off, is not worth a line)
     if (why !== "not taken") note(item, `left to the browser: ${why}`);
@@ -270,16 +270,16 @@ async function decide(item) {
     size: size > 0 ? size : undefined,
   });
   // (issue 9: "no feedback of any kind that the download actually started": the toolbar button's badge says it, as it does for
-  // the right-click entry; a failure of HyperDownload's own shows too, the download then going on in the browser)
+  // the right-click entry; a failure of hyperdownload's own shows too, the download then going on in the browser)
   if (!reply.ok) {
     release(held);
     badge(-1, "!", "#c42b1c");
-    return giveBack(`HyperDownload: ${reply.error}`);
+    return giveBack(`hyperdownload: ${reply.error}`);
   }
   settle(item.id, "taken");
-  note(item, "taken by HyperDownload");
+  note(item, "taken by hyperdownload");
   badge(-1, "OK", "#1a7f37");
-  // HyperDownload has it: the browser's own copy goes
+  // hyperdownload has it: the browser's own copy goes
   await erase();
 }
 
@@ -287,7 +287,7 @@ async function decide(item) {
 if (HAS_DETERMINING)
   chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
     decide(item)
-      .catch((e) => console.debug(`HyperDownload: ${e}`))
+      .catch((e) => console.debug(`hyperdownload: ${e}`))
       .finally(() => {
         // taken downloads are already cancelled and erased; calling suggest() afterwards triggers
         // "Unchecked runtime.lastError: Invalid download ID" in Chromium
@@ -299,7 +299,7 @@ if (HAS_DETERMINING)
     return true;
   });
 
-// ---- the right-click menu: "Download with HyperDownload" on links, images, video and audio
+// ---- the right-click menu: "Download with hyperdownload" on links, images, video and audio
 
 const MENU_ID = "hyperdownload-download";
 
@@ -307,10 +307,10 @@ function createMenu() {
   try {
     chrome.contextMenus.removeAll(() => {
       void chrome.runtime.lastError;
-      chrome.contextMenus.create({ id: MENU_ID, title: "Download with HyperDownload", contexts: ["link", "image", "video", "audio"] }, () => void chrome.runtime.lastError);
+      chrome.contextMenus.create({ id: MENU_ID, title: "Download with hyperdownload", contexts: ["link", "image", "video", "audio"] }, () => void chrome.runtime.lastError);
     });
   } catch (e) {
-    console.debug(`HyperDownload: no menu: ${e}`);
+    console.debug(`hyperdownload: no menu: ${e}`);
   }
 }
 chrome.runtime.onInstalled.addListener(createMenu);
@@ -353,8 +353,8 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   });
   if (!reply.ok) {
     release(held);
-    console.debug(`HyperDownload: ${reply.error}`);
+    console.debug(`hyperdownload: ${reply.error}`);
   }
-  note({ url }, reply.ok ? "taken by HyperDownload (from the menu)" : `not taken from the menu: ${reply.error}`);
+  note({ url }, reply.ok ? "taken by hyperdownload (from the menu)" : `not taken from the menu: ${reply.error}`);
   badge(tabId, reply.ok ? "OK" : "!", reply.ok ? "#1a7f37" : "#c42b1c");
 });

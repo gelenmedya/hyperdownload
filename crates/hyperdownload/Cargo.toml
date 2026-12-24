@@ -1,6 +1,6 @@
 [package]
 name = "hyperdownload"
-description = "HyperDownload, the download manager add-on of rustyfiles"
+description = "hyperdownload, the download manager add-on of rustyfiles"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
