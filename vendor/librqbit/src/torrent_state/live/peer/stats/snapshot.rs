@@ -29,6 +29,8 @@ pub struct PeerStats {
     pub state: &'static str,
     pub conn_kind: Option<ConnectionKind>,
     pub client_name: Option<String>,
+    pub pieces: Option<usize>,
+    pub interested: bool,
 }
 
 impl From<&super::atomic::PeerCountersAtomic> for PeerCounters {
@@ -68,6 +70,9 @@ impl From<&Peer> for PeerStats {
                 PeerState::Live(l) => l.client_name.clone(),
                 _ => None,
             },
+            // Only the per-peer view needs this scan. Keep aggregate stats cheap.
+            pieces: peer.get_live().filter(|l| !l.bitfield.is_empty()).map(|l| l.bitfield.count_ones()),
+            interested: peer.get_live().is_some_and(|l| l.peer_interested),
         }
     }
 }

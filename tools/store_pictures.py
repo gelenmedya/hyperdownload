@@ -30,14 +30,14 @@ shot = Image.new("RGBA", (1280, 800), BG + (255,))
 d = ImageDraw.Draw(shot)
 logo = Image.open(os.path.join(root, "extension", "icons", "128.png")).convert("RGBA").resize((72, 72), Image.LANCZOS)
 shot.alpha_composite(logo, (88, 150))
-d.text((176, 162), "HyperDownload", font=font("seguisb.ttf", 44), fill=INK)
+d.text((176, 162), "hyperdownload", font=font("seguisb.ttf", 44), fill=INK)
 d.text((88, 262), "Your browser's downloads,", font=font("seguisb.ttf", 40), fill=INK)
 d.text((88, 314), "handed to a download manager.", font=font("seguisb.ttf", 40), fill=EMBER)
 y = 404
 for line in ["Many connections per file, pause and resume",
              "Small files and the sites you list stay with the browser",
              "Hold Alt while clicking to let the browser download",
-             "Needs rustyfiles and its HyperDownload add-on",
+             "Needs rustyfiles and its hyperdownload add-on",
              "Free and open source"]:
     d.ellipse([92, y + 11, 100, y + 19], fill=EMBER)
     d.text((116, y), line, font=font("segoeui.ttf", 22), fill=DIM)
@@ -55,8 +55,8 @@ d = ImageDraw.Draw(tile)
 big = Image.open(os.path.join(root, "extension", "icons", "128.png")).convert("RGBA").resize((88, 88), Image.LANCZOS)
 tile.alpha_composite(big, (176, 46))
 f = font("seguisb.ttf", 30)
-w = d.textlength("HyperDownload", font=f)
-d.text(((440 - w) / 2, 150), "HyperDownload", font=f, fill=INK)
+w = d.textlength("hyperdownload", font=f)
+d.text(((440 - w) / 2, 150), "hyperdownload", font=f, fill=INK)
 f2 = font("segoeui.ttf", 16)
 t = "The download manager of rustyfiles"
 w = d.textlength(t, font=f2)

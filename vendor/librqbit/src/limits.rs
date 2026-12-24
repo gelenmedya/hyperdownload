@@ -32,9 +32,19 @@ impl Limit {
     }
 
     async fn acquire(&self, size: NonZeroU32) -> crate::Result<()> {
-        let lim = self.limiter.load().clone();
-        if let Some(rl) = lim.as_ref() {
-            rl.until_n_ready(size).await?;
+        // A block can exceed a low per-second quota. Pay in smaller units instead of dropping the peer.
+        let mut remaining = size.get();
+        while remaining > 0 {
+            let Some(rl) = self.limiter.load_full() else { break };
+            let Some(rate) = self.get() else { break };
+            let part = rate.get().min(remaining);
+            if let Ok(result) = tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                rl.until_n_ready(NonZeroU32::new(part).unwrap()),
+            ).await {
+                // A simultaneous rate change may have replaced the quota.
+                if result.is_ok() { remaining -= part; }
+            }
         }
         Ok(())
     }

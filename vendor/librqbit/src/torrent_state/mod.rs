@@ -40,7 +40,6 @@ use tracing::warn;
 use crate::Session;
 use crate::chunk_tracker::ChunkTracker;
 use crate::file_info::FileInfo;
-use crate::limits::LimitsConfig;
 use crate::session::TorrentId;
 use crate::spawn_utils::BlockingSpawner;
 use crate::storage::BoxStorageFactory;
@@ -115,7 +114,6 @@ pub(crate) struct ManagedTorrentOptions {
     pub peer_max_request_window: Option<usize>,
     pub allow_overwrite: bool,
     pub output_folder: PathBuf,
-    pub ratelimits: LimitsConfig,
     pub initial_peers: Vec<SocketAddr>,
     pub peer_limit: Option<usize>,
     #[cfg(feature = "disable-upload")]
@@ -180,6 +178,8 @@ impl TorrentMetadata {
 // ManagedTorrent contains the current torrent state, which in turn needs access to a bunch
 // of stuff, but it shouldn't access the state.
 pub struct ManagedTorrentShared {
+    // The same budget follows a torrent through pause and resume.
+    pub ratelimits: crate::limits::Limits,
     pub id: TorrentId,
     pub info_hash: Id20,
     pub(crate) spawner: BlockingSpawner,
@@ -522,6 +522,11 @@ impl ManagedTorrent {
 
     pub fn is_paused(&self) -> bool {
         self.locked.read().paused
+    }
+
+    // Admission must wait for a running check, but a check interrupted by Pause needs a restart.
+    pub fn is_checking(&self) -> bool {
+        matches!(&self.locked.read().state, ManagedTorrentState::Initializing(init) if !init.is_pause_requested())
     }
 
     /// Pause the torrent if it's live.
