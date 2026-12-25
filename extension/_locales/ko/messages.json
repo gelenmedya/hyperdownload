@@ -1,0 +1,89 @@
+{
+  "extDescription": {
+    "message": "브라우저 다운로드를 rustyfiles의 다운로드 관리자 hyperdownload로 넘겨 다중 연결, 일시 중지, 다시 시작을 지원해요."
+  },
+  "takeOverDownloads": {
+    "message": "다운로드 넘겨받기"
+  },
+  "leaveSmallerThanMb": {
+    "message": "다음 크기 미만 파일은 브라우저에 맡기기 (MB)"
+  },
+  "excludedSitesLabel": {
+    "message": "브라우저에 맡길 사이트 (한 줄에 하나)"
+  },
+  "altClickHint": {
+    "message": "Alt 키를 누른 채 링크를 클릭하면 브라우저가 직접 다운로드해요."
+  },
+  "lastDownloadsHeading": {
+    "message": "최근 다운로드"
+  },
+  "nothingYet": {
+    "message": "아직 기록이 없어요."
+  },
+  "stateConnected": {
+    "message": "연결됨 · hyperdownload"
+  },
+  "stateConnectedVersion": {
+    "message": "연결됨 · hyperdownload $VERSION$",
+    "placeholders": {
+      "version": {
+        "content": "$1",
+        "example": "0.2.1"
+      }
+    }
+  },
+  "stateNotConnected": {
+    "message": "연결되지 않음: rustyfiles에서 hyperdownload를 설치해 주세요 (설정 › 추가 기능)"
+  },
+  "contextMenuDownload": {
+    "message": "hyperdownload로 다운로드"
+  },
+  "fallbackDownloadName": {
+    "message": "다운로드"
+  },
+  "errorNoAnswer": {
+    "message": "응답 없음"
+  },
+  "logTaken": {
+    "message": "hyperdownload로 받음"
+  },
+  "logTakenFromMenu": {
+    "message": "hyperdownload로 받음 (메뉴)"
+  },
+  "logNotTakenFromMenu": {
+    "message": "받지 못함 (메뉴): $ERROR$",
+    "placeholders": {
+      "error": {
+        "content": "$1",
+        "example": "not running"
+      }
+    }
+  },
+  "logAlreadyDownloading": {
+    "message": "이미 다운로드 중 (중복 클릭)"
+  },
+  "logLeftToBrowser": {
+    "message": "브라우저에 맡김: $REASON$",
+    "placeholders": {
+      "reason": {
+        "content": "$1",
+        "example": "작은 파일"
+      }
+    }
+  },
+  "reasonAltHeld": {
+    "message": "Alt 키 누름"
+  },
+  "reasonSaveAs": {
+    "message": "다른 이름으로 저장 선택"
+  },
+  "reasonExcludedSite": {
+    "message": "제외된 사이트"
+  },
+  "reasonFormPost": {
+    "message": "양식 제출 응답"
+  },
+  "reasonSmallFile": {
+    "message": "작은 파일"
+  }
+}

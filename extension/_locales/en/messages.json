@@ -1,0 +1,112 @@
+{
+  "extDescription": {
+    "message": "Hands your browser's downloads to hyperdownload, the download manager of rustyfiles: many connections, pause and resume.",
+    "description": "Extension description shown in the browser and add-on stores."
+  },
+  "takeOverDownloads": {
+    "message": "Take over downloads",
+    "description": "Popup checkbox label to enable or disable automatic download takeover."
+  },
+  "leaveSmallerThanMb": {
+    "message": "Leave files smaller than (MB) to the browser",
+    "description": "Popup label for the minimum file size threshold in megabytes."
+  },
+  "excludedSitesLabel": {
+    "message": "Sites left to the browser (one per line)",
+    "description": "Popup label above the excluded hostnames textarea."
+  },
+  "altClickHint": {
+    "message": "Hold Alt while clicking a link to let the browser download it.",
+    "description": "Popup hint explaining the Alt-click bypass."
+  },
+  "lastDownloadsHeading": {
+    "message": "Last downloads",
+    "description": "Popup heading above the recent download decisions log."
+  },
+  "nothingYet": {
+    "message": "Nothing yet.",
+    "description": "Placeholder text shown when the recent downloads log is empty."
+  },
+  "stateConnected": {
+    "message": "Connected · hyperdownload",
+    "description": "Connection status when hyperdownload responds without a version string."
+  },
+  "stateConnectedVersion": {
+    "message": "Connected · hyperdownload $VERSION$",
+    "description": "Connection status when hyperdownload responds with its version.",
+    "placeholders": {
+      "version": {
+        "content": "$1",
+        "example": "0.2.1"
+      }
+    }
+  },
+  "stateNotConnected": {
+    "message": "Not connected: install hyperdownload in rustyfiles (Settings › Add-ons)",
+    "description": "Connection status when the native host cannot be reached."
+  },
+  "contextMenuDownload": {
+    "message": "Download with hyperdownload",
+    "description": "Right-click context menu item on links, images, video, and audio."
+  },
+  "fallbackDownloadName": {
+    "message": "download",
+    "description": "Fallback label in the log when neither filename nor hostname is known."
+  },
+  "errorNoAnswer": {
+    "message": "no answer",
+    "description": "Error shown when the native messaging host closes without replying."
+  },
+  "logTaken": {
+    "message": "taken by hyperdownload",
+    "description": "Log entry status when an automatic download was handed to hyperdownload."
+  },
+  "logTakenFromMenu": {
+    "message": "taken by hyperdownload (from the menu)",
+    "description": "Log entry status when a download was sent via the right-click menu."
+  },
+  "logNotTakenFromMenu": {
+    "message": "not taken from the menu: $ERROR$",
+    "description": "Log entry status when sending from the right-click menu failed.",
+    "placeholders": {
+      "error": {
+        "content": "$1",
+        "example": "not running"
+      }
+    }
+  },
+  "logAlreadyDownloading": {
+    "message": "already downloading (same link tapped again)",
+    "description": "Log entry status when a duplicate click on the same link is ignored."
+  },
+  "logLeftToBrowser": {
+    "message": "left to the browser: $REASON$",
+    "description": "Log entry status when a download was left to the browser.",
+    "placeholders": {
+      "reason": {
+        "content": "$1",
+        "example": "small file"
+      }
+    }
+  },
+  "reasonAltHeld": {
+    "message": "Alt was held",
+    "description": "Reason a download stayed in the browser because Alt was held."
+  },
+  "reasonSaveAs": {
+    "message": "Save as picked",
+    "description": "Reason a download stayed in the browser because the user used Save as."
+  },
+  "reasonExcludedSite": {
+    "message": "site left to the browser",
+    "description": "Reason a download stayed in the browser because its site is excluded."
+  },
+  "reasonFormPost": {
+    "message": "it answered a form",
+    "description": "Reason a download stayed in the browser because it responded to a POST form."
+  },
+  "reasonSmallFile": {
+    "message": "small file",
+    "description": "Reason a download stayed in the browser because it is below the minimum size."
+  }
+}

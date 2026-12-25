@@ -1,5 +1,14 @@
 const DEFAULTS = { enabled: true, minMb: 1, excluded: [] };
 const $ = (id) => document.getElementById(id);
+const t = (key, subs, fallback = "") => (chrome.i18n && chrome.i18n.getMessage(key, subs)) || fallback;
+
+if (chrome.i18n && chrome.i18n.getUILanguage) {
+  document.documentElement.lang = chrome.i18n.getUILanguage().replace(/_/g, "-");
+}
+for (const el of document.querySelectorAll("[data-i18n]")) {
+  const text = t(el.dataset.i18n);
+  if (text) el.textContent = text;
+}
 
 chrome.storage.sync.get(DEFAULTS).then((s) => {
   $("enabled").checked = s.enabled;
@@ -17,14 +26,14 @@ $("excluded").addEventListener("change", (e) =>
 chrome.storage.local.get({ log: [] }).then(({ log }) => {
   const box = $("log");
   if (!log.length) {
-    box.textContent = "Nothing yet.";
+    box.textContent = t("nothingYet", undefined, "Nothing yet.");
     return;
   }
   for (const e of log) {
     const row = document.createElement("div");
     // Older versions saved the display name in the log. Keep file names and paths as they were.
     const message = String(e.what).replace(/(taken by |: )hyperdownload\b/gi, "$1hyperdownload");
-    if (message.startsWith("taken")) row.className = "taken";
+    if (e.taken === true || (e.taken === undefined && message.startsWith("taken"))) row.className = "taken";
     row.title = `${e.name}\n${e.site}\n${message}\n${new Date(e.at).toLocaleString()}`;
     row.append(`${e.name} `);
     const what = document.createElement("span");
@@ -37,10 +46,12 @@ chrome.storage.local.get({ log: [] }).then(({ log }) => {
 chrome.runtime.sendMessage({ ping: true }).then((r) => {
   const el = $("state");
   if (r && r.ok) {
-    el.textContent = `Connected · hyperdownload ${r.version || ""}`.trim();
+    el.textContent = r.version
+      ? t("stateConnectedVersion", [r.version], `Connected · hyperdownload ${r.version}`)
+      : t("stateConnected", undefined, "Connected · hyperdownload");
     el.className = "state ok";
   } else {
-    el.textContent = "Not connected: install hyperdownload in rustyfiles (Settings › Add-ons)";
+    el.textContent = t("stateNotConnected", undefined, "Not connected: install hyperdownload in rustyfiles (Settings › Add-ons)");
     el.className = "state bad";
   }
 });
