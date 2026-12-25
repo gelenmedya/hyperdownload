@@ -10,7 +10,7 @@ use anyhow::Context;
 
 use rand::{RngExt, seq::IteratorRandom};
 use size_format::SizeFormatterBinary as SF;
-use tracing::{info, trace, warn};
+use tracing::{debug, info, trace, warn};
 
 use crate::{
     api::TorrentIdOrHash,
@@ -286,6 +286,12 @@ impl TorrentStateInitializing {
                                 now.elapsed()
                             );
                         }
+                    }
+                    if !fi.attrs.padding
+                        && chunk_tracker.is_file_finished(fi)
+                        && let Err(e) = self.files.on_file_completed(idx)
+                    {
+                        debug!(id=?self.shared.id, file=idx, "file storage errored in on_file_completed(): {e:#}");
                     }
                 }
                 Ok::<_, anyhow::Error>(())

@@ -20,3 +20,8 @@ desteklenmiyor" hatası kaldırıldı (yalnızca trace). Window kipinde `WindowS
 
 Yama 3c: `restore_paused` açıkken geri yüklenen torrent'in kayıtlı `output_folder`ı atılır (None); yol oturumun
 varsayılan klasöründen yeniden türetilir (iOS kapsayıcı UUID'si kurulumda değişir, mutlak yol bayatlar).
+
+hyperdownload patch (#41): a complete file is reopened read-only, so that Windows can start it while it is seeded.
+`TorrentStorage::on_file_completed(file_id)` (storage/mod.rs, forwarded by the middlewares) is called from
+torrent_state/live/mod.rs after a file's last piece and from torrent_state/initializing.rs for files that were complete
+already; storage/filesystem/ (fs.rs, opened_file.rs) reopens the file, and opens it for writing again if a write still comes.

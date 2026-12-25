@@ -865,7 +865,6 @@ impl TorrentStateLive {
         let locked = &mut **g;
         let pieces = locked.get_pieces_mut()?;
 
-        // if we have all the pieces of the file, reopen it read only
         for (idx, file_info) in self
             .metadata
             .file_infos
@@ -886,6 +885,20 @@ impl TorrentStateLive {
         }
 
         let chunks = locked.get_chunks()?;
+        // if we have all the pieces of a file, the storage can reopen it read only
+        let completed_files: Vec<usize> = self
+            .metadata
+            .file_infos
+            .iter()
+            .enumerate()
+            .filter(|(_, fi)| {
+                !fi.attrs.padding
+                    && fi.piece_range.contains(&id.get())
+                    && chunks.is_file_finished(fi)
+            })
+            .map(|(idx, _)| idx)
+            .collect();
+        let mut disconnect_full_peers = false;
         if chunks.is_finished() {
             if chunks.get_selected_pieces()[id.get_usize()] {
                 locked.try_flush_bitv(&self.shared, false);
@@ -893,12 +906,18 @@ impl TorrentStateLive {
             }
             self.finished_notify.notify_waiters();
 
-            if !self.has_active_streams_unfinished_files(locked) {
-                // prevent deadlocks.
-                drop(g);
-                // There is not point being connected to peers that have all the torrent, when
-                // we don't need anything from them, and they don't need anything from us.
-                self.disconnect_all_peers_that_have_full_torrent();
+            disconnect_full_peers = !self.has_active_streams_unfinished_files(locked);
+        }
+        // prevent deadlocks, and don't hold the state while files are opened.
+        drop(g);
+        if disconnect_full_peers {
+            // There is not point being connected to peers that have all the torrent, when
+            // we don't need anything from them, and they don't need anything from us.
+            self.disconnect_all_peers_that_have_full_torrent();
+        }
+        for file_id in completed_files {
+            if let Err(e) = self.files.on_file_completed(file_id) {
+                debug!(file_id, "file storage errored in on_file_completed(): {e:#}");
             }
         }
         Ok(())

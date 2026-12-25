@@ -1,5 +1,5 @@
 use std::{
-    fs::File,
+    fs::{File, OpenOptions},
     io::IoSlice,
     ops::{Deref, DerefMut},
     path::PathBuf,
@@ -135,8 +135,24 @@ struct OpenedFileLocked {
     #[allow(unused)]
     path: PathBuf,
     fd: Option<File>,
+    read_only: bool,
     #[cfg(windows)]
     tried_marking_sparse: bool,
+}
+
+impl OpenedFileLocked {
+    fn make_writable(&mut self) -> anyhow::Result<()> {
+        if self.read_only {
+            let f = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&self.path)
+                .with_context(|| format!("error reopening {:?} in read/write mode", self.path))?;
+            self.fd = Some(f);
+            self.read_only = false;
+        }
+        Ok(())
+    }
 }
 
 impl Deref for OpenedFileLocked {
@@ -164,6 +180,7 @@ impl OpenedFile {
             file: RwLock::new(OpenedFileLocked {
                 path,
                 fd: Some(f),
+                read_only: false,
                 #[cfg(windows)]
                 tried_marking_sparse: false,
             }),
@@ -189,6 +206,41 @@ impl OpenedFile {
             .ok_or(Error::FsFileIsNone)
     }
 
+    /// hyperdownload patch: a complete file is only read from now on, so it must not stay open
+    /// for writing. Windows refuses to start a program that another process holds open for
+    /// writing, so a finished .exe could not be run while it was seeded (hyperdownload #41).
+    pub fn reopen_read_only(&self) -> anyhow::Result<()> {
+        let mut g = self.file.write();
+        if g.read_only || g.fd.is_none() {
+            return Ok(());
+        }
+        let f = File::open(&g.path)
+            .with_context(|| format!("error reopening {:?} in read-only mode", g.path))?;
+        g.fd = Some(f);
+        g.read_only = true;
+        Ok(())
+    }
+
+    /// The file for writing. One that was reopened read-only is opened for writing again: a write
+    /// error stops the whole torrent, and a late duplicate chunk must not do that.
+    #[cfg(not(windows))]
+    pub fn lock_for_write(&self) -> anyhow::Result<impl Deref<Target = File>> {
+        {
+            let g = self.file.read();
+            if !g.read_only {
+                return Ok(RwLockReadGuard::try_map(g, |f| f.fd.as_ref())
+                    .ok()
+                    .ok_or(Error::FsFileIsNone)?);
+            }
+        }
+        let mut g = self.file.write();
+        g.make_writable()?;
+        let g = RwLockWriteGuard::downgrade(g);
+        Ok(RwLockReadGuard::try_map(g, |f| f.fd.as_ref())
+            .ok()
+            .ok_or(Error::FsFileIsNone)?)
+    }
+
     #[allow(dead_code)]
     pub fn lock_write(&self) -> crate::Result<impl DerefMut<Target = File>> {
         RwLockWriteGuard::try_map(self.file.write(), |f| f.as_mut())
@@ -196,25 +248,31 @@ impl OpenedFile {
             .ok_or(Error::FsFileIsNone)
     }
 
+    /// The file for writing, marked sparse before the first write. One that was reopened read-only
+    /// is opened for writing again: a write error stops the whole torrent, and a late duplicate
+    /// chunk must not do that.
     #[cfg(windows)]
-    pub fn try_mark_sparse(&self) -> crate::Result<impl Deref<Target = File>> {
+    pub fn lock_for_write(&self) -> anyhow::Result<impl Deref<Target = File>> {
         {
             let g = self.file.read();
-            if g.tried_marking_sparse {
-                return RwLockReadGuard::try_map(g, |f| f.fd.as_ref())
+            if g.tried_marking_sparse && !g.read_only {
+                return Ok(RwLockReadGuard::try_map(g, |f| f.fd.as_ref())
                     .ok()
-                    .ok_or(Error::FsFileIsNone);
+                    .ok_or(Error::FsFileIsNone)?);
             }
         }
         let mut g = self.file.write();
+        g.make_writable()?;
         if !g.tried_marking_sparse {
             g.tried_marking_sparse = true;
             let f = g.fd.as_ref().ok_or(Error::FsFileIsNone)?;
             let marked = super::sparse::mark_file_sparse(f);
             tracing::debug!(path=?g.path, marked, "marking sparse");
         }
-        let g = parking_lot::RwLockWriteGuard::downgrade(g);
-        Ok(RwLockReadGuard::try_map(g, |f| f.fd.as_ref()).ok().unwrap())
+        let g = RwLockWriteGuard::downgrade(g);
+        Ok(RwLockReadGuard::try_map(g, |f| f.fd.as_ref())
+            .ok()
+            .ok_or(Error::FsFileIsNone)?)
     }
 }
 
@@ -226,7 +284,64 @@ mod tests {
     use peer_binary_protocol::DoubleBufHelper;
     use tempfile::TempDir;
 
-    use crate::storage::filesystem::opened_file::OurFileExt;
+    use crate::storage::filesystem::opened_file::{OpenedFile, OurFileExt};
+
+    fn opened(path: &std::path::Path) -> OpenedFile {
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        OpenedFile::new(path.to_owned(), f)
+    }
+
+    // What Windows does to start a program: open it while nobody else may be writing to it.
+    #[cfg(windows)]
+    #[test]
+    fn a_complete_file_can_be_started_while_it_is_seeded() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let start = |p: &std::path::Path| {
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .open(p)
+        };
+
+        let td = TempDir::with_prefix("complete_file").unwrap();
+        let path = td.path().join("setup.exe");
+        let file = opened(&path);
+        file.lock_for_write()
+            .unwrap()
+            .pwrite_all(0, b"abc")
+            .unwrap();
+        assert_eq!(start(&path).unwrap_err().raw_os_error(), Some(32));
+
+        file.reopen_read_only().unwrap();
+        start(&path).unwrap();
+        let mut buf = [0u8; 3];
+        file.lock_read().unwrap().pread_exact(0, &mut buf).unwrap();
+        assert_eq!(&buf, b"abc");
+    }
+
+    #[test]
+    fn a_read_only_file_is_opened_again_for_a_late_write() {
+        let td = TempDir::with_prefix("late_write").unwrap();
+        let file = opened(&td.path().join("file"));
+        file.lock_for_write()
+            .unwrap()
+            .pwrite_all(0, b"abc")
+            .unwrap();
+        file.reopen_read_only().unwrap();
+        assert!(file.lock_read().unwrap().pwrite_all(0, b"x").is_err());
+
+        file.lock_for_write().unwrap().pwrite_all(1, b"X").unwrap();
+        let mut buf = [0u8; 3];
+        file.lock_read().unwrap().pread_exact(0, &mut buf).unwrap();
+        assert_eq!(&buf, b"aXc");
+    }
 
     // Writes every split of a random buffer at `offset` with `write`, and checks the file
     // holds exactly those bytes there.
