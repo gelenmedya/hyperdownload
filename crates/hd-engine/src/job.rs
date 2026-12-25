@@ -4,8 +4,8 @@
 use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -99,6 +99,44 @@ struct Shared {
     changed: Condvar,
     pause: AtomicBool,
     cancel: AtomicBool,
+    /// The run the book belongs to. A pause or a cancel does not wait for a connection that hangs (a read gives up after 30 s,
+    /// issue 42): it goes on to the next run, and a worker of an earlier one touches neither the book nor the file any more.
+    run: AtomicU64,
+    /// Held shared while a worker writes, so that no run is left in the middle of a write.
+    writing: RwLock<()>,
+}
+
+impl Shared {
+    fn new(req: Request) -> Shared {
+        Shared {
+            global: Default::default(),
+            limit: crate::Limit::new(0),
+            book: Mutex::new(Book::new(req.url.clone())),
+            req,
+            changed: Condvar::new(),
+            pause: AtomicBool::new(false),
+            cancel: AtomicBool::new(false),
+            run: AtomicU64::new(0),
+            writing: RwLock::new(()),
+        }
+    }
+
+    fn stopped(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst) || self.pause.load(Ordering::SeqCst)
+    }
+
+    /// The book, for a worker of `run`: none once that run was left.
+    fn book_of(&self, run: u64) -> Option<MutexGuard<'_, Book>> {
+        let b = self.book.lock().unwrap();
+        (self.run.load(Ordering::SeqCst) == run).then_some(b)
+    }
+
+    /// Leaves the workers of this run behind: what they still get is thrown away.
+    fn leave_run(&self) {
+        let _writing = self.writing.write().unwrap();
+        let _book = self.book.lock().unwrap();
+        self.run.fetch_add(1, Ordering::SeqCst);
+    }
 }
 
 /// A running (or paused, or finished) download. Clones steer the same download.
@@ -110,6 +148,10 @@ pub struct Download {
 /// After this many tries in a row that brought nothing the download fails.
 const MAX_FRUITLESS: u32 = 6;
 const BUF: usize = 256 * 1024;
+/// How long a pause or a cancel waits for the connections to end by themselves.
+const LEAVE_AFTER: Duration = Duration::from_millis(500);
+/// How often something that waits for the network looks whether it was paused or cancelled.
+const LOOK_EVERY: Duration = Duration::from_millis(100);
 
 impl Download {
     /// A new paused job has no partial file and must not contact the server until Resume.
@@ -181,11 +223,7 @@ impl Download {
     }
 
     fn new(req: Request) -> Download {
-        let url = req.url.clone();
-        Download { shared: Arc::new(Shared {
-            global: Default::default(), limit: crate::Limit::new(0),
-            req, book: Mutex::new(Book::new(url)), changed: Condvar::new(), pause: AtomicBool::new(false), cancel: AtomicBool::new(false)
-        }) }
+        Download { shared: Arc::new(Shared::new(req)) }
     }
 
     /// Attach the shared budget before the first resume. Later changes use the same handle.
@@ -454,7 +492,8 @@ fn probe_with_fallback(shared: &Arc<Shared>, agent: &ureq::Agent, rewrite: impl 
     let mut retried_403 = false;
     loop {
         let url = shared.book.lock().unwrap().url.clone();
-        match net::probe(agent, &for_url(req, &url)) {
+        let Some(looked) = probe_or_stop(shared, agent, for_url(req, &url)) else { return Err(stop_early(shared)) };
+        match looked {
             Ok(p) => return Ok(p),
             // refused: once more from the address the browser's own download had reached (a link only a browser may follow, or
             // one it has used up), or from the pasted URL when the rewritten one was refused, without the cookies when that is another site
@@ -468,7 +507,7 @@ fn probe_with_fallback(shared: &Arc<Shared>, agent: &ureq::Agent, rewrite: impl 
             Err(Fail::Refused(403)) if !retried_403 => {
                 retried_403 = true;
                 if rest(shared, 2) {
-                    return Err(stop_phase(shared, None));
+                    return Err(stop_early(shared));
                 }
                 continue;
             }
@@ -494,17 +533,42 @@ fn probe_with_fallback(shared: &Arc<Shared>, agent: &ureq::Agent, rewrite: impl 
                     return Err(Phase::Failed(e));
                 }
                 if rest(shared, tries) {
-                    return Err(stop_phase(shared, None));
+                    return Err(stop_early(shared));
                 }
             }
         }
     }
 }
 
+/// The first look on a thread of its own, so that a pause or a cancel does not wait for a server that does not answer: none when
+/// one came first (the answer is then thrown away).
+fn probe_or_stop(shared: &Shared, agent: &ureq::Agent, req: Request) -> Option<Result<net::Probe, Fail>> {
+    let (tx, rx) = mpsc::channel();
+    let agent = agent.clone();
+    thread::spawn(move || {
+        let _ = tx.send(net::probe(&agent, &req));
+    });
+    loop {
+        match rx.recv_timeout(LOOK_EVERY) {
+            Ok(looked) => return Some(looked),
+            Err(mpsc::RecvTimeoutError::Timeout) if shared.stopped() => return None,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Some(Err(Fail::Again("the first look at the file ended early".into()))),
+        }
+    }
+}
+
+/// Paused, or cancelled, before the file was opened: a cancel still removes what an earlier run left of it.
+fn stop_early(shared: &Shared) -> Phase {
+    let target = shared.book.lock().unwrap().target.clone();
+    stop_phase(shared, target.as_deref())
+}
+
 fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
     let agent = net::agent();
     let req = &shared.req;
-    let stopped = || shared.cancel.load(Ordering::SeqCst) || shared.pause.load(Ordering::SeqCst);
+    let run = shared.run.load(Ordering::SeqCst);
+    let stopped = || shared.stopped();
 
     // ---- the first look
     let mut probe = match probe_with_fallback(shared, &agent, gdrive_download_url) {
@@ -553,7 +617,23 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
     if !probe.ranges {
         let Some(mut body) = probe.body else { return Phase::Failed("the server sent no file".into()) };
         shared.book.lock().unwrap().workers = 1;
-        let mut buf = vec![0u8; BUF];
+        // read on a thread of its own: a pause or a cancel does not wait for a stream that hangs
+        let (tx, rx) = mpsc::sync_channel::<std::io::Result<Vec<u8>>>(0);
+        let sh = shared.clone();
+        thread::spawn(move || {
+            loop {
+                let global = sh.global.get_or_init(|| crate::Limit::new(0));
+                let mut buf = vec![0u8; net::read_size(BUF, global, &sh.limit)];
+                let got = body.read(&mut buf).map(|n| {
+                    buf.truncate(n);
+                    buf
+                });
+                let more = got.as_ref().is_ok_and(|b| !b.is_empty());
+                if tx.send(got).is_err() || !more {
+                    break;
+                }
+            }
+        });
         let mut at = 0u64;
         let mut meter = Meter::new();
         loop {
@@ -563,15 +643,19 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
                 return stop_phase(shared, Some(&target));
             }
             let global = shared.global.get_or_init(|| crate::Limit::new(0));
-            let room = net::read_size(buf.len(), global, &shared.limit);
-            match body.read(&mut buf[..room]) {
-                Ok(0) => break,
-                Ok(n) => {
-                    if !global.charge(&shared.limit, n, stopped) { continue; }
-                    if let Err(e) = write_at(&file, &buf[..n], at) {
+            let got = match rx.recv_timeout(LOOK_EVERY) {
+                Ok(got) => got,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => Err(std::io::ErrorKind::UnexpectedEof.into()),
+            };
+            match got {
+                Ok(buf) if buf.is_empty() => break,
+                Ok(buf) => {
+                    if !global.charge(&shared.limit, buf.len(), stopped) { continue; }
+                    if let Err(e) = write_at(&file, &buf, at) {
                         return Phase::Failed(e.to_string());
                     }
-                    at += n as u64;
+                    at += buf.len() as u64;
                     let mut b = shared.book.lock().unwrap();
                     b.streamed = at;
                     b.speed = meter.add(at);
@@ -617,11 +701,12 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
     for i in 0..n {
         let (shared, file, agent) = (shared.clone(), file.clone(), agent.clone());
         let stream = if i == 0 && claimed_zero { initial.take().map(|r| (0usize, r)) } else { None };
-        handles.push(thread::spawn(move || work(&shared, &file, &agent, stream)));
+        handles.push(thread::spawn(move || work(&shared, run, &file, &agent, stream)));
     }
     // the books: the speed, the state on the disk now and then
     let mut meter = Meter::new();
     let mut saved_at = Instant::now();
+    let mut stopped_at: Option<Instant> = None;
     loop {
         let (finished, done, saved, speed, workers, left, capped) = {
             let b = shared.book.lock().unwrap();
@@ -640,7 +725,7 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
         {
             let (sh, file, agent) = (shared.clone(), file.clone(), agent.clone());
             shared.book.lock().unwrap().workers += 1;
-            handles.push(thread::spawn(move || work(&sh, &file, &agent, None)));
+            handles.push(thread::spawn(move || work(&sh, run, &file, &agent, None)));
         }
         if saved_at.elapsed() >= Duration::from_secs(2) {
             if let Some(s) = saved {
@@ -649,6 +734,12 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
             saved_at = Instant::now();
         }
         if finished {
+            break;
+        }
+        // (they hang in a read, a connect or an answer that does not come: not waited for)
+        if stopped() && stopped_at.get_or_insert_with(Instant::now).elapsed() >= LEAVE_AFTER {
+            shared.leave_run();
+            handles.clear();
             break;
         }
     }
@@ -732,8 +823,9 @@ fn finish(shared: &Shared, file: Arc<File>, target: &Path) -> Phase {
 }
 
 /// A worker: takes a piece (a free one, else half of the biggest), fetches it, until nothing is left or it is told to stop.
-fn work(shared: &Arc<Shared>, file: &File, agent: &ureq::Agent, initial_claim: Option<(usize, ureq::BodyReader<'static>)>) {
-    let stopped = || shared.cancel.load(Ordering::SeqCst) || shared.pause.load(Ordering::SeqCst);
+/// Its run is over once the leader left it ([`Shared::leave_run`]): it then ends without touching anything.
+fn work(shared: &Arc<Shared>, run: u64, file: &File, agent: &ureq::Agent, initial_claim: Option<(usize, ureq::BodyReader<'static>)>) {
+    let stopped = || shared.stopped() || shared.run.load(Ordering::SeqCst) != run;
     let mut buf = vec![0u8; BUF];
     let (mut claimed_ix, mut initial) = match initial_claim {
         Some((ix, r)) => (Some(ix), Some(r)),
@@ -744,7 +836,7 @@ fn work(shared: &Arc<Shared>, file: &File, agent: &ureq::Agent, initial_claim: O
     'pieces: loop {
         if stopped() {
             if let Some(ix) = claimed_ix.take() {
-                let mut b = shared.book.lock().unwrap();
+                let Some(mut b) = shared.book_of(run) else { return };
                 b.busy[ix] = false;
                 shared.changed.notify_all();
             }
@@ -752,7 +844,7 @@ fn work(shared: &Arc<Shared>, file: &File, agent: &ureq::Agent, initial_claim: O
         }
         // ---- a piece
         let (ix, url, validator, from, to) = {
-            let mut b = shared.book.lock().unwrap();
+            let Some(mut b) = shared.book_of(run) else { return };
             if b.fruitless >= MAX_FRUITLESS {
                 if let Some(ix) = claimed_ix.take() {
                     b.busy[ix] = false;
@@ -788,7 +880,7 @@ fn work(shared: &Arc<Shared>, file: &File, agent: &ureq::Agent, initial_claim: O
             (ix, b.url.clone(), b.validator.clone(), b.pieces[ix].next(), b.pieces[ix].end)
         };
         let release = || {
-            let mut b = shared.book.lock().unwrap();
+            let Some(mut b) = shared.book_of(run) else { return };
             b.busy[ix] = false;
             shared.changed.notify_all();
         };
@@ -806,7 +898,7 @@ fn work(shared: &Arc<Shared>, file: &File, agent: &ureq::Agent, initial_claim: O
                     // probe() already confirmed the URL is valid.
                     let throttle = matches!(f, Fail::Refused(403)) || matches!(f, Fail::Again(ref e) if e.contains("429"));
                     let (shed, tries) = {
-                        let mut b = shared.book.lock().unwrap();
+                        let Some(mut b) = shared.book_of(run) else { return };
                         if throttle && b.workers > 1 {
                             b.capped = true;
                             b.workers -= 1;
@@ -836,7 +928,7 @@ fn work(shared: &Arc<Shared>, file: &File, agent: &ureq::Agent, initial_claim: O
             }
             // (the piece may have been shortened by a worker that took half of it)
             let (at, end) = {
-                let b = shared.book.lock().unwrap();
+                let Some(b) = shared.book_of(run) else { return };
                 (b.pieces[ix].next(), b.pieces[ix].end)
             };
             if at >= end {
@@ -863,15 +955,22 @@ fn work(shared: &Arc<Shared>, file: &File, agent: &ureq::Agent, initial_claim: O
                     if use_initial {
                         initial_at += n as u64;
                     }
-                    if let Err(e) = write_at(file, &buf[..n], at) {
-                        let mut b = shared.book.lock().unwrap();
+                    let written = {
+                        let _writing = shared.writing.read().unwrap();
+                        if shared.run.load(Ordering::SeqCst) != run {
+                            return;
+                        }
+                        write_at(file, &buf[..n], at)
+                    };
+                    if let Err(e) = written {
+                        let Some(mut b) = shared.book_of(run) else { return };
                         b.last_error = Some(e.to_string());
                         b.fruitless = MAX_FRUITLESS;
                         b.busy[ix] = false;
                         shared.changed.notify_all();
                         break 'pieces;
                     }
-                    let mut b = shared.book.lock().unwrap();
+                    let Some(mut b) = shared.book_of(run) else { return };
                     let p = &mut b.pieces[ix];
                     // (the end may have moved while writing: count only up to it)
                     p.done += (n as u64).min(p.end.saturating_sub(p.next()));
@@ -881,7 +980,8 @@ fn work(shared: &Arc<Shared>, file: &File, agent: &ureq::Agent, initial_claim: O
                     if use_initial {
                         initial = None;
                     }
-                    shared.book.lock().unwrap().last_error = Some(e.to_string());
+                    let Some(mut b) = shared.book_of(run) else { return };
+                    b.last_error = Some(e.to_string());
                     break;
                 }
             }
@@ -889,7 +989,7 @@ fn work(shared: &Arc<Shared>, file: &File, agent: &ureq::Agent, initial_claim: O
         release();
     }
     if counted {
-        let mut b = shared.book.lock().unwrap();
+        let Some(mut b) = shared.book_of(run) else { return };
         b.workers = b.workers.saturating_sub(1);
         shared.changed.notify_all();
     }
@@ -1130,14 +1230,7 @@ mod gdrive_tests {
         let (port, seen, handle) = serve_routes(vec![("/direct", 403, b""), ("/orig", 200, b"ok")]);
         let orig = format!("http://127.0.0.1:{port}/orig");
         let direct = format!("http://127.0.0.1:{port}/direct");
-        let shared = Arc::new(Shared {
-            global: Default::default(), limit: crate::Limit::new(0),
-            req: Request { url: orig.clone(), ..Default::default() },
-            book: Mutex::new(Book::new(orig.clone())),
-            changed: Condvar::new(),
-            pause: AtomicBool::new(false),
-            cancel: AtomicBool::new(false),
-        });
+        let shared = Arc::new(Shared::new(Request { url: orig.clone(), ..Default::default() }));
         let agent = net::agent();
         let direct_for_closure = direct.clone();
         let probe = probe_with_fallback(&shared, &agent, move |u| (u == orig).then(|| direct_for_closure.clone())).unwrap();
@@ -1151,14 +1244,7 @@ mod gdrive_tests {
         let (port, seen, handle) = serve_routes(vec![("/direct", 403, b""), ("/orig", 404, b"")]);
         let orig = format!("http://127.0.0.1:{port}/orig");
         let direct = format!("http://127.0.0.1:{port}/direct");
-        let shared = Arc::new(Shared {
-            global: Default::default(), limit: crate::Limit::new(0),
-            req: Request { url: orig.clone(), ..Default::default() },
-            book: Mutex::new(Book::new(orig.clone())),
-            changed: Condvar::new(),
-            pause: AtomicBool::new(false),
-            cancel: AtomicBool::new(false),
-        });
+        let shared = Arc::new(Shared::new(Request { url: orig.clone(), ..Default::default() }));
         let agent = net::agent();
         let direct_for_closure = direct.clone();
         let err = probe_with_fallback(&shared, &agent, move |u| (u == orig).then(|| direct_for_closure.clone())).err().unwrap();

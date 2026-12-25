@@ -23,6 +23,8 @@ struct Rules {
     cut_answers: usize,
     /// Bytes a second for each answer (0: as fast as it goes).
     rate: u64,
+    /// While set, each answer sends this many bytes and then nothing more, with the connection open (0: not even the head).
+    hang_after: Mutex<Option<u64>>,
     /// Answers with this status and nothing else.
     status: Option<u16>,
     /// Answers with 403 once this many answers have already been served (simulates a 1-connection / rate-limited server).
@@ -106,6 +108,11 @@ fn answer(conn: TcpStream, body: &[u8], rules: &Rules, sent: &AtomicU64, answers
     }
     let n = answers.fetch_add(1, Ordering::SeqCst);
     let mut out = conn;
+    let hang_after = *rules.hang_after.lock().unwrap();
+    let hang = || thread::sleep(Duration::from_secs(20));
+    if hang_after == Some(0) {
+        return hang();
+    }
     if let Some(code) = rules.status {
         let _ = write!(out, "HTTP/1.1 {code} No\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
         return;
@@ -148,6 +155,9 @@ fn answer(conn: TcpStream, body: &[u8], rules: &Rules, sent: &AtomicU64, answers
             Some(l) if chunk_end - from > l => from + l,
             _ => chunk_end,
         };
+        if hang_after.is_some_and(|l| at - from >= l) {
+            return hang();
+        }
         if chunk_end <= at {
             // the connection is "lost"
             return;
@@ -331,6 +341,62 @@ fn a_resume_in_the_same_run_and_a_cancel_that_removes_the_unfinished_file() {
     assert_eq!(d.wait().phase, Phase::Cancelled);
     let second = dir.join("r (2).bin");
     assert!(!part_of(&second).exists() && !state_of(&second).exists(), "the cancelled download's files are gone");
+}
+
+/// Issue 42: "it takes effect too late (like 1 minute)".
+#[test]
+fn a_pause_and_a_cancel_do_not_wait_for_connections_that_hang() {
+    let soon = |d: &Download| {
+        let t = Instant::now();
+        let st = d.wait();
+        assert!(t.elapsed() < Duration::from_secs(5), "it took {:?}", t.elapsed());
+        st
+    };
+    let s = serve(6 * MB, Rules { ranges: true, hang_after: Mutex::new(Some(MB as u64 / 2)), ..Default::default() });
+    let dir = folder("hang");
+    let start = |name: &str| Download::start(Request { url: url(&s, name), dir: dir.clone(), connections: 3, ..Default::default() });
+    let until = |d: &Download, done: u64| {
+        let t = Instant::now();
+        while d.status().done < done {
+            assert!(t.elapsed() < Duration::from_secs(15), "no progress");
+            thread::sleep(Duration::from_millis(20));
+        }
+        thread::sleep(Duration::from_millis(200));
+    };
+
+    // in the middle: paused at once, and the rest comes when the server answers again
+    let d = start("h.bin");
+    until(&d, 3 * MB as u64 / 2);
+    d.pause();
+    let st = soon(&d);
+    assert_eq!((st.phase, st.connections), (Phase::Paused, 0));
+    *s.rules.hang_after.lock().unwrap() = None;
+    d.resume();
+    let p = done_path(&d);
+    assert_eq!(std::fs::read(&p).unwrap(), *s.body);
+
+    // cancelled in the middle: its files are gone
+    *s.rules.hang_after.lock().unwrap() = Some(MB as u64 / 2);
+    let d = start("c.bin");
+    until(&d, 3 * MB as u64 / 2);
+    d.cancel();
+    assert_eq!(soon(&d).phase, Phase::Cancelled);
+    let target = dir.join("c.bin");
+    assert!(!part_of(&target).exists() && !state_of(&target).exists());
+
+    // before the first answer
+    *s.rules.hang_after.lock().unwrap() = Some(0);
+    let d = start("f.bin");
+    thread::sleep(Duration::from_millis(300));
+    d.pause();
+    assert_eq!(soon(&d).phase, Phase::Paused);
+
+    // a server without ranges
+    let s = serve(6 * MB, Rules { hang_after: Mutex::new(Some(MB as u64)), ..Default::default() });
+    let d = Download::start(Request { url: url(&s, "n.bin"), dir: dir.clone(), ..Default::default() });
+    until(&d, MB as u64);
+    d.cancel();
+    assert_eq!(soon(&d).phase, Phase::Cancelled);
 }
 
 #[test]
