@@ -88,11 +88,17 @@ pub fn call(port: u16, token: &str, method: &str, mut params: Vec<Value>) -> Res
     }
 }
 
+/// The program that `rpc.json` names, when it is there. One that is too busy to answer in time is there too: it was taken for a
+/// dead one, its `rpc.json` was removed, and from then on nobody found it ("did not start", issue 35).
 fn running(data: &Path) -> Option<(u16, String)> {
     let v: Value = serde_json::from_slice(&std::fs::read(data.join("rpc.json")).ok()?).ok()?;
     let port = u16::try_from(v.get("port")?.as_u64()?).ok()?;
     let token = v.get("token")?.as_str()?.to_string();
-    call(port, &token, "aria2.getVersion", vec![]).ok().map(|_| (port, token))
+    match call(port, &token, "aria2.getVersion", vec![]) {
+        Ok(_) => Some((port, token)),
+        Err(e) if e.starts_with("timeout") => Some((port, token)),
+        Err(_) => None,
+    }
 }
 
 /// The running program, started first when it is not running.

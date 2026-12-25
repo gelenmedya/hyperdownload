@@ -102,8 +102,8 @@ it installs the add-on (by hand: `hyperdownload --register`). While loaded unpac
 
 #### The program's interface
 
-`hyperdownload serve` listens on `127.0.0.1` on a free port and writes the port and a secret to
-`%LOCALAPPDATA%\HyperDownload\rpc.json`. `POST /jsonrpc` takes aria2's JSON-RPC (`aria2.addUri`, `aria2.addTorrent`,
+`hyperdownload serve` listens on `127.0.0.1` on a free port and writes the port and a secret to `rpc.json` in its data folder
+(`--data`; rustyfiles uses `%LOCALAPPDATA%\rustyfiles\hyperdownload`, without it `%LOCALAPPDATA%\HyperDownload`). `POST /jsonrpc` takes aria2's JSON-RPC (`aria2.addUri`, `aria2.addTorrent`,
 `aria2.tellStatus`, `aria2.pause`, `aria2.unpause`, `aria2.remove`, `aria2.changeOption` with `select-file`, ...), with
 `"token:<secret>"` as the first parameter. Requests must use the local server's host and port. If an `Origin` header is present,
 it must match `http://127.0.0.1:<port>` exactly.
