@@ -180,6 +180,12 @@ async function runTaps(name, answer, expect, gap = 0) {
   const big = { id: 1, url: "https://example.com/big.zip", finalUrl: "https://example.com/big.zip", filename: "big.zip", totalBytes: 50 << 20 };
   const small = { id: 2, url: "https://example.com/small.txt", finalUrl: "https://example.com/small.txt", filename: "small.txt", totalBytes: 2000 };
   const results = [];
+  for (const field of ["url", "finalUrl", "referrer"]) {
+    const item = { ...big, [field]: "https://takeout.google.com/download?id=1" };
+    results.push(await run("Takeout stays in the browser via " + field, { holdDelay: 1, item }, { state: "in_progress", said: "undefined" }));
+  }
+  const other = { ...big, url: "https://takeout.google.com.example/big.zip" };
+  results.push(await run("a similar hostname is still taken", { holdDelay: 1, item: other }, { state: "cancelled", said: "taken by hyperdownload" }));
   for (const holdDelay of [1, 80]) {
     const speed = holdDelay === 1 ? "hold first" : "hold lands late";
     results.push(await run(`a big file is taken (${speed})`, { holdDelay, item: big }, { state: "cancelled", said: "taken by hyperdownload" }));
