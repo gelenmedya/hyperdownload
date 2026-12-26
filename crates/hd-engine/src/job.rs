@@ -497,7 +497,7 @@ fn probe_with_fallback(shared: &Arc<Shared>, agent: &ureq::Agent, rewrite: impl 
             Ok(p) => return Ok(p),
             // refused: once more from the address the browser's own download had reached (a link only a browser may follow, or
             // one it has used up), or from the pasted URL when the rewritten one was refused, without the cookies when that is another site
-            Err(Fail::Refused(_)) if fallback.is_some() => {
+            Err(Fail::Refused(_) | Fail::UnexpectedHtml) if fallback.is_some() => {
                 let to = fallback.take().unwrap_or_default();
                 shared.book.lock().unwrap().url = to;
                 continue;
@@ -511,7 +511,7 @@ fn probe_with_fallback(shared: &Arc<Shared>, agent: &ureq::Agent, rewrite: impl 
                 }
                 continue;
             }
-            Err(f @ Fail::Refused(_)) => return Err(Phase::Failed(f.to_string())),
+            Err(f @ (Fail::Refused(_) | Fail::UnexpectedHtml)) => return Err(Phase::Failed(f.to_string())),
             Err(Fail::Again(e)) => {
                 let tries = {
                     let mut b = shared.book.lock().unwrap();

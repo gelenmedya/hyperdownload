@@ -14,6 +14,7 @@ use hd_engine::{Download, Phase, Request, part_of, state_of};
 /// What the test server does.
 #[derive(Default)]
 struct Rules {
+    html: bool,
     ranges: bool,
     /// Sent as the file's name.
     disposition: Option<String>,
@@ -138,6 +139,9 @@ fn answer(conn: TcpStream, body: &[u8], rules: &Rules, sent: &AtomicU64, answers
     }
     if let Some(e) = &etag {
         head.push_str(&format!("ETag: {e}\r\n"));
+    }
+    if rules.html {
+        head.push_str("Content-Type: Text/HTML; charset=utf-8\r\n");
     }
     if let Some(d) = &rules.disposition {
         head.push_str(&format!("Content-Disposition: {d}\r\n"));
@@ -502,4 +506,17 @@ fn a_server_that_refuses_extra_connections_finishes_on_the_first_stream() {
     let p = done_path(&d);
     assert_eq!(std::fs::read(&p).unwrap(), *s.body);
     assert!(!part_of(&p).exists() && !state_of(&p).exists());
+}
+
+#[test]
+fn html_is_not_saved_as_an_archive() {
+    let dir = folder("html");
+    let s = serve(100, Rules { html: true, ..Default::default() });
+    for (path, name) in [("backup.ZIP", None), ("download", Some("backup.tgz".to_string()))] {
+        let d = Download::start(Request { url: url(&s, path), name, dir: dir.clone(), ..Default::default() });
+        assert!(matches!(d.wait().phase, Phase::Failed(e) if e.contains("HTML")));
+    }
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    let d = Download::start(Request { url: url(&s, "page.html"), dir: dir.clone(), ..Default::default() });
+    assert_eq!(done_path(&d), dir.join("page.html"));
 }

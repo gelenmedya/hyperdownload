@@ -190,7 +190,13 @@ function send(msg) {
   });
 }
 
+// Replaying an authenticated Takeout request can return the export page instead of the archive.
+function isTakeout(url) {
+  return hostOf(url).replace(/\.$/, "") === "takeout.google.com";
+}
+
 function eligible(item, s) {
+  if ([item.url, item.finalUrl, item.referrer].some(isTakeout)) return false;
   const url = item.finalUrl || item.url;
   return s.enabled && /^https?:/i.test(url) && item.byExtensionId !== chrome.runtime.id;
 }

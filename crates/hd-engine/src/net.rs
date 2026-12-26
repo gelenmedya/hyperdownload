@@ -43,6 +43,7 @@ pub(crate) struct Probe {
 /// An answer that is not a success.
 #[derive(Debug)]
 pub(crate) enum Fail {
+    UnexpectedHtml,
     /// The server said no (4xx): asking again will not help.
     Refused(u16),
     /// Anything that may pass (a 5xx, a lost connection, a timeout).
@@ -52,6 +53,7 @@ pub(crate) enum Fail {
 impl std::fmt::Display for Fail {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Fail::UnexpectedHtml => f.write_str("received an HTML page instead of an archive. Download it in your signed-in browser"),
             Fail::Refused(code) => write!(f, "the server refused the download (HTTP {code})"),
             Fail::Again(e) => f.write_str(e),
         }
@@ -95,6 +97,17 @@ pub(crate) fn total_of_content_range(v: &str) -> Option<u64> {
     v.rsplit('/').next()?.trim().parse().ok()
 }
 
+fn expects_archive(url: &str, name: Option<&str>) -> bool {
+    let takeout = url.parse::<ureq::http::Uri>().ok().is_some_and(|uri| {
+        uri.host().is_some_and(|h| h.trim_end_matches('.').eq_ignore_ascii_case("takeout.google.com"))
+    });
+    let archive = |n: &str| {
+        let n = n.to_ascii_lowercase();
+        n.ends_with(".zip") || n.ends_with(".tgz") || n.ends_with(".tar.gz")
+    };
+    takeout || name.is_some_and(archive) || crate::names::from_url(url).as_deref().is_some_and(archive)
+}
+
 pub(crate) fn probe(agent: &ureq::Agent, req: &Request) -> Result<Probe, Fail> {
     let resp = get(agent, &req.url, req, Some((0, None)), None)?;
     let status = resp.status().as_u16();
@@ -109,6 +122,13 @@ pub(crate) fn probe(agent: &ureq::Agent, req: &Request) -> Result<Probe, Fail> {
     }
     let url = resp.get_uri().to_string();
     let name = header(&resp, "content-disposition").and_then(|d| crate::names::from_disposition(&d)).or_else(|| crate::names::from_url(&url));
+    // Check both sides of redirects before a 200 body can be saved or a 206 split into pieces.
+    if header(&resp, "content-type").is_some_and(|v| {
+        let mime = v.split(';').next().unwrap_or_default().trim();
+        mime.eq_ignore_ascii_case("text/html") || mime.eq_ignore_ascii_case("application/xhtml+xml")
+    }) && (expects_archive(&req.url, req.name.as_deref()) || expects_archive(&url, name.as_deref())) {
+        return Err(Fail::UnexpectedHtml);
+    }
     // RFC 9110 §13.1.5: If-Range accepts only a strong quoted entity-tag ("...") or an HTTP-date.
     // Some servers (e.g. Dropbox) send an unquoted ETag; sending it in If-Range causes 403.
     let validator = header(&resp, "etag")
@@ -154,4 +174,10 @@ mod tests {
         assert_eq!(super::total_of_content_range("bytes 0-0/12345"), Some(12345));
         assert_eq!(super::total_of_content_range("bytes 0-99/*"), None);
     }
+}
+
+#[test]
+fn takeout_links_need_no_filename() {
+    assert!(expects_archive("https://takeout.google.com/download?id=1", None));
+    assert!(!expects_archive("https://takeout.google.com.example/page", None));
 }
