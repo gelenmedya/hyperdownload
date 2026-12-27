@@ -1435,3 +1435,21 @@ mod gdrive_tests {
         assert_eq!(*seen.lock().unwrap(), vec!["/direct", "/orig"]);
     }
 }
+
+#[cfg(all(test, windows))]
+mod sparse_tests {
+    /// The end of a big sparse file is written without the zeros before it: the file takes next to nothing on the disk.
+    #[test]
+    fn a_new_part_file_is_sparse() {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
+        let p = std::env::temp_dir().join(format!("hd-sparse-{}", std::process::id()));
+        let f = std::fs::File::create(&p).unwrap();
+        super::mark_sparse(&f);
+        f.set_len(1 << 30).unwrap();
+        super::write_at(&f, b"end", (1 << 30) - 3).unwrap();
+        assert!(f.metadata().unwrap().file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE != 0);
+        drop(f);
+        let _ = std::fs::remove_file(&p);
+    }
+}
