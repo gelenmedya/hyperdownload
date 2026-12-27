@@ -91,7 +91,6 @@ async fn state(State(e): St) -> impl IntoResponse {
         "settings": e.settings(),
         "download_dir_fallback": e.download_dir_fallback(),
         "disk": e.disk(),
-        "restart_needed": e.restart_needed.load(std::sync::atomic::Ordering::Relaxed),
         "players": [],
         "rust_audio": crate::audio::RUST_AUDIO_CODECS,
         "version": env!("CARGO_PKG_VERSION"),

@@ -29,6 +29,10 @@ struct Rules {
     status: Option<u16>,
     /// Answers with 403 once this many answers have already been served (simulates a 1-connection / rate-limited server).
     refuse_after: Option<usize>,
+    /// While set the server is away: a connection is closed without an answer, and a running answer is cut.
+    away: AtomicBool,
+    /// Answers after this many send their head and then close.
+    only_heads_after: Option<usize>,
 }
 
 struct Server {
@@ -108,6 +112,9 @@ fn answer(conn: TcpStream, body: &[u8], rules: &Rules, sent: &AtomicU64, answers
     }
     let n = answers.fetch_add(1, Ordering::SeqCst);
     let mut out = conn;
+    if rules.away.load(Ordering::SeqCst) {
+        return;
+    }
     let hang_after = *rules.hang_after.lock().unwrap();
     let hang = || thread::sleep(Duration::from_secs(20));
     if hang_after == Some(0) {
@@ -146,6 +153,9 @@ fn answer(conn: TcpStream, body: &[u8], rules: &Rules, sent: &AtomicU64, answers
     if out.write_all(head.as_bytes()).is_err() {
         return;
     }
+    if rules.only_heads_after.is_some_and(|limit| n >= limit) {
+        return;
+    }
     let mut at = from;
     let started = Instant::now();
     let limit = if n < rules.cut_answers { rules.cut_after } else { None };
@@ -157,6 +167,9 @@ fn answer(conn: TcpStream, body: &[u8], rules: &Rules, sent: &AtomicU64, answers
         };
         if hang_after.is_some_and(|l| at - from >= l) {
             return hang();
+        }
+        if rules.away.load(Ordering::SeqCst) {
+            return;
         }
         if chunk_end <= at {
             // the connection is "lost"
@@ -274,6 +287,34 @@ fn lost_connections_are_asked_for_again_from_where_they_stopped() {
     assert!(s.sent.load(Ordering::SeqCst) < 6 * MB as u64 + 6 * 300 * 1024 + MB as u64, "sent {}", s.sent.load(Ordering::SeqCst));
 }
 
+/// Four connections losing the same server at once counted as four of the six tries: the download failed though the server was back.
+#[test]
+fn a_server_that_is_away_for_a_moment_does_not_end_the_download() {
+    let s = serve(8 * MB, Rules { ranges: true, rate: MB as u64 / 2, ..Default::default() });
+    let d = Download::start(Request { url: url(&s, "away.bin"), dir: folder("away"), connections: 8, ..Default::default() });
+    while d.status().done < MB as u64 {
+        thread::sleep(Duration::from_millis(20));
+    }
+    s.rules.away.store(true, Ordering::SeqCst);
+    thread::sleep(Duration::from_secs(4));
+    s.rules.away.store(false, Ordering::SeqCst);
+    assert_eq!(std::fs::read(done_path(&d)).unwrap(), *s.body);
+}
+
+/// A server that closes after the head of each answer was asked again without a pause, for ever.
+#[test]
+fn a_server_that_sends_only_heads_is_not_asked_without_end() {
+    let s = serve(8 * MB, Rules { ranges: true, only_heads_after: Some(0), ..Default::default() });
+    let d = Download::start(Request { url: url(&s, "heads.bin"), dir: folder("heads"), connections: 4, ..Default::default() });
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(40) && !matches!(d.phase(), Phase::Failed(_)) {
+        thread::sleep(Duration::from_millis(50));
+    }
+    let answers = s.answers.load(Ordering::SeqCst);
+    assert!(matches!(d.phase(), Phase::Failed(_)), "{:?}", d.phase());
+    assert!(answers < 60, "asked {answers} times");
+}
+
 #[test]
 fn a_pause_keeps_what_came_and_a_restart_goes_on_from_it() {
     // 8 MB at 4 MB/s a connection: long enough to pause in the middle
@@ -316,7 +357,34 @@ fn a_file_changed_on_the_server_meanwhile_starts_again() {
     let target = dir.join("c.bin");
     let again = Download::continue_from(&state_of(&target), Request::default()).unwrap();
     let p = done_path(&again);
+    assert_eq!(p, target, "it keeps its name");
     assert_eq!(std::fs::read(&p).unwrap(), *s.body);
+    assert!(!part_of(&target).exists() && !state_of(&target).exists(), "the old unfinished file is gone");
+}
+
+#[test]
+fn a_download_without_ranges_leaves_no_unfinished_file_and_touches_no_other() {
+    let s = serve(4 * MB, Rules { rate: 2 * MB as u64, ..Default::default() });
+    let dir = folder("noranges-paused");
+    let target = dir.join("n.bin");
+    let start = || Download::start(Request { url: url(&s, "n.bin"), dir: dir.clone(), ..Default::default() });
+    let under_way = |d: &Download| {
+        while d.status().done < MB as u64 / 2 {
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let first = start();
+    under_way(&first);
+    first.pause();
+    assert_eq!(first.wait().phase, Phase::Paused);
+    assert!(!part_of(&target).exists());
+    // another download takes the name meanwhile: neither the first one's cancel nor its resume may remove that file
+    let second = start();
+    under_way(&second);
+    first.cancel();
+    assert!(part_of(&target).exists());
+    assert_eq!(done_path(&second), target);
+    assert_eq!(std::fs::read(&target).unwrap(), *s.body);
 }
 
 #[test]
@@ -397,6 +465,32 @@ fn a_pause_and_a_cancel_do_not_wait_for_connections_that_hang() {
     until(&d, MB as u64);
     d.cancel();
     assert_eq!(soon(&d).phase, Phase::Cancelled);
+}
+
+/// A resume that came while the pause was still stopping the connections was dropped, and the download stayed paused.
+#[test]
+fn a_resume_right_after_a_pause_is_not_lost() {
+    let s = serve(4 * MB, Rules { ranges: true, hang_after: Mutex::new(Some(MB as u64 / 4)), ..Default::default() });
+    let d = Download::start(Request { url: url(&s, "again.bin"), dir: folder("again"), connections: 2, ..Default::default() });
+    while d.status().done < MB as u64 / 2 {
+        thread::sleep(Duration::from_millis(20));
+    }
+    *s.rules.hang_after.lock().unwrap() = None;
+    d.pause();
+    assert!(d.can_resume());
+    d.resume();
+    assert_eq!(std::fs::read(done_path(&d)).unwrap(), *s.body);
+
+    // paused, resumed and paused again: the last word counts
+    let s = serve(4 * MB, Rules { ranges: true, rate: MB as u64 / 2, ..Default::default() });
+    let d = Download::start(Request { url: url(&s, "last.bin"), dir: folder("last-word"), connections: 2, ..Default::default() });
+    while d.status().done < MB as u64 / 4 {
+        thread::sleep(Duration::from_millis(20));
+    }
+    d.pause();
+    d.resume();
+    d.pause();
+    assert_eq!(d.wait().phase, Phase::Paused);
 }
 
 #[test]

@@ -31,10 +31,8 @@ impl Queue {
 
     fn save(&mut self, data: &Path) {
         if !self.dirty { return; }
-        let tmp = data.join("queue.json.tmp");
         if let Ok(bytes) = serde_json::to_vec(self)
-            && std::fs::write(&tmp, bytes).is_ok()
-            && std::fs::rename(tmp, data.join("queue.json")).is_ok() {
+            && hd_torrent::history::write_atomic(&data.join("queue.json"), &bytes).is_ok() {
             self.dirty = false;
         }
     }

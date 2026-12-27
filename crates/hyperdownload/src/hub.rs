@@ -151,7 +151,11 @@ impl Hub {
     /// The HTTP downloads of the last run: the unfinished ones paused (from their state beside the file), the rest as they ended.
     fn restore(&self) {
         let Ok(bytes) = std::fs::read(self.jobs_file()) else { return };
-        let Ok(list) = serde_json::from_slice::<Vec<Listed>>(&bytes) else { return };
+        let Ok(list) = serde_json::from_slice::<Vec<Listed>>(&bytes) else {
+            // (kept aside: the next save would write an empty list over it)
+            let _ = std::fs::rename(self.jobs_file(), self.data.join("jobs.json.bad"));
+            return;
+        };
         let mut top = 0;
         for l in list {
             top = top.max(l.gid);
@@ -219,8 +223,7 @@ impl Hub {
             if !needs_writing(&saved, &bytes) {
                 return;
             }
-            let tmp = self.data.join("jobs.json.tmp");
-            if std::fs::write(&tmp, &bytes).is_ok() && std::fs::rename(&tmp, self.jobs_file()).is_ok() {
+            if hd_torrent::history::write_atomic(&self.jobs_file(), &bytes).is_ok() {
                 *saved = bytes;
             }
         }

@@ -201,7 +201,6 @@ pub struct Engine {
     pending_seq: AtomicU64,
     focus_seq: AtomicU64,
     focus_id: Mutex<Option<usize>>,
-    pub restart_needed: std::sync::atomic::AtomicBool,
     pub port: OnceLock<u16>,
     pub state_extras: OnceLock<StateExtras>,
     pub storage: StorageMode,
@@ -392,7 +391,6 @@ impl Engine {
             pending_seq: AtomicU64::new(1),
             focus_seq: AtomicU64::new(0),
             focus_id: Mutex::new(None),
-            restart_needed: Default::default(),
             port: OnceLock::new(),
             state_extras: OnceLock::new(),
             storage: cfg.storage,
@@ -436,17 +434,6 @@ impl Engine {
     /// Kayıtlı indirme klasörü kullanılamadığında geçici olarak varsayılana düşüldüyse iletisi.
     pub fn download_dir_fallback(&self) -> Option<&str> {
         self.download_dir_fallback.as_deref()
-    }
-
-    pub fn set_download_dir(&self, dir: PathBuf) -> anyhow::Result<()> {
-        std::fs::create_dir_all(&dir)?;
-        let mut s = self.settings.write().unwrap();
-        if s.download_dir != dir {
-            s.download_dir = dir;
-            self.restart_needed.store(true, Ordering::Relaxed);
-        }
-        crate::history::write_atomic(&self.settings_path, &serde_json::to_vec_pretty(&*s)?)?;
-        Ok(())
     }
 
     pub fn base_url(&self) -> String {

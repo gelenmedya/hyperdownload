@@ -2,7 +2,7 @@
 //! fetches a piece and writes it in its place. A worker that has finished its piece takes half of the biggest piece left.
 
 use std::fs::{File, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, mpsc};
@@ -75,6 +75,8 @@ struct Book {
     name: Option<String>,
     /// The finished file's path, chosen once the name is known.
     target: Option<PathBuf>,
+    /// The unfinished file beside `target` is this download's. Not once it was removed: another download may have the name by then.
+    owns_part: bool,
     total: Option<u64>,
     ranges: bool,
     validator: Option<String>,
@@ -85,9 +87,13 @@ struct Book {
     workers: usize,
     /// True once the server rejected extra concurrent connections (403/429), so no more workers are added.
     capped: bool,
-    /// The last error a worker met, and how many tries in a row brought nothing.
+    /// The last error a worker met.
     last_error: Option<String>,
-    fruitless: u32,
+    /// When bytes last came on any connection (or the run began), and whether a worker found that asking again will not help.
+    progress_at: Instant,
+    gave_up: bool,
+    /// Resume was asked for while a pause was still stopping the connections: the download goes on once they have stopped.
+    resume_wanted: bool,
     speed: u64,
 }
 
@@ -137,6 +143,11 @@ impl Shared {
         let _book = self.book.lock().unwrap();
         self.run.fetch_add(1, Ordering::SeqCst);
     }
+
+    /// Removes this download's unfinished file and its state, when it has one.
+    fn discard_part(&self) {
+        self.book.lock().unwrap().discard_part();
+    }
 }
 
 /// A running (or paused, or finished) download. Clones steer the same download.
@@ -145,8 +156,14 @@ pub struct Download {
     shared: Arc<Shared>,
 }
 
-/// After this many tries in a row that brought nothing the download fails.
+/// After this many tries in a row that brought nothing the first look gives up, and a connection may (see [`gives_up`]).
 const MAX_FRUITLESS: u32 = 6;
+/// A download is given up only when no connection got anything for this long. The tries were counted for all connections together:
+/// four of them losing the same server used up four of the six at once, and a server away for 3 s ended the download.
+const GIVE_UP_AFTER: Duration = Duration::from_secs(20);
+/// An answer that ended with less than this counts as a try that brought nothing: it is waited before the next. Without that a server
+/// that closes right after its answer's head was asked again thousands of times a second.
+const LITTLE: u64 = 64 * 1024;
 const BUF: usize = 256 * 1024;
 /// How long a pause or a cancel waits for the connections to end by themselves.
 const LEAVE_AFTER: Duration = Duration::from_millis(500);
@@ -177,6 +194,11 @@ impl Download {
             req.dir = state.parent().map(Path::to_path_buf).unwrap_or_default();
         }
         let d = Download::new(req);
+        {
+            let mut b = d.shared.book.lock().unwrap();
+            b.target = Some(d.shared.req.dir.join(&saved.name));
+            b.owns_part = true;
+        }
         d.spawn_leader(Some(saved));
         Ok(d)
     }
@@ -195,6 +217,7 @@ impl Download {
             b.phase = Phase::Paused;
             b.name = Some(saved.name.clone());
             b.target = Some(d.shared.req.dir.join(&saved.name));
+            b.owns_part = true;
             b.total = saved.total;
             b.ranges = true;
             b.validator = saved.validator.clone();
@@ -257,25 +280,40 @@ impl Download {
 
     /// Stops the connections; what was fetched stays (when the server answers ranges). [`Download::resume`] goes on.
     pub fn pause(&self) {
-        let b = self.shared.book.lock().unwrap();
+        let mut b = self.shared.book.lock().unwrap();
         if matches!(b.phase, Phase::Running | Phase::Starting) {
             self.shared.pause.store(true, Ordering::SeqCst);
+            b.resume_wanted = false;
         }
+    }
+
+    /// Whether it can be resumed: paused, failed, or still stopping after a pause.
+    pub fn can_resume(&self) -> bool {
+        let b = self.shared.book.lock().unwrap();
+        matches!(b.phase, Phase::Paused | Phase::Failed(_)) || self.stopping(&b)
+    }
+
+    /// Whether a pause is stopping the connections (`b` is the locked book).
+    fn stopping(&self, b: &Book) -> bool {
+        matches!(b.phase, Phase::Starting | Phase::Running) && self.shared.pause.load(Ordering::SeqCst)
     }
 
     /// Goes on after a pause, or tries again after a failure.
     pub fn resume(&self) {
         let saved = {
             let mut b = self.shared.book.lock().unwrap();
+            if self.stopping(&b) {
+                b.resume_wanted = true;
+                return;
+            }
             if !matches!(b.phase, Phase::Paused | Phase::Failed(_)) {
                 return;
             }
             b.phase = Phase::Starting;
-            b.fruitless = 0;
             b.last_error = None;
+            self.shared.pause.store(false, Ordering::SeqCst);
             b.saved()
         };
-        self.shared.pause.store(false, Ordering::SeqCst);
         self.spawn_leader(saved);
     }
 
@@ -285,9 +323,7 @@ impl Download {
         let mut b = self.shared.book.lock().unwrap();
         // (a paused or failed download has no leader to clean up after it: done here)
         if matches!(b.phase, Phase::Paused | Phase::Failed(_)) {
-            if let Some(t) = &b.target {
-                remove_part(t);
-            }
+            b.discard_part();
             b.phase = Phase::Cancelled;
             self.shared.changed.notify_all();
         }
@@ -306,8 +342,18 @@ impl Download {
     fn spawn_leader(&self, saved: Option<Saved>) {
         let shared = self.shared.clone();
         thread::spawn(move || {
-            let end = lead(&shared, saved);
+            let mut end = lead(&shared, saved);
             let mut b = shared.book.lock().unwrap();
+            while end == Phase::Paused && std::mem::take(&mut b.resume_wanted) {
+                shared.pause.store(false, Ordering::SeqCst);
+                b.phase = Phase::Starting;
+                b.workers = 0;
+                let saved = b.saved();
+                drop(b);
+                end = lead(&shared, saved);
+                b = shared.book.lock().unwrap();
+            }
+            b.resume_wanted = false;
             if matches!(end, Phase::Done(_)) { b.finished = Some(std::time::SystemTime::now()); }
             b.phase = end;
             b.workers = 0;
@@ -324,6 +370,7 @@ impl Book {
             url,
             name: None,
             target: None,
+            owns_part: false,
             total: None,
             ranges: false,
             validator: None,
@@ -333,13 +380,23 @@ impl Book {
             workers: 0,
             capped: false,
             last_error: None,
-            fruitless: 0,
+            progress_at: Instant::now(),
+            gave_up: false,
+            resume_wanted: false,
             speed: 0,
         }
     }
 
     fn done(&self) -> u64 {
         if self.pieces.is_empty() { self.streamed } else { self.pieces.iter().map(|p| p.done).sum() }
+    }
+
+    fn discard_part(&mut self) {
+        if std::mem::take(&mut self.owns_part)
+            && let Some(t) = &self.target
+        {
+            remove_part(t);
+        }
     }
 
     /// What lets this download go on later (only one with ranges and a known size).
@@ -378,7 +435,8 @@ fn write_state(target: &Path, saved: &Saved) {
     if let Ok(bytes) = serde_json::to_vec(saved) {
         let mut tmp = state_of(target).into_os_string();
         tmp.push(".tmp");
-        if std::fs::write(&tmp, bytes).is_ok() {
+        // (on the disk before it takes the old one's place: after a power cut the new name could stand for an empty file)
+        if File::create(&tmp).and_then(|mut f| f.write_all(&bytes).and_then(|()| f.sync_all())).is_ok() {
             let _ = std::fs::rename(&tmp, state_of(target));
         }
     }
@@ -397,6 +455,25 @@ fn write_at(f: &File, mut buf: &[u8], mut at: u64) -> std::io::Result<()> {
     }
     Ok(())
 }
+
+/// Has NTFS keep the parts not written yet as holes, as librqbit does for a torrent's files. A file system without sparse files
+/// refuses, and the file is written as before.
+#[cfg(windows)]
+fn mark_sparse(f: &File) {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    const FSCTL_SET_SPARSE: u32 = 0x0009_00c4;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn DeviceIoControl(device: *mut c_void, code: u32, input: *const c_void, input_len: u32, output: *mut c_void, output_len: u32, returned: *mut u32, overlapped: *mut c_void) -> i32;
+    }
+    let mut returned = 0u32;
+    // SAFETY: the handle is open for as long as `f` is borrowed, the call takes no buffers, and `returned` outlives it
+    unsafe { DeviceIoControl(f.as_raw_handle(), FSCTL_SET_SPARSE, std::ptr::null(), 0, std::ptr::null_mut(), 0, &mut returned, std::ptr::null_mut()) };
+}
+
+#[cfg(not(windows))]
+fn mark_sparse(_: &File) {}
 
 #[cfg(unix)]
 fn write_at(f: &File, buf: &[u8], at: u64) -> std::io::Result<()> {
@@ -490,9 +567,10 @@ fn probe_with_fallback(shared: &Arc<Shared>, agent: &ureq::Agent, rewrite: impl 
         fb
     };
     let mut retried_403 = false;
+    let mut tries = 0;
     loop {
         let url = shared.book.lock().unwrap().url.clone();
-        let Some(looked) = probe_or_stop(shared, agent, for_url(req, &url)) else { return Err(stop_early(shared)) };
+        let Some(looked) = probe_or_stop(shared, agent, for_url(req, &url)) else { return Err(stop_phase(shared)) };
         match looked {
             Ok(p) => return Ok(p),
             // refused: once more from the address the browser's own download had reached (a link only a browser may follow, or
@@ -507,33 +585,27 @@ fn probe_with_fallback(shared: &Arc<Shared>, agent: &ureq::Agent, rewrite: impl 
             Err(Fail::Refused(403)) if !retried_403 => {
                 retried_403 = true;
                 if rest(shared, 2) {
-                    return Err(stop_early(shared));
+                    return Err(stop_phase(shared));
                 }
                 continue;
             }
             Err(f @ Fail::Refused(_)) => return Err(Phase::Failed(f.to_string())),
             Err(Fail::Again(e)) => {
-                let tries = {
-                    let mut b = shared.book.lock().unwrap();
-                    b.fruitless += 1;
-                    b.last_error = Some(e.clone());
-                    b.fruitless
-                };
+                tries += 1;
                 // An address that fails before it answers at all, twice in a row (a redirect without a Location header, a link tied to
                 // the browser's session): the address the browser's own download had reached is tried instead, once. Only a refusal
                 // did that, so such a link was asked six times and failed without the other address ever being tried (issue 21).
                 if tries_fallback(tries, fallback.is_some()) {
                     let to = fallback.take().unwrap_or_default();
-                    let mut b = shared.book.lock().unwrap();
-                    b.url = to;
-                    b.fruitless = 0;
+                    shared.book.lock().unwrap().url = to;
+                    tries = 0;
                     continue;
                 }
                 if tries >= MAX_FRUITLESS {
                     return Err(Phase::Failed(e));
                 }
                 if rest(shared, tries) {
-                    return Err(stop_early(shared));
+                    return Err(stop_phase(shared));
                 }
             }
         }
@@ -558,12 +630,6 @@ fn probe_or_stop(shared: &Shared, agent: &ureq::Agent, req: Request) -> Option<R
     }
 }
 
-/// Paused, or cancelled, before the file was opened: a cancel still removes what an earlier run left of it.
-fn stop_early(shared: &Shared) -> Phase {
-    let target = shared.book.lock().unwrap().target.clone();
-    stop_phase(shared, target.as_deref())
-}
-
 fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
     let agent = net::agent();
     let req = &shared.req;
@@ -583,13 +649,22 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
         (_, Some(n)) => names::safe(n),
         _ => names::safe(probe.name.as_deref().unwrap_or("download")),
     };
+    if !same && (saved.is_none() || probe.ranges) {
+        // It starts again: what an earlier run left is no use, and it kept its own name from the new file ("f (2).bin").
+        // (An answer without ranges where there were some may be a sign-in page: for that nothing already fetched is thrown away.)
+        shared.discard_part();
+    }
     let target = if same { req.dir.join(&name) } else { names::free_path(&req.dir, &name, |p| p.exists() || part_of(p).exists()) };
     let file = match OpenOptions::new().create(true).write(true).truncate(!same).open(part_of(&target)) {
         Ok(f) => Arc::new(f),
         Err(e) => return Phase::Failed(format!("{}: {e}", part_of(&target).display())),
     };
     if let Some(total) = probe.total.filter(|_| probe.ranges) {
-        // (the whole size at once: the pieces are written where they belong)
+        // (the whole size at once: the pieces are written where they belong. Sparse first: NTFS fills an ordinary file with zeros up to
+        // the first byte written, and the first pieces taken are the last ones of the file)
+        if !same {
+            mark_sparse(&file);
+        }
         let _ = file.set_len(total);
     }
     let pieces = match (&saved, probe.total) {
@@ -602,13 +677,15 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
         b.url = probe.url.clone();
         b.name = target.file_name().map(|n| n.to_string_lossy().into_owned());
         b.target = Some(target.clone());
+        b.owns_part = true;
         b.total = probe.total;
         b.ranges = probe.ranges;
         b.validator = probe.validator.clone();
         b.busy = vec![false; pieces.len()];
         b.pieces = pieces;
         b.streamed = 0;
-        b.fruitless = 0;
+        b.progress_at = Instant::now();
+        b.gave_up = false;
         b.phase = Phase::Running;
         shared.changed.notify_all();
     }
@@ -640,7 +717,8 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
             if stopped() {
                 // (nothing can be kept without ranges: a resume starts it again)
                 drop(file);
-                return stop_phase(shared, Some(&target));
+                shared.discard_part();
+                return stop_phase(shared);
             }
             let global = shared.global.get_or_init(|| crate::Limit::new(0));
             let got = match rx.recv_timeout(LOOK_EVERY) {
@@ -662,14 +740,14 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
                 }
                 Err(e) => {
                     drop(file);
-                    remove_part(&target);
+                    shared.discard_part();
                     return Phase::Failed(format!("the connection was lost, and this server cannot go on from where it was: {e}"));
                 }
             }
         }
         if probe.total.is_some_and(|t| t != at) {
             drop(file);
-            remove_part(&target);
+            shared.discard_part();
             return Phase::Failed("the file arrived shorter than the server said".into());
         }
         return finish(shared, file, &target);
@@ -681,7 +759,7 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
     let mut initial = if !same { probe.body.take() } else { None };
     drop(probe.body);
 
-    // With no count asked for, a few connections first, then one more while each added one still makes it faster (`Grower`); a
+    // With no count asked for, a few connections first, then more while the added ones still make it faster (`Grower`); a
     // count the caller asked for is used as it is.
     let count = shared.book.lock().unwrap().pieces.len();
     let mut grower = (req.connections == 0).then(Grower::new);
@@ -706,30 +784,31 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
     // the books: the speed, the state on the disk now and then
     let mut meter = Meter::new();
     let mut saved_at = Instant::now();
+    let mut keeper = Keeper::new();
     let mut stopped_at: Option<Instant> = None;
     loop {
-        let (finished, done, saved, speed, workers, left, capped) = {
+        let (finished, saved, speed, workers, left, capped) = {
             let b = shared.book.lock().unwrap();
             let (mut b, _) = shared.changed.wait_timeout(b, Duration::from_millis(250)).unwrap();
             let done = b.done();
             b.speed = meter.add(done);
             let left = b.total.map_or(0, |t| t.saturating_sub(done));
-            (b.workers == 0 || b.pieces.iter().all(Piece::finished), done, b.saved(), b.speed, b.workers, left, b.capped)
+            (b.workers == 0 || b.pieces.iter().all(Piece::finished), b.saved(), b.speed, b.workers, left, b.capped)
         };
-        let _ = done;
         if let Some(g) = grower.as_mut()
             && !finished
             && !stopped()
             && !capped
-            && g.wants_one_more(Instant::now(), speed, workers, left)
         {
-            let (sh, file, agent) = (shared.clone(), file.clone(), agent.clone());
-            shared.book.lock().unwrap().workers += 1;
-            handles.push(thread::spawn(move || work(&sh, run, &file, &agent, None)));
+            for _ in 0..g.wants_more(Instant::now(), speed, workers, left) {
+                let (sh, file, agent) = (shared.clone(), file.clone(), agent.clone());
+                shared.book.lock().unwrap().workers += 1;
+                handles.push(thread::spawn(move || work(&sh, run, &file, &agent, None)));
+            }
         }
-        if saved_at.elapsed() >= Duration::from_secs(2) {
+        if saved_at.elapsed() >= Duration::from_secs(2) && keeper.idle() {
             if let Some(s) = saved {
-                write_state(&target, &s);
+                keeper.keep(&file, &target, s);
             }
             saved_at = Instant::now();
         }
@@ -746,6 +825,7 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
     for h in handles {
         let _ = h.join();
     }
+    keeper.close();
     let (finished, error, saved) = {
         let b = shared.book.lock().unwrap();
         (b.pieces.iter().all(Piece::finished), b.last_error.clone(), b.saved())
@@ -753,22 +833,22 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
     if finished {
         return finish(shared, file, &target);
     }
-    if let Some(s) = &saved {
-        write_state(&target, s);
+    // (a cancel removes both files: nothing to keep)
+    if let Some(s) = saved.filter(|_| !shared.cancel.load(Ordering::SeqCst)) {
+        let _ = file.sync_data();
+        write_state(&target, &s);
     }
     drop(file);
     if stopped() {
-        return stop_phase(shared, Some(&target));
+        return stop_phase(shared);
     }
     Phase::Failed(error.unwrap_or_else(|| "the download stopped".into()))
 }
 
-/// Paused, or cancelled (a cancel removes the unfinished file).
-fn stop_phase(shared: &Shared, target: Option<&Path>) -> Phase {
+/// Paused, or cancelled (a cancel removes the unfinished file, also what an earlier run left of it).
+fn stop_phase(shared: &Shared) -> Phase {
     if shared.cancel.load(Ordering::SeqCst) {
-        if let Some(t) = target {
-            remove_part(t);
-        }
+        shared.discard_part();
         Phase::Cancelled
     } else {
         Phase::Paused
@@ -789,14 +869,23 @@ fn rest(shared: &Shared, tries: u32) -> bool {
 
 /// The finished file gets its name (a free one, if the name was taken meanwhile); the state beside it goes.
 fn finish(shared: &Shared, file: Arc<File>, target: &Path) -> Phase {
-    let _ = file.sync_all();
+    // (a disk that could not take the last bytes says so here: the file is not whole then)
+    let synced = file.sync_all();
     drop(file);
+    let cancelled = || shared.cancel.load(Ordering::SeqCst);
+    if cancelled() {
+        return stop_phase(shared);
+    }
+    if let Err(e) = synced {
+        return Phase::Failed(e.to_string());
+    }
     // the checksum the caller knows: a file that is not it is not given its name
     if let Some(want) = &shared.req.sha256 {
-        match crate::check::sha256_of(&part_of(target)) {
-            Ok(got) if got.eq_ignore_ascii_case(want.trim()) => {}
-            Ok(got) => {
-                remove_part(target);
+        match crate::check::sha256_unless(&part_of(target), cancelled) {
+            Ok(None) => return stop_phase(shared),
+            Ok(Some(got)) if got.eq_ignore_ascii_case(want.trim()) => {}
+            Ok(Some(got)) => {
+                shared.discard_part();
                 return Phase::Failed(format!("the file arrived different from the expected one (SHA-256 {got}, expected {want})"));
             }
             Err(e) => return Phase::Failed(e.to_string()),
@@ -816,10 +905,23 @@ fn finish(shared: &Shared, file: Arc<File>, target: &Path) -> Phase {
             let mut b = shared.book.lock().unwrap();
             b.name = to.file_name().map(|n| n.to_string_lossy().into_owned());
             b.target = Some(to.clone());
+            b.owns_part = false;
             Phase::Done(to)
         }
         Err(e) => Phase::Failed(format!("{}: {e}", to.display())),
     }
+}
+
+/// Whether a connection's failure ends the download: it tried often enough, and no other connection got anything for long either.
+fn gives_up(tries: u32, since_progress: Duration) -> bool {
+    tries >= MAX_FRUITLESS && since_progress >= GIVE_UP_AFTER
+}
+
+/// Writes down a try that brought nothing; true when the download is given up with it.
+fn failed_try(b: &mut Book, error: String, tries: u32) -> bool {
+    b.last_error = Some(error);
+    b.gave_up |= gives_up(tries, b.progress_at.elapsed());
+    b.gave_up
 }
 
 /// A worker: takes a piece (a free one, else half of the biggest), fetches it, until nothing is left or it is told to stop.
@@ -833,6 +935,8 @@ fn work(shared: &Arc<Shared>, run: u64, file: &File, agent: &ureq::Agent, initia
     };
     let mut initial_at: u64 = 0;
     let mut counted = true;
+    // this connection's tries in a row that brought (next to) nothing
+    let mut tries = 0;
     'pieces: loop {
         if stopped() {
             if let Some(ix) = claimed_ix.take() {
@@ -845,7 +949,7 @@ fn work(shared: &Arc<Shared>, run: u64, file: &File, agent: &ureq::Agent, initia
         // ---- a piece
         let (ix, url, validator, from, to) = {
             let Some(mut b) = shared.book_of(run) else { return };
-            if b.fruitless >= MAX_FRUITLESS {
+            if b.gave_up {
                 if let Some(ix) = claimed_ix.take() {
                     b.busy[ix] = false;
                     shared.changed.notify_all();
@@ -897,16 +1001,16 @@ fn work(shared: &Arc<Shared>, run: u64, file: &File, agent: &ureq::Agent, initia
                     // instead of aborting active ones; if this is the last worker, back off and retry since
                     // probe() already confirmed the URL is valid.
                     let throttle = matches!(f, Fail::Refused(403)) || matches!(f, Fail::Again(ref e) if e.contains("429"));
-                    let (shed, tries) = {
+                    let (shed, over) = {
                         let Some(mut b) = shared.book_of(run) else { return };
                         if throttle && b.workers > 1 {
                             b.capped = true;
                             b.workers -= 1;
-                            (true, 0)
+                            (true, false)
                         } else {
-                            b.last_error = Some(f.to_string());
-                            b.fruitless = if matches!(f, Fail::Refused(_)) && !throttle { MAX_FRUITLESS } else { b.fruitless + 1 };
-                            (false, b.fruitless)
+                            tries += 1;
+                            b.gave_up |= matches!(f, Fail::Refused(_)) && !throttle;
+                            (false, failed_try(&mut b, f.to_string(), tries))
                         }
                     };
                     release();
@@ -914,14 +1018,16 @@ fn work(shared: &Arc<Shared>, run: u64, file: &File, agent: &ureq::Agent, initia
                         counted = false;
                         break 'pieces;
                     }
-                    if tries >= MAX_FRUITLESS || rest(shared, tries) {
+                    if over || rest(shared, tries) {
                         break;
                     }
                     continue;
                 }
             }
         };
-        loop {
+        let mut got = 0u64;
+        // why the answer ended before its piece did
+        let early = loop {
             if stopped() {
                 release();
                 break 'pieces;
@@ -932,7 +1038,7 @@ fn work(shared: &Arc<Shared>, run: u64, file: &File, agent: &ureq::Agent, initia
                 (b.pieces[ix].next(), b.pieces[ix].end)
             };
             if at >= end {
-                break;
+                break None;
             }
             let room = usize::try_from(end - at).unwrap_or(usize::MAX).min(buf.len());
             let global = shared.global.get_or_init(|| crate::Limit::new(0));
@@ -948,7 +1054,7 @@ fn work(shared: &Arc<Shared>, run: u64, file: &File, agent: &ureq::Agent, initia
                     if use_initial {
                         initial = None;
                     }
-                    break;
+                    break Some("the server ended the answer early".to_string());
                 }
                 Ok(n) => {
                     if !global.charge(&shared.limit, n, stopped) { continue; }
@@ -965,7 +1071,7 @@ fn work(shared: &Arc<Shared>, run: u64, file: &File, agent: &ureq::Agent, initia
                     if let Err(e) = written {
                         let Some(mut b) = shared.book_of(run) else { return };
                         b.last_error = Some(e.to_string());
-                        b.fruitless = MAX_FRUITLESS;
+                        b.gave_up = true;
                         b.busy[ix] = false;
                         shared.changed.notify_all();
                         break 'pieces;
@@ -974,19 +1080,38 @@ fn work(shared: &Arc<Shared>, run: u64, file: &File, agent: &ureq::Agent, initia
                     let p = &mut b.pieces[ix];
                     // (the end may have moved while writing: count only up to it)
                     p.done += (n as u64).min(p.end.saturating_sub(p.next()));
-                    b.fruitless = 0;
+                    b.progress_at = Instant::now();
+                    got += n as u64;
                 }
                 Err(e) => {
                     if use_initial {
                         initial = None;
                     }
-                    let Some(mut b) = shared.book_of(run) else { return };
-                    b.last_error = Some(e.to_string());
-                    break;
+                    break Some(e.to_string());
                 }
             }
-        }
+        };
+        let over = match early {
+            Some(e) if got < LITTLE => {
+                tries += 1;
+                let Some(mut b) = shared.book_of(run) else { return };
+                Some(failed_try(&mut b, e, tries))
+            }
+            Some(e) => {
+                tries = 0;
+                let Some(mut b) = shared.book_of(run) else { return };
+                b.last_error = Some(e);
+                None
+            }
+            None => {
+                tries = 0;
+                None
+            }
+        };
         release();
+        if over.is_some_and(|over| over || rest(shared, tries)) {
+            break;
+        }
     }
     if counted {
         let Some(mut b) = shared.book_of(run) else { return };
@@ -995,57 +1120,111 @@ fn work(shared: &Arc<Shared>, run: u64, file: &File, agent: &ureq::Agent, initia
     }
 }
 
-/// Bytes a second over the last few seconds.
+/// Writes the state beside the file while the download runs, after the bytes it speaks of are on the disk: after a power cut the state
+/// said more than the file held, and a resume left zeros in it. On a thread of its own, since a flush can take a while.
+struct Keeper {
+    /// Held while the state is written; false once the leader is done with it.
+    open: Arc<Mutex<bool>>,
+    busy: Option<thread::JoinHandle<()>>,
+}
+
+impl Keeper {
+    fn new() -> Keeper {
+        Keeper { open: Arc::new(Mutex::new(true)), busy: None }
+    }
+
+    /// Whether the last state has been written, so that another may be.
+    fn idle(&self) -> bool {
+        self.busy.as_ref().is_none_or(|h| h.is_finished())
+    }
+
+    fn keep(&mut self, file: &Arc<File>, target: &Path, saved: Saved) {
+        let (open, file, target) = (self.open.clone(), file.clone(), target.to_path_buf());
+        self.busy = Some(thread::spawn(move || {
+            if file.sync_data().is_err() {
+                return;
+            }
+            // (the file is let go before the lock: the leader may rename it right after)
+            drop(file);
+            let open = open.lock().unwrap();
+            if *open {
+                write_state(&target, &saved);
+            }
+        }));
+    }
+
+    /// Nothing is written after this, and the file is let go.
+    fn close(self) {
+        *self.open.lock().unwrap() = false;
+        if let Some(h) = self.busy {
+            let _ = h.join();
+        }
+    }
+}
+
 /// Connections a download starts with when the caller asked for no count, and the most it grows to.
 const START_CONNECTIONS: usize = 4;
 const MOST_CONNECTIONS: usize = 16;
-/// How long a connection count is given before the speed is compared, and the gain that makes one more worth it.
+/// How long a connection count is given before the speed is compared.
 const GROW_EVERY: Duration = Duration::from_secs(3);
-const GROW_GAIN: f64 = 1.10;
+/// The part of the gain that added connections would bring at best (one more beside ten: a tenth) that makes more of them worth it.
+/// It was a gain of 10% whatever the count, which the twelfth connection cannot bring: a download never had more than 13.
+const GROW_GAIN: f64 = 0.4;
+/// The most connections added at once: one, then two, then this many while each addition helps.
+const GROW_STEP: usize = 4;
 /// An added connection gets at least this much of what is left.
 const GROW_LEFT_EACH: u64 = 4 * 1024 * 1024;
 
-/// One more connection while each added one still made the download faster: a server or a line that is the limit gets no more
-/// connections than help (two additions in a row that did not raise the speed by 10% end the growing). Pure, given the times.
+/// More connections while the added ones still made the download faster: a server or a line that is the limit gets no more
+/// connections than help (two additions in a row that brought too little end the growing). Pure, given the times.
 struct Grower {
     since: Option<Instant>,
     speed_before: u64,
+    /// How many were added last.
+    step: usize,
     misses: u8,
 }
 
 impl Grower {
     fn new() -> Grower {
-        Grower { since: None, speed_before: 0, misses: 0 }
+        Grower { since: None, speed_before: 0, step: 0, misses: 0 }
     }
 
-    fn wants_one_more(&mut self, now: Instant, speed: u64, workers: usize, left: u64) -> bool {
+    /// How many connections to add now to the `workers` there are.
+    fn wants_more(&mut self, now: Instant, speed: u64, workers: usize, left: u64) -> usize {
         let Some(since) = self.since else {
             // (the first look: the clock starts with the first workers)
             self.since = Some(now);
-            return false;
+            return 0;
         };
         if self.misses >= 2 || now.duration_since(since) < GROW_EVERY || speed == 0 {
-            return false;
+            return 0;
         }
+        let mut step = 1;
         if self.speed_before > 0 {
-            if (speed as f64) < self.speed_before as f64 * GROW_GAIN {
+            let best = self.step as f64 / workers.saturating_sub(self.step).max(1) as f64;
+            if (speed as f64) < self.speed_before as f64 * (1. + best * GROW_GAIN) {
                 self.misses += 1;
             } else {
                 self.misses = 0;
+                step = (self.step * 2).min(GROW_STEP);
             }
             if self.misses >= 2 {
-                return false;
+                return 0;
             }
         }
         self.since = Some(now);
-        if workers >= MOST_CONNECTIONS || left < GROW_LEFT_EACH * (workers as u64 + 1) {
-            return false;
+        let worth = usize::try_from(left / GROW_LEFT_EACH).unwrap_or(usize::MAX).min(MOST_CONNECTIONS);
+        let step = step.min(worth.saturating_sub(workers));
+        if step > 0 {
+            self.speed_before = speed;
+            self.step = step;
         }
-        self.speed_before = speed;
-        true
+        step
     }
 }
 
+/// Bytes a second over the last few seconds.
 struct Meter {
     samples: std::collections::VecDeque<(Instant, u64)>,
 }
@@ -1087,31 +1266,44 @@ mod grow_tests {
         let t0 = Instant::now();
         let at = |s: u64| t0 + Duration::from_secs(s);
         let mut g = Grower::new();
-        assert!(!g.wants_one_more(at(0), 0, 4, 500 * MB), "the first look only starts the clock");
-        assert!(!g.wants_one_more(at(1), 10 * MB, 4, 500 * MB), "too soon");
-        assert!(g.wants_one_more(at(3), 10 * MB, 4, 500 * MB), "a fifth");
-        assert!(g.wants_one_more(at(6), 13 * MB, 5, 500 * MB), "it helped: a sixth");
-        assert!(g.wants_one_more(at(9), 13 * MB, 6, 500 * MB), "one miss is not the end");
-        assert!(!g.wants_one_more(at(12), 13 * MB, 7, 500 * MB), "two misses in a row: the line is the limit");
-        assert!(!g.wants_one_more(at(30), 40 * MB, 7, 500 * MB), "and it stays so");
+        assert_eq!(g.wants_more(at(0), 0, 4, 500 * MB), 0, "the first look only starts the clock");
+        assert_eq!(g.wants_more(at(1), 10 * MB, 4, 500 * MB), 0, "too soon");
+        assert_eq!(g.wants_more(at(3), 10 * MB, 4, 500 * MB), 1, "a fifth");
+        assert_eq!(g.wants_more(at(6), 12 * MB, 5, 500 * MB), 2, "it helped: two more");
+        assert_eq!(g.wants_more(at(9), 12 * MB, 7, 500 * MB), 1, "one miss is not the end");
+        assert_eq!(g.wants_more(at(12), 12 * MB, 8, 500 * MB), 0, "two misses in a row: the line is the limit");
+        assert_eq!(g.wants_more(at(30), 40 * MB, 8, 500 * MB), 0, "and it stays so");
+    }
+
+    /// Each connection as fast as the others: all sixteen come (it ended at 13, and took 27 s to get there).
+    #[test]
+    fn a_server_that_limits_each_connection_gets_the_most() {
+        let t0 = Instant::now();
+        let mut g = Grower::new();
+        let mut workers = START_CONNECTIONS;
+        for s in 0..=15 {
+            workers += g.wants_more(t0 + Duration::from_secs(s), workers as u64 * MB, workers, 5000 * MB);
+        }
+        assert_eq!(workers, MOST_CONNECTIONS);
     }
 
     #[test]
     fn no_more_than_the_most_nor_for_little_left() {
         let t0 = Instant::now();
-        let mut g = Grower::new();
-        g.wants_one_more(t0, 0, 16, 500 * MB);
-        assert!(!g.wants_one_more(t0 + Duration::from_secs(3), 10 * MB, MOST_CONNECTIONS, 500 * MB));
-        let mut g = Grower::new();
-        g.wants_one_more(t0, 0, 4, 10 * MB);
-        assert!(!g.wants_one_more(t0 + Duration::from_secs(3), 10 * MB, 4, 10 * MB), "10 MB left is no work for five");
+        let asked = |workers, left| {
+            let mut g = Grower::new();
+            g.wants_more(t0, 0, workers, left);
+            g.wants_more(t0 + Duration::from_secs(3), 10 * MB, workers, left)
+        };
+        assert_eq!(asked(MOST_CONNECTIONS, 500 * MB), 0);
+        assert_eq!(asked(4, 10 * MB), 0, "10 MB left is no work for five");
     }
 }
 
 #[cfg(test)]
 mod gdrive_tests {
     use super::*;
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
 
     #[test]
@@ -1251,5 +1443,23 @@ mod gdrive_tests {
         assert!(matches!(err, Phase::Failed(ref msg) if msg.contains("404")), "{err:?}");
         drop(handle);
         assert_eq!(*seen.lock().unwrap(), vec!["/direct", "/orig"]);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod sparse_tests {
+    /// The end of a big sparse file is written without the zeros before it: the file takes next to nothing on the disk.
+    #[test]
+    fn a_new_part_file_is_sparse() {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
+        let p = std::env::temp_dir().join(format!("hd-sparse-{}", std::process::id()));
+        let f = std::fs::File::create(&p).unwrap();
+        super::mark_sparse(&f);
+        f.set_len(1 << 30).unwrap();
+        super::write_at(&f, b"end", (1 << 30) - 3).unwrap();
+        assert!(f.metadata().unwrap().file_attributes() & FILE_ATTRIBUTE_SPARSE_FILE != 0);
+        drop(f);
+        let _ = std::fs::remove_file(&p);
     }
 }

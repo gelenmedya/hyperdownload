@@ -186,7 +186,7 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             if uri.to_ascii_lowercase().starts_with("magnet:") {
                 return add_torrent(hub, AddSource::Url(uri), options);
             }
-            if !(uri.starts_with("http://") || uri.starts_with("https://")) {
+            if !crate::host::is_web(&uri) {
                 return Err(bad("only http, https and magnet links"));
             }
             // aria2's "header" option: ["Cookie: …", "User-Agent: …"]
@@ -216,7 +216,7 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             // aria2's "checksum=sha-256=<hex>"
             let sha256 = opt_str(options, "checksum").and_then(|c| c.split_once('=').filter(|(k, _)| k.eq_ignore_ascii_case("sha-256")).map(|(_, v)| v.to_string()));
             // HyperDownload's own: where the browser's download had got to, tried once when the link itself is refused
-            let fallback_url = opt_str(options, "hd-fallback-uri").filter(|u| u.starts_with("http://") || u.starts_with("https://"));
+            let fallback_url = opt_str(options, "hd-fallback-uri").filter(|u| crate::host::is_web(u));
             let rate = crate::options::job_rate(options).map_err(bad)?.unwrap_or(0);
             let gid = hub.add_http(Request { url: uri, dir, name: opt_str(options, "out"), referer: opt_str(options, "referer"), cookie, user_agent, connections, sha256, fallback_url },
                 flag(options, "pause"), force_on_add(options), rate, flag(options, "hd-from-sheet"));
@@ -267,7 +267,7 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             match hub::named(actual) {
                 Named::Http(g) => {
                     let job = hub.http(g).or_else(|| hub.retry_http(g)).ok_or_else(|| bad("no such download"))?;
-                    if matches!(job.phase(), Phase::Paused | Phase::Failed(_)) { hub.enqueue(g, force); }
+                    if job.can_resume() { hub.enqueue(g, force); }
                 }
                 Named::Torrent(id) => {
                     let handle = hub.torrent.handle(id).map_err(|e| bad(e.to_string()))?;
