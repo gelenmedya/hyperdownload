@@ -1,4 +1,4 @@
-const DEFAULTS = { enabled: true, magnets: false, minMb: 1, excluded: [] };
+const DEFAULTS = { enabled: true, contextMenu: true, magnets: false, skipPrivate: false, minMb: 1, skipExts: [], excluded: [] };
 const $ = (id) => document.getElementById(id);
 const t = (key, subs, fallback = "") => (chrome.i18n && chrome.i18n.getMessage(key, subs)) || fallback;
 
@@ -12,17 +12,36 @@ for (const el of document.querySelectorAll("[data-i18n]")) {
 
 chrome.storage.sync.get(DEFAULTS).then((s) => {
   $("enabled").checked = s.enabled;
+  $("contextMenu").checked = s.contextMenu;
   $("magnets").checked = s.magnets;
+  $("skipPrivate").checked = s.skipPrivate;
+  $("skipExts").value = s.skipExts.join(", ");
   $("minMb").value = s.minMb;
   $("excluded").value = s.excluded.join("\n");
 });
 
 $("enabled").addEventListener("change", (e) => chrome.storage.sync.set({ enabled: e.target.checked }));
-$("magnets").addEventListener("change", (e) => chrome.storage.sync.set({ magnets: e.target.checked }));
-$("minMb").addEventListener("change", (e) => chrome.storage.sync.set({ minMb: Math.max(0, Number(e.target.value) || 0) }));
-$("excluded").addEventListener("change", (e) =>
-  chrome.storage.sync.set({ excluded: e.target.value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) })
+for (const id of ["contextMenu", "magnets", "skipPrivate"]) {
+  $(id).addEventListener("change", (e) => chrome.storage.sync.set({ [id]: e.target.checked }));
+}
+$("skipExts").addEventListener("change", (e) =>
+  chrome.storage.sync.set({ skipExts: e.target.value.toLowerCase().split(/[\s,;]+/).map((x) => x.replace(/^[*.]+/, "")).filter(Boolean) })
 );
+$("minMb").addEventListener("change", (e) => chrome.storage.sync.set({ minMb: Math.max(0, Number(e.target.value) || 0) }));
+const saveExcluded = () => chrome.storage.sync.set({ excluded: $("excluded").value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) });
+$("excluded").addEventListener("change", saveExcluded);
+$("excludeSite").addEventListener("click", async () => {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const url = tab && /^https?:/i.test(tab.url || "") ? new URL(tab.url) : null;
+  const sites = $("excluded").value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (!url || sites.includes(url.hostname)) return;
+  $("excluded").value = [...sites, url.hostname].join("\n");
+  saveExcluded();
+});
+$("clearLog").addEventListener("click", async () => {
+  await chrome.storage.local.set({ log: [] });
+  $("log").textContent = t("nothingYet", undefined, "Nothing yet.");
+});
 
 // The last decisions (background.js keeps them): what was taken, and which rule left a download to the browser.
 chrome.storage.local.get({ log: [] }).then(({ log }) => {
@@ -147,7 +166,7 @@ function show(r) {
       : i.status === "paused" ? t("statusPaused", undefined, "paused")
       : i.status === "waiting" ? t("statusWaiting", undefined, "waiting")
       : [`${size(i.speed)}/s`, i.eta ? time(i.eta) : ""].filter(Boolean).join(" · ");
-    row.info.textContent = row.info.title = [i.total ? `${size(i.done)} / ${size(i.total)}` : size(i.done), state].join(" · ");
+    row.info.textContent = row.info.title = [i.total ? `${size(i.done)} / ${size(i.total)}` : i.done ? size(i.done) : "", state].filter(Boolean).join(" · ");
   }
 }
 
