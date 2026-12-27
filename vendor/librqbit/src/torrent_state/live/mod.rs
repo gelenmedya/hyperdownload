@@ -121,6 +121,13 @@ fn make_piece_bitfield(lengths: &Lengths) -> BF {
     BF::from_boxed_slice(vec![0; lengths.piece_bitfield_bytes()].into_boxed_slice())
 }
 
+/// The order files are downloaded in: `first` before the others, each by filename, cause many torrents have random sort order.
+fn file_order(file_infos: &crate::type_aliases::FileInfos, first: &HashSet<usize>) -> FilePriorities {
+    let mut pri = (0..file_infos.len()).collect::<Vec<usize>>();
+    pri.sort_unstable_by_key(|id| (!first.contains(id), file_infos.get(*id).map(|fi| fi.relative_filename.as_path())));
+    pri
+}
+
 pub(crate) struct TorrentStateLocked {
     // Coordinates piece state: what chunks we have, need, and what pieces are in-flight.
     // If this is None, the torrent was paused, and this live state is useless, and needs to be dropped.
@@ -242,18 +249,7 @@ impl TorrentStateLive {
         let lengths = *paused.chunk_tracker.get_lengths();
 
         // TODO: make it configurable
-        let file_priorities = {
-            let mut pri = (0..paused.metadata.file_infos.len()).collect::<Vec<usize>>();
-            // sort by filename, cause many torrents have random sort order.
-            pri.sort_unstable_by_key(|id| {
-                paused
-                    .metadata
-                    .file_infos
-                    .get(*id)
-                    .map(|fi| fi.relative_filename.as_path())
-            });
-            pri
-        };
+        let file_priorities = file_order(&paused.metadata.file_infos, &paused.shared.first_files.read());
 
         let (have_broadcast_tx, _) = tokio::sync::broadcast::channel(128);
 
@@ -803,6 +799,12 @@ impl TorrentStateLive {
             warn!(id=self.shared.id, info_hash=?self.shared.info_hash, "there's nowhere to send fatal error, receiver is dead");
         }
         Err(res)
+    }
+
+    /// hyperdownload patch: takes over the shared `first_files`.
+    pub(crate) fn reorder_files(&self) {
+        let order = file_order(&self.metadata.file_infos, &self.shared.first_files.read());
+        self.lock_write("reorder_files").file_priorities = order;
     }
 
     pub(crate) fn update_only_files(&self, only_files: &HashSet<usize>) -> anyhow::Result<()> {

@@ -1371,6 +1371,7 @@ impl Session {
                 span,
                 info_hash,
                 trackers: trackers.into_iter().collect(),
+                first_files: Default::default(),
                 spawner: self.spawner.clone(),
                 peer_id: self.peer_id,
                 storage_factory,

@@ -25,3 +25,6 @@ hyperdownload patch (#41): a complete file is reopened read-only, so that Window
 `TorrentStorage::on_file_completed(file_id)` (storage/mod.rs, forwarded by the middlewares) is called from
 torrent_state/live/mod.rs after a file's last piece and from torrent_state/initializing.rs for files that were complete
 already; storage/filesystem/ (fs.rs, opened_file.rs) reopens the file, and opens it for writing again if a write still comes.
+
+hyperdownload patch (file priorities): `ManagedTorrent::set_first_files` puts files before the others in the order pieces are
+picked (`first_files` in the shared state, `file_order` in torrent_state/live/mod.rs). The selection does not change.

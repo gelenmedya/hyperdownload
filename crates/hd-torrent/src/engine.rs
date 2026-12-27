@@ -134,6 +134,8 @@ pub struct FileView {
     pub len: u64,
     pub progress: u64,
     pub included: bool,
+    /// 0 not downloaded, 1 normal, 2 before the others
+    pub priority: u8,
     pub kind: FileKind,
 }
 
@@ -229,6 +231,8 @@ pub struct Engine {
     /// `held` duraklatmamızdan ayrıdır: yeniden açılışta bunlar pencere uygulansa da duraklatılmış kalır.
     user_paused: Mutex<HashSet<String>>,
     uploads: crate::uploads::Uploads,
+    /// Files to get before the others, by info hash (`priorities.json`; every value is 2, "high").
+    priorities: Mutex<HashMap<String, HashMap<usize, u8>>>,
     /// `adopt_window`un ilk başarısız denemesi (zaman aşımı iletisi için).
     adopt_started: Mutex<HashMap<usize, std::time::Instant>>,
 }
@@ -405,12 +409,16 @@ impl Engine {
             sources: Mutex::new(load_json_map(&data_dir.join("sources.json"))),
             user_paused: Mutex::new(load_json_set(&data_dir.join("paused.json"))),
             uploads: crate::uploads::Uploads::load(data_dir),
+            priorities: Mutex::new(std::fs::read(data_dir.join("priorities.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()),
             adopt_started: Default::default(),
             held: Mutex::new(restored),
             window_errors: Default::default(),
             adopted: Default::default(),
             settle_locks: Default::default(),
         });
+        for h in engine.session.with_torrents(|it| it.map(|(_, h)| h.clone()).collect::<Vec<_>>()) {
+            h.set_first_files(engine.first_files(&h.info_hash().as_string()));
+        }
         if window_mode {
             engine.spawn_window_maintainer();
         }
@@ -974,6 +982,48 @@ impl Engine {
         });
     }
 
+    fn first_files(&self, hash: &str) -> HashSet<usize> {
+        self.priorities.lock().unwrap().get(hash).into_iter().flatten().filter(|(_, p)| **p == 2).map(|(file, _)| *file).collect()
+    }
+
+    fn change_priorities(&self, hash: &str, change: impl FnOnce(&mut HashMap<usize, u8>)) {
+        let mut all = self.priorities.lock().unwrap();
+        let before = all.get(hash).cloned().unwrap_or_default();
+        let mut files = before.clone();
+        change(&mut files);
+        if files == before { return; }
+        if files.is_empty() { all.remove(hash); } else { all.insert(hash.to_string(), files); }
+        let written = serde_json::to_vec(&*all).map_err(std::io::Error::from)
+            .and_then(|b| crate::history::write_atomic(&self.data_dir.join("priorities.json"), &b));
+        if let Err(e) = written {
+            tracing::warn!("priorities.json could not be written: {e}");
+        }
+    }
+
+    /// Files' priorities: 0 is not downloaded, 1 normal, 2 before the others. Files that are not named stay as they are.
+    pub async fn set_file_priorities(&self, id: usize, updates: &[(usize, u8)]) -> anyhow::Result<()> {
+        let handle = self.handle(id)?;
+        handle.wait_until_initialized().await?;
+        let count = handle.metadata.load().as_ref().map_or(0, |m| m.file_infos.len());
+        anyhow::ensure!(updates.iter().all(|(file, _)| *file < count), "There is no such file in this torrent.");
+        anyhow::ensure!(updates.iter().all(|(_, p)| *p <= 2), "A priority is 0, 1 or 2.");
+        let before: HashSet<usize> = handle.only_files().map_or_else(|| (0..count).collect(), |v| v.into_iter().collect());
+        let mut chosen = before.clone();
+        for &(file, priority) in updates {
+            if priority == 0 { chosen.remove(&file); } else { chosen.insert(file); }
+        }
+        anyhow::ensure!(!chosen.is_empty(), "At least one file has to stay chosen.");
+        let hash = handle.info_hash().as_string();
+        self.change_priorities(&hash, |files| for &(file, priority) in updates {
+            if priority == 2 { files.insert(file, 2); } else { files.remove(&file); }
+        });
+        handle.set_first_files(self.first_files(&hash));
+        if chosen != before {
+            self.select_files(id, &chosen.into_iter().collect::<Vec<_>>(), true).await?;
+        }
+        Ok(())
+    }
+
     /// Dosyayı indirme kümesine ekler (oynatmadan önce) veya kümeyi baştan belirler.
     pub async fn select_files(&self, id: usize, files: &[usize], replace: bool) -> anyhow::Result<()> {
         let handle = self.handle(id)?;
@@ -995,6 +1045,10 @@ impl Engine {
         }
         handle.wait_until_initialized().await?;
         self.session.update_only_files(&handle, &set).await?;
+        if replace {
+            // (a file that was left out does not come back as an important one)
+            self.change_priorities(&handle.info_hash().as_string(), |files| files.retain(|file, _| set.contains(file)));
+        }
         // Daraltılan seçim pencere denetleyicisinde önbellekte kalmasın: bir sonraki tick yeniden gönderir.
         let b = self.buffering.clone();
         let _ = tokio::task::spawn_blocking(move || b.reset_selection(id)).await;
@@ -1065,6 +1119,7 @@ impl Engine {
                 file_list.push((idx, name, path, d.len));
             }
         }
+        let first = if with_files { self.first_files(&shared.info_hash.as_string()) } else { HashSet::new() };
         let included = |idx: usize| only.as_ref().map(|o| o.contains(&idx)).unwrap_or(true);
         // Önce indirilenler arasından, yoksa tümünden ana video.
         let candidates = |only_included: bool| {
@@ -1122,6 +1177,7 @@ impl Engine {
                     len: *len,
                     progress: stats.file_progress.get(*idx).copied().unwrap_or(0),
                     included: included(*idx),
+                    priority: if !included(*idx) { 0 } else if first.contains(idx) { 2 } else { 1 },
                     kind: media::kind_of(name),
                 })
                 .collect()
@@ -1342,6 +1398,7 @@ impl Engine {
             .delete(librqbit::api::TorrentIdOrHash::Id(id), delete_files)
             .await?;
         self.uploads.forget(&view.info_hash);
+        self.change_priorities(&view.info_hash, |files| files.clear());
         self.times.lock().unwrap().remove(&id);
 
         let mut leftover = Vec::new();
