@@ -128,6 +128,9 @@
   "pauseAll": {
     "message": "모두 일시 중지"
   },
+  "openDownloads": {
+    "message": "열기"
+  },
   "resumeAll": {
     "message": "모두 다시 시작"
   },

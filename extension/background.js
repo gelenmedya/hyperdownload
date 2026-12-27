@@ -360,7 +360,8 @@ async function takeMagnet(url, tab) {
     badge(tabId, "OK", "#1a7f37");
     return true;
   }
-  const answer = await send({ type: "add", url });
+  // (the page it was on: rustyfiles can sort by site)
+  const answer = await send({ type: "add", url, page: /^https?:/i.test(tab.url || "") ? tab.url : undefined });
   if (!answer.ok) release(held);
   note(item, answer.ok ? t("logTakenMagnet", undefined, "taken by hyperdownload (magnet link)") : t("logLeftToBrowser", [`hyperdownload: ${answer.error}`], `left to the browser: hyperdownload: ${answer.error}`), answer.ok);
   badge(tabId, answer.ok ? "OK" : "!", answer.ok ? "#1a7f37" : "#c42b1c");
@@ -392,6 +393,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     type: "add",
     url,
     referer: web && /^https?:/i.test(referer) ? referer : undefined,
+    page: !web && /^https?:/i.test(referer) ? referer : undefined,
     cookie: web ? (await cookieHeader(url, !!(tab && tab.incognito), tab && tab.cookieStoreId)) || undefined : undefined,
     userAgent: navigator.userAgent,
   });

@@ -215,7 +215,7 @@ async function runPopup() {
   const ids = {};
   const sent = [];
   let turtle = { enabled: false, downloadLimit: 1 << 20 };
-  let answer = { ok: true, running: true, active: 1, waiting: 0, pausedCount: 0, totalItems: 10, speed: 2 << 20, items: [
+  let answer = { ok: true, running: true, opens: true, active: 1, waiting: 0, pausedCount: 0, totalItems: 10, speed: 2 << 20, items: [
     { gid: "a", name: "film.mkv", status: "active", done: 50 << 20, total: 100 << 20, speed: 2 << 20, eta: 25, error: "" },
     { gid: "b", name: "old.zip", status: "error", done: 0, total: 0, speed: 0, eta: null, error: "HTTP 403" },
   ] };
@@ -251,6 +251,9 @@ async function runPopup() {
   await settle();
   const dismissed = sent.filter((m) => m.type === "control").pop();
   checks["takes a failed download off"] = dismissed.action === "dismiss" && dismissed.gid === "b";
+  ids.open.on.click();
+  await settle();
+  checks["opens the Downloads page"] = !ids.open.hidden && sent.filter((m) => m.type === "control").pop().action === "open";
   answer = { ok: true, running: false };
   ids.pauseAll.on.click();
   await settle();

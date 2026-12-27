@@ -10,7 +10,8 @@
 //! Where the program keeps its data, where downloads go and which rustyfiles shows them come from `host.json` beside the exe,
 //! written by rustyfiles when it installs the add-on (`{"data": …, "downloads": …, "rustyfiles": …}`). The running program is found by
 //! its `rpc.json` there, and started when it is not running; once a download is added, rustyfiles is asked to show it
-//! (`rustyfiles.exe --hd-follow=<gid>`, which a running rustyfiles takes as a message to its window).
+//! (`rustyfiles.exe --hd-follow=<gid>`, which a running rustyfiles takes as a message to its window). `"askFirst": true` there has a
+//! web download wait, paused, until rustyfiles has asked where it goes; `"opensLinks": true` hands magnet links and .torrent files to it.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -22,6 +23,10 @@ pub struct Places {
     pub data: PathBuf,
     pub downloads: PathBuf,
     pub rustyfiles: Option<PathBuf>,
+    /// rustyfiles asks before a browser download starts (where it goes, a file that is there already).
+    pub ask_first: bool,
+    /// rustyfiles shows the choice of files for magnet links and .torrent files (`--hd-open=`).
+    pub opens_links: bool,
 }
 
 pub fn places() -> Places {
@@ -36,6 +41,8 @@ pub(crate) fn places_in(exe_dir: &Path) -> Places {
         data: path("data").unwrap_or_else(crate::hub::default_data_dir),
         downloads: path("downloads").unwrap_or_else(crate::hub::default_downloads),
         rustyfiles: path("rustyfiles").filter(|p| p.is_file()),
+        ask_first: v["askFirst"] == true,
+        opens_links: v["opensLinks"] == true,
     }
 }
 
@@ -157,10 +164,29 @@ fn is_addable(url: &str) -> bool {
 }
 
 /// rustyfiles shows a download as a card of its Status Center (a running one takes the message to its window).
-pub fn show_in_rustyfiles(p: &Places, gid: &str) {
-    let Some(rf) = &p.rustyfiles else { return };
+pub fn show_in_rustyfiles(p: &Places, gid: &str) -> bool {
+    start_rustyfiles(p, &[format!("--hd-follow={gid}")])
+}
+
+/// Hands a magnet link or a .torrent file to rustyfiles, which shows its files and asks where they go. `page`: where the link was
+/// (rustyfiles sorts by site). False when it is not set up for that, or did not start.
+pub fn open_in_rustyfiles(p: &Places, target: &str, page: Option<&str>) -> bool {
+    p.opens_links && open_args(target, page).is_some_and(|args| start_rustyfiles(p, &args))
+}
+
+/// The arguments for [`open_in_rustyfiles`]: a text from a web page, so nothing but a link of a sane length passes. Pure.
+fn open_args(target: &str, page: Option<&str>) -> Option<Vec<String>> {
+    let plain = |s: &str, most: usize| !s.is_empty() && s.len() <= most && !s.chars().any(char::is_control);
+    if !plain(target, 8192) { return None; }
+    let mut args = vec![format!("--hd-open={target}")];
+    args.extend(page.filter(|u| plain(u, 2048) && is_web(u)).map(|u| format!("--hd-ref={u}")));
+    Some(args)
+}
+
+fn start_rustyfiles(p: &Places, args: &[String]) -> bool {
+    let Some(rf) = &p.rustyfiles else { return false };
     let mut cmd = std::process::Command::new(rf);
-    cmd.arg(format!("--hd-follow={gid}"));
+    cmd.args(args);
     cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     #[cfg(windows)]
     {
@@ -169,17 +195,21 @@ pub fn show_in_rustyfiles(p: &Places, gid: &str) {
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
         // (a job that may not be left refuses the breakaway, as in `connect`: started inside it then)
         if cmd.creation_flags(DETACHED | CREATE_BREAKAWAY_FROM_JOB).spawn().is_ok() {
-            return;
+            return true;
         }
         cmd.creation_flags(DETACHED);
     }
-    let _ = cmd.spawn();
+    cmd.spawn().is_ok()
 }
 
 fn add(p: &Places, msg: &Value) -> Value {
     let Some(url) = msg.get("url").and_then(Value::as_str).filter(|u| is_addable(u)) else {
         return json!({ "ok": false, "error": "no http, https or magnet link" });
     };
+    let page = msg["page"].as_str().or_else(|| msg["referer"].as_str());
+    if !is_web(url) && open_in_rustyfiles(p, url, page) {
+        return json!({ "ok": true });
+    }
     let (port, token) = match connect(p) {
         Ok(r) => r,
         Err(e) => return json!({ "ok": false, "error": e }),
@@ -202,10 +232,18 @@ fn add(p: &Places, msg: &Value) -> Value {
     if let Some(f) = msg.get("finalUrl").and_then(Value::as_str).filter(|f| *f != url) {
         options["hd-fallback-uri"] = json!(f);
     }
+    let ask = p.ask_first && p.rustyfiles.is_some() && is_web(url);
+    if ask {
+        (options["pause"], options["hd-ask-dir"]) = (json!(true), json!(true));
+    }
     match call(port, &token, "aria2.addUri", vec![json!([url]), options]) {
         Ok(gid) => {
-            if let Some(g) = gid.as_str() {
-                show_in_rustyfiles(p, g);
+            if let Some(g) = gid.as_str()
+                && !show_in_rustyfiles(p, g)
+                && ask
+            {
+                // (nobody is going to ask: it must not stay paused for good)
+                let _ = call(port, &token, "aria2.unpause", vec![json!(g)]);
             }
             json!({ "ok": true, "gid": gid })
         }
@@ -216,7 +254,9 @@ fn add(p: &Places, msg: &Value) -> Value {
 /// What the popup shows. Looking at it does not start the program.
 fn status(p: &Places) -> Value {
     let Some((port, token)) = running(&p.data) else { return json!({ "ok": true, "running": false, "version": env!("CARGO_PKG_VERSION") }) };
-    call(port, &token, "hd.popupStatus", vec![]).unwrap_or_else(|e| json!({ "ok": false, "error": e }))
+    let mut reply = call(port, &token, "hd.popupStatus", vec![]).unwrap_or_else(|e| json!({ "ok": false, "error": e }));
+    reply["opens"] = json!(p.rustyfiles.is_some());
+    reply
 }
 
 /// The popup's buttons, as calls to the program: only these.
@@ -238,6 +278,9 @@ fn action_call(msg: &Value) -> Option<(&'static str, Vec<Value>)> {
 }
 
 fn control(p: &Places, msg: &Value) -> Value {
+    if msg["action"] == "open" {
+        return json!({ "ok": start_rustyfiles(p, &["--downloads".into()]) });
+    }
     let Some((method, params)) = action_call(msg) else { return json!({ "ok": false, "error": "unknown action" }) };
     let Some((port, token)) = running(&p.data) else { return json!({ "ok": false, "error": "hyperdownload is not running" }) };
     match call(port, &token, method, params) {
@@ -325,9 +368,19 @@ mod tests {
     }
 
     #[test]
+    fn a_link_from_a_page_reaches_rustyfiles_as_one_argument_or_not_at_all() {
+        let magnet = "magnet:?xt=urn:btih:abc&dn=x y";
+        assert_eq!(open_args(magnet, Some("https://site.example/list")), Some(vec![format!("--hd-open={magnet}"), "--hd-ref=https://site.example/list".into()]));
+        assert_eq!(open_args(magnet, Some("file:///C:/x")).unwrap().len(), 1, "only a web page is named");
+        assert_eq!(open_args("magnet:?a\n--quit", None), None);
+        assert_eq!(open_args(&"m".repeat(9000), None), None);
+        assert_eq!(open_args("", None), None);
+    }
+
+    #[test]
     fn looking_at_the_popup_does_not_start_the_program() {
         let dir = tempfile::tempdir().unwrap();
-        let p = Places { data: dir.path().join("data"), downloads: dir.path().join("downloads"), rustyfiles: None };
+        let p = Places { data: dir.path().join("data"), downloads: dir.path().join("downloads"), rustyfiles: None, ask_first: true, opens_links: true };
         assert_eq!(status(&p)["running"], false);
         assert_eq!(control(&p, &json!({"action":"pauseAll"}))["ok"], false);
         assert!(!p.data.exists());

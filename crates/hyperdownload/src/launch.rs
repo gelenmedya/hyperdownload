@@ -97,6 +97,14 @@ fn open_sheet(data: &Path, list: &[Target]) -> std::io::Result<bool> {
 pub fn run(args: &[String], has_console: bool) -> i32 {
     let list = targets(args);
     let p = host::places();
+    if p.opens_links && !list.is_empty() {
+        // (with its whole path: a running rustyfiles has another current folder)
+        let opened = list.iter().all(|t| match t {
+            Target::Magnet(uri) => host::open_in_rustyfiles(&p, uri, None),
+            Target::Torrent(path) => std::path::absolute(path).is_ok_and(|path| host::open_in_rustyfiles(&p, &path.display().to_string(), None)),
+        });
+        if opened { return 0; }
+    }
     match open_sheet(&p.data, &list) {
         Ok(true) => return 0,
         Ok(false) => {}

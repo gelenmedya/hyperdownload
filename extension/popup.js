@@ -142,6 +142,7 @@ function show(r) {
   $("slowLabel").textContent = limit ? t("slowModeLimit", [`${size(limit)}/s`], `Slow mode (${size(limit)}/s)`) : t("slowMode", undefined, "Slow mode");
   $("downloads").hidden = !r.items.length;
   $("summary").textContent = t("downloadsHeading", undefined, "Downloads") + (r.speed ? ` · ${size(r.speed)}/s` : "");
+  $("open").hidden = !r.opens;
   $("pauseAll").hidden = !(r.active || r.waiting);
   $("resumeAll").hidden = !r.pausedCount;
   const more = r.totalItems - r.items.length;
@@ -182,6 +183,7 @@ async function refresh() {
 }
 
 $("slow").addEventListener("change", (e) => control("setTurtle", { enabled: e.target.checked }));
+$("open").addEventListener("click", () => control("open"));
 $("pauseAll").addEventListener("click", () => control("pauseAll"));
 $("resumeAll").addEventListener("click", () => control("resumeAll"));
 refresh();

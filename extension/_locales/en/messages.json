@@ -161,6 +161,10 @@
     "message": "Pause all",
     "description": "Button that pauses every download."
   },
+  "openDownloads": {
+    "message": "Open",
+    "description": "Button that opens the Downloads page of rustyfiles."
+  },
   "resumeAll": {
     "message": "Resume all",
     "description": "Button that resumes every paused download."
