@@ -41,6 +41,8 @@ pub struct Status {
     /// The file's pieces in order, each with what is written of it and whether a connection is on it now: what a progress bar draws
     /// the connections' work from. One piece from 0 for a download without ranges.
     pub segments: Vec<Segment>,
+    /// The connection was lost and is being tried again: the last error.
+    pub trying_again: Option<String>,
 }
 
 /// One piece of a download: its bytes `start..end`, how many of them are written from `start`, and whether a connection works on it.
@@ -98,6 +100,8 @@ struct Book {
     /// When bytes last came on any connection (or the run began), and whether a worker found that asking again will not help.
     progress_at: Instant,
     gave_up: bool,
+    /// The last try brought nothing, and no connection got anything since.
+    trying_again: bool,
     /// Resume was asked for while a pause was still stopping the connections: the download goes on once they have stopped.
     resume_wanted: bool,
     speed: u64,
@@ -167,6 +171,9 @@ const MAX_FRUITLESS: u32 = 6;
 /// A download is given up only when no connection got anything for this long. The tries were counted for all connections together:
 /// four of them losing the same server used up four of the six at once, and a server away for 3 s ended the download.
 const GIVE_UP_AFTER: Duration = Duration::from_secs(20);
+/// ... and for this long when part of the file is here already: the address is good, so it is the network that is away (a router that
+/// starts again, a laptop between two networks).
+const RECONNECT_FOR: Duration = Duration::from_secs(10 * 60);
 /// An answer that ended with less than this counts as a try that brought nothing: it is waited before the next. Without that a server
 /// that closes right after its answer's head was asked again thousands of times a second.
 const LITTLE: u64 = 64 * 1024;
@@ -340,6 +347,7 @@ impl Download {
             connections: b.workers,
             resumable: b.ranges && b.total.is_some(),
             segments: segments_of(&b),
+            trying_again: b.last_error.clone().filter(|_| b.trying_again && matches!(b.phase, Phase::Starting | Phase::Running)),
         }
     }
 
@@ -476,6 +484,7 @@ impl Book {
             last_error: None,
             progress_at: Instant::now(),
             gave_up: false,
+            trying_again: false,
             resume_wanted: false,
             speed: 0,
         }
@@ -962,6 +971,7 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
         b.streamed = 0;
         b.progress_at = Instant::now();
         b.gave_up = false;
+        b.trying_again = false;
         b.phase = Phase::Running;
         shared.changed.notify_all();
     }
@@ -1193,14 +1203,15 @@ fn finish(shared: &Shared, file: Arc<File>, target: &Path) -> Phase {
 }
 
 /// Whether a connection's failure ends the download: it tried often enough, and no other connection got anything for long either.
-fn gives_up(tries: u32, since_progress: Duration) -> bool {
-    tries >= MAX_FRUITLESS && since_progress >= GIVE_UP_AFTER
+fn gives_up(tries: u32, since_progress: Duration, has_part: bool) -> bool {
+    tries >= MAX_FRUITLESS && since_progress >= if has_part { RECONNECT_FOR } else { GIVE_UP_AFTER }
 }
 
 /// Writes down a try that brought nothing; true when the download is given up with it.
 fn failed_try(b: &mut Book, error: String, tries: u32) -> bool {
     b.last_error = Some(error);
-    b.gave_up |= gives_up(tries, b.progress_at.elapsed());
+    b.trying_again = true;
+    b.gave_up |= gives_up(tries, b.progress_at.elapsed(), b.done() > 0);
     b.gave_up
 }
 
@@ -1361,6 +1372,7 @@ fn work(shared: &Arc<Shared>, run: u64, file: &File, agent: &ureq::Agent, initia
                     // (the end may have moved while writing: count only up to it)
                     p.done += (n as u64).min(p.end.saturating_sub(p.next()));
                     b.progress_at = Instant::now();
+                    b.trying_again = false;
                     got += n as u64;
                 }
                 Err(e) => {

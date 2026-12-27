@@ -663,7 +663,7 @@ pub async fn pause_all(hub: &Arc<Hub>, pause: bool) {
 fn downloads(hub: &Hub, maps: bool) -> Vec<Value> {
     let mut out: Vec<Value> = hub.http_jobs().into_iter().map(http_row).collect();
     for e in hub.ended() {
-        let s = hd_engine::Status { phase: e.phase.clone(), name: e.target.as_ref().and_then(|t| t.file_name()).map(|n| n.to_string_lossy().into_owned()), total: None, done: 0, speed: 0, connections: 0, resumable: false, segments: Vec::new() };
+        let s = hd_engine::Status { phase: e.phase.clone(), name: e.target.as_ref().and_then(|t| t.file_name()).map(|n| n.to_string_lossy().into_owned()), total: None, done: 0, speed: 0, connections: 0, resumable: false, segments: Vec::new(), trying_again: None };
         out.push(http_status(e.gid, &s, &e.url, &e.dir, e.target.clone()));
     }
     for t in hub.torrent.list() {
@@ -771,6 +771,9 @@ fn http_status(gid: u64, s: &hd_engine::Status, url: &str, dir: &std::path::Path
         "hdResumable": s.resumable,
         // the pieces, each [start, end, written, a connection on it]: the progress bar's segments (at most 64; more are merged)
         "hdSegments": segments_json(&s.segments),
+        // (the connection was lost, and it goes on by itself once the network is back)
+        "hdReconnecting": s.trying_again.is_some(),
+        "hdLastError": s.trying_again.as_deref().unwrap_or_default(),
     })
 }
 
@@ -1354,7 +1357,7 @@ mod state_tests {
         let http = hd_engine::Status {
             phase: Phase::Running, name: Some("book.pdf".into()), total: Some(100), done: 25,
             speed: 1024, connections: 1, resumable: true,
-            segments: vec![hd_engine::Segment { start: 0, end: 100, done: 25, active: true }],
+            segments: vec![hd_engine::Segment { start: 0, end: 100, done: 25, active: true }], trying_again: None,
         };
         let torrent = TorrentView {
             id: 2, info_hash: "a".repeat(40), name: "archive.iso".into(), state: "live", error: None,
@@ -1407,7 +1410,7 @@ mod state_tests {
         let dir = PathBuf::from("Downloads");
         let paused = hd_engine::Status {
             phase: Phase::Paused, name: Some("clip.mp4".into()), total: Some(200), done: 50,
-            speed: 0, connections: 0, resumable: true, segments: vec![],
+            speed: 0, connections: 0, resumable: true, segments: vec![], trying_again: None,
         };
         let rows = vec![
             http_status(1, &paused, "https://example.org/clip.mp4", &dir, Some(dir.join("clip.mp4"))),

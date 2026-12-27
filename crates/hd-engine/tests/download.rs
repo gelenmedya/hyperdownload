@@ -322,8 +322,10 @@ fn a_server_that_is_away_for_a_moment_does_not_end_the_download() {
     }
     s.rules.away.store(true, Ordering::SeqCst);
     thread::sleep(Duration::from_secs(4));
+    assert!(d.status().trying_again.is_some(), "it says that it is reconnecting");
     s.rules.away.store(false, Ordering::SeqCst);
     assert_eq!(std::fs::read(done_path(&d)).unwrap(), *s.body);
+    assert_eq!(d.status().trying_again, None);
 }
 
 /// A server that closes after the head of each answer was asked again without a pause, for ever.
