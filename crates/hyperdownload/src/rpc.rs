@@ -96,6 +96,7 @@ const METHODS: &[&str] = &[
     "hd.state",
     "hd.peers",
     "hd.trackers",
+    "hd.popupStatus",
     "hd.getTurtle",
     "hd.setTurtle",
     "hd.reannounce",
@@ -398,6 +399,7 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             }
             status_of(hub, gid).ok_or_else(|| bad("no such download"))
         }
+        "hd.popupStatus" => Ok(popup_status(&all(hub), hub.options.turtle())),
         "hd.getTurtle" => Ok(hub.options.turtle()),
         "hd.setTurtle" => {
             let changes = params.first().filter(|v| v.is_object()).cloned().ok_or_else(|| bad("Expected an options object."))?;
@@ -698,6 +700,32 @@ fn status_of(hub: &Hub, gid: u64) -> Option<Value> {
     }?;
     hub.mark_waiting(std::slice::from_mut(&mut row));
     Some(row)
+}
+
+/// What the browser extension's popup shows, in one small answer: slow mode, and the first downloads that are not finished.
+fn popup_status(rows: &[Value], turtle: Value) -> Value {
+    let number = |row: &Value, key: &str| row[key].as_str().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
+    let short = |s: &str, max: usize| s.chars().take(max).collect::<String>();
+    let open: Vec<&Value> = rows.iter()
+        .filter(|r| r["hdSeeding"] != true && matches!(r["status"].as_str(), Some("active" | "paused" | "waiting" | "error"))).collect();
+    let count = |status: &str| open.iter().filter(|r| r["status"] == status).count();
+    let items: Vec<Value> = open.iter().take(8).map(|r| {
+        let path = r["files"][0]["path"].as_str().and_then(|p| p.rsplit(['\\', '/']).next());
+        let url = r["files"][0]["uris"][0]["uri"].as_str();
+        let name = [r["hdTitle"].as_str(), r["bittorrent"]["info"]["name"].as_str(), path, url].into_iter().flatten().find(|n| !n.is_empty());
+        let (done, total, speed) = (number(r, "completedLength"), number(r, "totalLength"), number(r, "downloadSpeed"));
+        json!({
+            "gid": r["gid"], "status": r["status"], "name": short(name.unwrap_or("download"), 180), "done": done, "total": total, "speed": speed,
+            "eta": r["hdEta"].as_u64().or_else(|| (speed > 0 && total > done).then(|| (total - done) / speed)),
+            "error": short(r["errorMessage"].as_str().unwrap_or_default(), 240),
+        })
+    }).collect();
+    json!({
+        "ok": true, "running": true, "version": env!("CARGO_PKG_VERSION"),
+        "active": count("active"), "waiting": count("waiting"), "runningCount": count("active"), "pausedCount": count("paused"), "totalItems": open.len(),
+        "speed": open.iter().map(|r| number(r, "downloadSpeed")).sum::<u64>(),
+        "turtle": turtle, "items": items,
+    })
 }
 
 fn http_row(job: hub::HttpJob) -> Value {
@@ -1296,6 +1324,24 @@ mod state_tests {
         assert!(!add_options(&json!({})).paused);
         assert!(METHODS.contains(&"hd.claimChoice"));
         assert!(METHODS.contains(&"hd.setUrl"));
+    }
+
+    #[test]
+    fn the_popup_gets_the_unfinished_downloads_only_and_few_of_them() {
+        let http = |status: &str, name: &str, speed: u64| json!({"gid":"01","status":status,"totalLength":"1000","completedLength":"400",
+            "downloadSpeed":speed.to_string(),"errorMessage":"","files":[{"path":format!("C:\\\\dl\\\\{name}"),"uris":[{"uri":"https://e.com/x?token=1"}]}]});
+        let mut rows = vec![http("active", "a.zip", 100), http("complete", "b.zip", 0), http("error", "c.zip", 0), http("removed", "d.zip", 0)];
+        let mut seeding = http("active", "e.mkv", 0);
+        seeding["hdSeeding"] = json!(true);
+        rows.push(seeding);
+        let s = popup_status(&rows, json!({"enabled": true}));
+        assert_eq!(s["items"].as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap()).collect::<Vec<_>>(), ["a.zip", "c.zip"]);
+        assert_eq!((&s["active"], &s["speed"], &s["totalItems"], &s["items"][0]["eta"]), (&json!(1), &json!(100), &json!(2), &json!(6)));
+        assert_eq!(s["turtle"]["enabled"], true);
+        let many = vec![http("paused", &"n".repeat(400), 0); 20];
+        let s = popup_status(&many, Value::Null);
+        assert_eq!((s["items"].as_array().unwrap().len(), &s["pausedCount"], &s["totalItems"]), (8, &json!(20), &json!(20)));
+        assert_eq!(s["items"][0]["name"].as_str().unwrap().len(), 180);
     }
 
     #[test]
