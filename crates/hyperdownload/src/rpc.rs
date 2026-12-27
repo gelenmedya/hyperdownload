@@ -109,6 +109,7 @@ const METHODS: &[&str] = &[
     "hd.choose",
     "hd.streamUrl",
     "hd.setUrl",
+    "hd.removeWithFiles",
     "hd.getProxy",
     "hd.setProxy",
     "hd.testProxy",
@@ -171,7 +172,7 @@ fn choice(p: &Pending) -> Value {
 pub(crate) async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Value, Fail> {
     if matches!(method, "aria2.addUri" | "aria2.addTorrent" | "hd.acceptPreview" | "hd.choose" |
         "aria2.pause" | "aria2.forcePause" | "aria2.unpause" | "aria2.forceStart" | "aria2.changePosition" |
-        "aria2.remove" | "aria2.forceRemove" | "aria2.changeGlobalOption" | "hd.setTurtle") {
+        "aria2.remove" | "aria2.forceRemove" | "hd.removeWithFiles" | "aria2.changeGlobalOption" | "hd.setTurtle") {
         let _guard = hub.admission.lock().await;
         hub.resolve_additions();
         let result = call_method(hub, method, params).await;
@@ -300,8 +301,10 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             }
             Ok(json!(gid_text(gid)))
         }
-        "aria2.remove" | "aria2.forceRemove" => {
+        "aria2.remove" | "aria2.forceRemove" | "hd.removeWithFiles" => {
             let gid = param_gid(params, 0)?;
+            // (a torrent's files, finished ones too; the engine sees to it that nothing but its own files goes)
+            let files = method == "hd.removeWithFiles";
             hub.dequeue(hub.canonical(gid), true);
             // (removing a seeding torrent ends its seeding, and its limits go with it)
             if let Some(hash) = torrent_hash(hub, gid) {
@@ -316,11 +319,11 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
                     None => return Err(bad("no such download")),
                 },
                 Named::Torrent(id) => {
-                    hub.torrent.remove(id, false).await.map_err(|e| bad(e.to_string()))?;
+                    hub.torrent.remove(id, files).await.map_err(|e| bad(e.to_string()))?;
                 }
                 Named::Adding(key) => match hub.torrent.resolved(key) {
                     Some(id) => {
-                        hub.torrent.remove(id, false).await.map_err(|e| bad(e.to_string()))?;
+                        hub.torrent.remove(id, files).await.map_err(|e| bad(e.to_string()))?;
                     }
                     None => hub.torrent.dismiss_pending(key),
                 },
@@ -1107,6 +1110,38 @@ mod state_tests {
         }).await.unwrap();
         assert!(e.view(id, true).unwrap().files.unwrap().iter().all(|f| f.included));
         server.abort();
+        e.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn removing_with_files_takes_the_torrents_files_and_no_finished_download() {
+        use hd_torrent::engine::{Engine, EngineConfig, StorageMode};
+        let _lock = swarm::engine_lock().await;
+        let sw = swarm::Swarm::start(&[swarm::MIB + 377, swarm::MIB + 378]).await;
+        let tmp = tempfile::tempdir().unwrap();
+        let (data, downloads) = (tmp.path().join("data"), tmp.path().join("downloads"));
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&downloads).unwrap();
+        let finished = downloads.join("finished.zip");
+        std::fs::write(&finished, b"zip").unwrap();
+        let jobs = json!([{"gid":7,"url":"http://127.0.0.1:9/finished.zip","dir":downloads,"target":finished,"status":"complete","error":null}]);
+        std::fs::write(data.join("jobs.json"), jobs.to_string()).unwrap();
+        let e = Engine::start(EngineConfig {
+            data_dir: data.clone(), default_download_dir: downloads.clone(), storage: StorageMode::Disk, listen_port: 0,
+        }, Arc::new(|_| {})).await.unwrap();
+        let hub = Arc::new(Hub::new("test".into(), data, downloads, e.clone()));
+        for method in ["hd.removeWithFiles", "aria2.remove"] {
+            let (id, _) = sw.engine_add(&e).await;
+            assert!(swarm::wait_for(60, || e.view(id, false).is_some_and(|v| v.finished)).await);
+            let paths: Vec<PathBuf> = (0..2).map(|f| e.file_path(id, f).unwrap()).collect();
+            dispatch(&hub, method, &[json!(gid_text(TORRENT | id as u64))]).await.unwrap();
+            assert!(e.view(id, false).is_none());
+            assert_eq!(paths.iter().all(|p| p.exists()), method == "aria2.remove", "{method}");
+        }
+        // (rustyfiles moves a finished file to the Recycle Bin itself)
+        dispatch(&hub, "hd.removeWithFiles", &[json!(gid_text(7))]).await.unwrap();
+        assert!(status_of(&hub, 7).is_none() && finished.exists());
+        assert!(dispatch(&hub, "hd.removeWithFiles", &[json!(gid_text(7))]).await.is_err());
         e.shutdown().await;
     }
 
