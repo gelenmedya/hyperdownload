@@ -114,6 +114,12 @@ fn serve(args: &[String]) {
         eprintln!("{}: {e}", data.display());
         std::process::exit(1);
     }
+    // Two engines on one data folder write over each other's lists and torrent session. One that finds another there ends; whoever
+    // started it finds the other by its `rpc.json`, which that one writes again when it was removed (below).
+    let Some(_lock) = only_one(&data, Duration::from_secs(5)) else {
+        eprintln!("another hyperdownload is running with {}", data.display());
+        return;
+    };
     let rt = tokio::runtime::Runtime::new().expect("tokio");
     rt.block_on(async move {
         let engine = match Engine::start(
@@ -145,6 +151,10 @@ fn serve(args: &[String]) {
             loop {
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 saver.save();
+                // (removed by a program that took this one for dead: it was only busy)
+                if !saver.data.join("rpc.json").exists() {
+                    write_rpc_file(&saver.data, port, &saver.token);
+                }
             }
         });
 
@@ -161,6 +171,21 @@ fn serve(args: &[String]) {
             eprintln!("the server stopped: {e}");
         }
     });
+}
+
+/// The lock on the data folder, held for as long as the file is open; none when another engine has it. One that is just ending gets
+/// `patience` to let it go. Where the file can't be made or locked at all, the engine runs without.
+fn only_one(data: &std::path::Path, patience: Duration) -> Option<Option<std::fs::File>> {
+    let Ok(file) = std::fs::OpenOptions::new().create(true).write(true).truncate(false).open(data.join("engine.lock")) else { return Some(None) };
+    let until = std::time::Instant::now() + patience;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Some(Some(file)),
+            Err(std::fs::TryLockError::Error(_)) => return Some(None),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() >= until => return None,
+            Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(100)),
+        }
+    }
 }
 
 /// 32 random bytes as hex: the secret every request carries.
@@ -229,6 +254,21 @@ fn token_given(headers: &HeaderMap, query: Option<&str>, token: &str) -> bool {
     let in_header = headers.get("x-hd-token").and_then(|v| v.to_str().ok()) == Some(token);
     let in_query = query.is_some_and(|q| q.split('&').any(|kv| kv.strip_prefix("token=") == Some(token)));
     in_header || in_query
+}
+
+#[cfg(test)]
+mod lock_tests {
+    use super::*;
+
+    #[test]
+    fn one_engine_for_a_data_folder_and_the_next_once_it_ended() {
+        let data = tempfile::tempdir().unwrap();
+        let first = only_one(data.path(), Duration::ZERO).expect("free");
+        assert!(first.is_some());
+        assert!(only_one(data.path(), Duration::from_millis(150)).is_none(), "taken");
+        drop(first);
+        assert!(only_one(data.path(), Duration::ZERO).is_some_and(|l| l.is_some()), "free again");
+    }
 }
 
 #[cfg(test)]
