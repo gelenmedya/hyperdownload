@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hd_engine::{Download, Phase, Request, part_of, state_of};
+use hd_engine::{Download, Phase, Request, part_of, state_of, take_over_state};
 
 /// What the test server does.
 #[derive(Default)]
@@ -385,6 +385,96 @@ fn a_download_without_ranges_leaves_no_unfinished_file_and_touches_no_other() {
     assert!(part_of(&target).exists());
     assert_eq!(done_path(&second), target);
     assert_eq!(std::fs::read(&target).unwrap(), *s.body);
+}
+
+/// Where the other build kept the state of `target`.
+fn kept_state(kept: &std::path::Path, target: &std::path::Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(target.to_string_lossy().to_ascii_lowercase().as_bytes());
+    kept.join(format!("{}.hdpart.json", hash.iter().take(12).map(|b| format!("{b:02x}")).collect::<String>()))
+}
+
+/// A state file as each build writes it, with 2 of the 6 MB fetched: from either, only the rest is fetched. The other build kept it in
+/// a folder of its own and wrote more into it.
+#[test]
+fn the_state_files_of_both_builds_go_on() {
+    for other_build in [false, true] {
+        let s = serve(6 * MB, Rules { ranges: true, etag: Mutex::new(Some("\"v1\"".into())), ..Default::default() });
+        let dir = folder(if other_build { "state-other" } else { "state-own" });
+        let kept = dir.join("state");
+        std::fs::create_dir_all(&kept).unwrap();
+        let target = dir.join("Film.bin");
+        let mut part = vec![0u8; 6 * MB];
+        part[..2 * MB].copy_from_slice(&s.body[..2 * MB]);
+        std::fs::write(part_of(&target), part).unwrap();
+        let common = format!(
+            r#""url":"{}","name":"Film.bin","total":6291456,"pieces":[{{"start":0,"end":3145728,"done":2097152}},{{"start":3145728,"end":6291456,"done":0}}],"validator":"\"v1\"""#,
+            url(&s, "Film.bin")
+        );
+        let old = kept_state(&kept, &target);
+        if other_build {
+            std::fs::write(&old, format!(r#"{{{common},"dir":{:?},"original_url":null}}"#, dir.display().to_string())).unwrap();
+        } else {
+            std::fs::write(state_of(&target), format!("{{{common}}}")).unwrap();
+        }
+        take_over_state(&target, &kept);
+        assert!(!old.exists() && state_of(&target).exists());
+        let d = Download::paused_from(&state_of(&target), Request::default()).unwrap();
+        assert_eq!(d.status().done, 2 * MB as u64);
+        d.resume();
+        assert_eq!(done_path(&d), target);
+        assert_eq!(std::fs::read(&target).unwrap(), *s.body);
+        let sent = s.sent.load(Ordering::SeqCst);
+        assert!(sent < 5 * MB as u64, "only the rest was fetched: {sent}");
+    }
+}
+
+#[test]
+fn a_newer_state_beside_the_file_is_not_replaced_by_an_old_one() {
+    let dir = folder("state-newer");
+    let target = dir.join("n.bin");
+    std::fs::write(part_of(&target), b"").unwrap();
+    let old = kept_state(&dir, &target);
+    std::fs::write(&old, r#"{"url":"http://old/","name":"n.bin","total":1,"pieces":[]}"#).unwrap();
+    thread::sleep(Duration::from_millis(50));
+    std::fs::write(state_of(&target), "newer").unwrap();
+    take_over_state(&target, &dir);
+    assert_eq!(std::fs::read_to_string(state_of(&target)).unwrap(), "newer");
+    // one that cannot be read is not taken, and not removed
+    std::fs::remove_file(state_of(&target)).unwrap();
+    std::fs::write(&old, "{").unwrap();
+    take_over_state(&target, &dir);
+    assert!(old.exists() && !state_of(&target).exists());
+}
+
+/// Started again, the address a link led to has expired: the link is asked. A page in the place of the file is not taken for it.
+#[test]
+fn an_expired_address_goes_back_to_the_link_and_only_for_the_same_file() {
+    let v1 = || Rules { ranges: true, etag: Mutex::new(Some("\"v1\"".into())), rate: 4 * MB as u64, ..Default::default() };
+    let (link, page) = (serve(6 * MB, v1()), serve(5000, Rules::default()));
+    let expired = serve(1, Rules { status: Some(403), ..Default::default() });
+    let dir = folder("expired");
+    let target = dir.join("x.bin");
+    let d = Download::start(Request { url: url(&link, "x.bin"), dir: dir.clone(), connections: 2, ..Default::default() });
+    while d.status().done < 2 * MB as u64 {
+        thread::sleep(Duration::from_millis(20));
+    }
+    d.pause();
+    let kept = d.wait().done;
+    let saved = std::fs::read_to_string(state_of(&target)).unwrap().replace(&url(&link, "x.bin"), &url(&expired, "x.bin"));
+    let after_restart = |to: &Server| {
+        std::fs::write(state_of(&target), &saved).unwrap();
+        let d = Download::paused_from(&state_of(&target), Request { fallback_url: Some(url(to, "x.bin")), ..Default::default() }).unwrap();
+        d.resume();
+        d
+    };
+    let d = after_restart(&page);
+    assert!(matches!(d.wait().phase, Phase::Failed(ref e) if e.contains("another file")), "{:?}", d.status());
+    assert_eq!(d.status().done, kept);
+    assert!(part_of(&target).exists() && !target.exists());
+    let d = after_restart(&link);
+    assert_eq!(done_path(&d), target);
+    assert_eq!(std::fs::read(&target).unwrap(), *link.body);
 }
 
 /// A fresh link goes on from what is there; one for another file loses nothing, also after the program was started again.

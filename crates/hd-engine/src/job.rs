@@ -504,6 +504,27 @@ pub fn state_of(target: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// Some builds kept the state of an unfinished download in a folder of their own (`kept`), named after a hash of the target. It is
+/// moved to its place beside the file, so that the download goes on instead of starting again; a newer one that is there stays.
+pub fn take_over_state(target: &Path, kept: &Path) {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(target.to_string_lossy().to_ascii_lowercase().as_bytes());
+    let old = kept.join(format!("{}.hdpart.json", hash.iter().take(12).map(|b| format!("{b:02x}")).collect::<String>()));
+    let written = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(at) = written(&old).filter(|_| part_of(target).exists()) else { return };
+    if written(&state_of(target)).is_some_and(|t| t >= at) {
+        return;
+    }
+    let read = |p: &Path| std::fs::read(p).ok().and_then(|b| serde_json::from_slice::<Saved>(&b).ok());
+    if let Some(saved) = read(&old) {
+        write_state(target, &saved);
+        // (only once it is there for certain)
+        if read(&state_of(target)).as_ref() == Some(&saved) {
+            let _ = std::fs::remove_file(old);
+        }
+    }
+}
+
 fn remove_part(target: &Path) {
     let _ = std::fs::remove_file(part_of(target));
     let _ = std::fs::remove_file(state_of(target));
@@ -768,6 +789,14 @@ fn tries_fallback(tries: u32, has_fallback: bool) -> bool {
     has_fallback && tries >= 2
 }
 
+/// Another address for the same file. What is there of it goes on only when that one gives the same file: it may answer with a page
+/// that asks to sign in, which was then saved as the download.
+fn turn_to(shared: &Shared, url: String) {
+    let mut b = shared.book.lock().unwrap();
+    b.url = url;
+    b.replaced = true;
+}
+
 fn probe_with_fallback(shared: &Arc<Shared>, agent: &ureq::Agent, rewrite: impl Fn(&str) -> Option<String>) -> Result<net::Probe, Phase> {
     let req = &shared.req;
     let mut fallback = {
@@ -787,8 +816,7 @@ fn probe_with_fallback(shared: &Arc<Shared>, agent: &ureq::Agent, rewrite: impl 
             // refused: once more from the address the browser's own download had reached (a link only a browser may follow, or
             // one it has used up), or from the pasted URL when the rewritten one was refused, without the cookies when that is another site
             Err(Fail::Refused(_)) if fallback.is_some() => {
-                let to = fallback.take().unwrap_or_default();
-                shared.book.lock().unwrap().url = to;
+                turn_to(shared, fallback.take().unwrap_or_default());
                 continue;
             }
             // A server that limits concurrent/rapid requests (e.g. Dropbox) may return 403 right after the browser's own
@@ -807,8 +835,7 @@ fn probe_with_fallback(shared: &Arc<Shared>, agent: &ureq::Agent, rewrite: impl 
                 // the browser's session): the address the browser's own download had reached is tried instead, once. Only a refusal
                 // did that, so such a link was asked six times and failed without the other address ever being tried (issue 21).
                 if tries_fallback(tries, fallback.is_some()) {
-                    let to = fallback.take().unwrap_or_default();
-                    shared.book.lock().unwrap().url = to;
+                    turn_to(shared, fallback.take().unwrap_or_default());
                     tries = 0;
                     continue;
                 }
@@ -860,9 +887,9 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
         (_, Some(n)) => names::safe(n),
         _ => names::safe(probe.name.as_deref().unwrap_or("download")),
     };
-    // A link the user put in the place of an expired one, for another file or for a page that asks to sign in: what was fetched stays,
+    // A link the user put in the place of an expired one, or the next address after a refusal, for another file or for a page that asks to sign in: what was fetched stays,
     // for a better link. (A file that changed behind its own link starts again, below.)
-    if !same && saved.as_ref().is_some_and(|s| s.replaced) {
+    if !same && saved.is_some() && shared.book.lock().unwrap().replaced {
         return Phase::Failed("the new link gives another file than the one started; what was downloaded is kept".into());
     }
     if !same && (saved.is_none() || probe.ranges) {

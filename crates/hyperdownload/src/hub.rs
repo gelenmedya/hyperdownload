@@ -68,6 +68,9 @@ struct Listed {
     url: String,
     #[serde(default)]
     link: String,
+    /// What another build calls the link.
+    #[serde(default, skip_serializing)]
+    original_url: Option<String>,
     dir: PathBuf,
     /// The finished file, or the file it will be.
     target: Option<PathBuf>,
@@ -166,17 +169,20 @@ impl Hub {
         for l in list {
             top = top.max(l.gid);
             // (a list from before the link was kept)
-            let link = if l.link.is_empty() { l.url.clone() } else { l.link };
+            let link = Some(l.link).filter(|s| !s.is_empty()).or(l.original_url).unwrap_or_else(|| l.url.clone());
+            // where the link led to may have expired since: the link itself is then asked again
+            let fallback_url = Some(link.clone()).filter(|k| *k != l.url);
+            if let Some(target) = &l.target { hd_engine::take_over_state(target, &self.data.join("state")); }
             let resumable = l.target.as_deref().map(state_of).filter(|s| s.exists());
             match (l.status.as_str(), resumable) {
                 ("paused", None) if l.target.is_none() => {
-                    let download = Download::paused(Request { url: l.url, dir: l.dir.clone(), name: l.name, sha256: l.sha256, connections: self.options.connections(), ..Default::default() });
+                    let download = Download::paused(Request { url: l.url, dir: l.dir.clone(), name: l.name, sha256: l.sha256, connections: self.options.connections(), fallback_url, ..Default::default() });
                     download.set_limit(l.limit);
                     download.share_limit(self.bandwidth.clone());
                     self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download, dir: l.dir, link });
                 }
                 ("paused" | "active", Some(state)) => {
-                    if let Ok(d) = Download::paused_from(&state, Request { dir: l.dir.clone(), name: l.name, sha256: l.sha256, connections: self.options.connections(), ..Default::default() }) {
+                    if let Ok(d) = Download::paused_from(&state, Request { dir: l.dir.clone(), name: l.name, sha256: l.sha256, connections: self.options.connections(), fallback_url, ..Default::default() }) {
                         d.set_limit(l.limit);
                         d.share_limit(self.bandwidth.clone());
                         self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download: d, dir: l.dir, link });
@@ -212,7 +218,7 @@ impl Hub {
             };
             list.push(Listed {
                 name: j.download.requested_name().map(str::to_owned), sha256: j.download.expected_sha256().map(str::to_owned),
-                limit: j.download.limit(), gid: j.gid, url: j.download.url(), link: j.link.clone(), dir: j.dir.clone(), target: j.download.target(), status: status.into(), error
+                limit: j.download.limit(), gid: j.gid, url: j.download.url(), link: j.link.clone(), original_url: None, dir: j.dir.clone(), target: j.download.target(), status: status.into(), error
             });
         }
         for e in self.ended.lock().unwrap().iter() {
@@ -222,7 +228,7 @@ impl Hub {
                 _ => ("removed", None),
             };
             list.push(Listed { name: e.name.clone(), sha256: e.sha256.clone(), limit: e.limit,
-                gid: e.gid, url: e.url.clone(), link: e.link.clone(), dir: e.dir.clone(), target: e.target.clone(), status: status.into(), error });
+                gid: e.gid, url: e.url.clone(), link: e.link.clone(), original_url: None, dir: e.dir.clone(), target: e.target.clone(), status: status.into(), error });
         }
         if let Ok(bytes) = serde_json::to_vec_pretty(&list) {
             // The timer asks every five seconds, also while nothing is being downloaded: the same list was written over the file
@@ -295,8 +301,9 @@ impl Hub {
     pub fn retry_http(&self, gid: u64) -> Option<Download> {
         let failed = self.ended.lock().unwrap().iter()
             .find(|e| e.gid == gid && matches!(e.phase, Phase::Failed(_))).cloned()?;
-        let req = Request { url: failed.url, dir: failed.dir.clone(), name: failed.name,
-            sha256: failed.sha256, connections: self.options.connections(), ..Default::default() };
+        let req = Request { url: failed.url.clone(), dir: failed.dir.clone(), name: failed.name,
+            sha256: failed.sha256, connections: self.options.connections(),
+            fallback_url: Some(failed.link.clone()).filter(|k| *k != failed.url), ..Default::default() };
         let download = failed.target.as_deref().map(state_of)
             .and_then(|state| Download::paused_from(&state, req.clone()).ok())
             .unwrap_or_else(|| Download::paused(req));
