@@ -143,10 +143,7 @@ impl Seeding {
 
     fn save(&self, st: &State) {
         if let Ok(bytes) = serde_json::to_vec_pretty(&st.saved) {
-            let tmp = self.file.with_extension("json.tmp");
-            if std::fs::write(&tmp, bytes).is_ok() {
-                let _ = std::fs::rename(&tmp, &self.file);
-            }
+            let _ = crate::history::write_atomic(&self.file, &bytes);
         }
     }
 
