@@ -144,9 +144,14 @@ pub fn connect(p: &Places) -> Result<(u16, String), String> {
     Err("hyperdownload did not start".into())
 }
 
+/// Whether it is an http or https address, however its scheme is written ("HTTPS://" is one too).
+pub fn is_web(url: &str) -> bool {
+    url.split_once("://").is_some_and(|(s, _)| s.eq_ignore_ascii_case("http") || s.eq_ignore_ascii_case("https"))
+}
+
 /// What the extension may hand over: a web link, or a magnet link (from the right-click menu).
 fn is_addable(url: &str) -> bool {
-    url.starts_with("http://") || url.starts_with("https://") || url.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("magnet:"))
+    is_web(url) || url.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("magnet:"))
 }
 
 /// rustyfiles shows a download as a card of its Status Center (a running one takes the message to its window).
@@ -249,6 +254,7 @@ mod tests {
     #[test]
     fn web_and_magnet_links_may_be_added() {
         assert!(is_addable("https://example.com/a.zip") && is_addable("http://example.com/a") && is_addable("magnet:?xt=urn:btih:abc") && is_addable("MAGNET:?xt=urn:btih:abc"));
+        assert!(is_addable("HTTPS://example.com/a.zip"));
         assert!(!is_addable("file:///C:/a.zip") && !is_addable("javascript:alert(1)") && !is_addable("blob:https://x/1") && !is_addable("magnet") && !is_addable(""));
     }
 
