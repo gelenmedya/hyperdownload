@@ -4,6 +4,8 @@
 //!   {"type":"ping"}                          -> {"ok":true,"version":"0.1.0"}
 //!   {"type":"add","url":…,"name":…,"referer":…,"cookie":…,"userAgent":…}
 //!                                            -> {"ok":true,"gid":"…"} or {"ok":false,"error":"…"}
+//!   {"type":"status"}                        -> what the popup shows (`hd.popupStatus`); "running":false when it is not running
+//!   {"type":"control","action":…,"gid":…}    -> {"ok":true} (see `action_call`)
 //!
 //! Where the program keeps its data, where downloads go and which rustyfiles shows them come from `host.json` beside the exe,
 //! written by rustyfiles when it installs the add-on (`{"data": …, "downloads": …, "rustyfiles": …}`). The running program is found by
@@ -211,6 +213,39 @@ fn add(p: &Places, msg: &Value) -> Value {
     }
 }
 
+/// What the popup shows. Looking at it does not start the program.
+fn status(p: &Places) -> Value {
+    let Some((port, token)) = running(&p.data) else { return json!({ "ok": true, "running": false, "version": env!("CARGO_PKG_VERSION") }) };
+    call(port, &token, "hd.popupStatus", vec![]).unwrap_or_else(|e| json!({ "ok": false, "error": e }))
+}
+
+/// The popup's buttons, as calls to the program: only these.
+fn action_call(msg: &Value) -> Option<(&'static str, Vec<Value>)> {
+    let gid = || msg["gid"].as_str().and_then(crate::hub::gid_of).map(|gid| (gid, vec![msg["gid"].clone()]));
+    Some(match msg["action"].as_str()? {
+        "pauseAll" => ("aria2.pauseAll", vec![]),
+        "resumeAll" => ("aria2.unpauseAll", vec![]),
+        "pause" => ("aria2.pause", gid()?.1),
+        "resume" => ("aria2.unpause", gid()?.1),
+        // (a torrent that failed is taken off the list, and its files stay)
+        "dismiss" => {
+            let (gid, params) = gid()?;
+            (if matches!(crate::hub::named(gid), crate::hub::Named::Http(_)) { "aria2.removeDownloadResult" } else { "aria2.remove" }, params)
+        }
+        "setTurtle" => ("hd.setTurtle", vec![json!({ "enabled": msg["enabled"].as_bool()? })]),
+        _ => return None,
+    })
+}
+
+fn control(p: &Places, msg: &Value) -> Value {
+    let Some((method, params)) = action_call(msg) else { return json!({ "ok": false, "error": "unknown action" }) };
+    let Some((port, token)) = running(&p.data) else { return json!({ "ok": false, "error": "hyperdownload is not running" }) };
+    match call(port, &token, method, params) {
+        Ok(_) => json!({ "ok": true }),
+        Err(e) => json!({ "ok": false, "error": e }),
+    }
+}
+
 /// Answers the browser's messages until it closes the pipe.
 pub fn run() {
     let p = places();
@@ -226,6 +261,8 @@ pub fn run() {
         let reply = match msg.get("type").and_then(Value::as_str) {
             Some("ping") => json!({ "ok": true, "version": env!("CARGO_PKG_VERSION") }),
             Some("add") => add(&p, &msg),
+            Some("status") => status(&p),
+            Some("control") => control(&p, &msg),
             _ => json!({ "ok": false, "error": "unknown message" }),
         };
         write_message(&mut out, &reply);
@@ -269,5 +306,30 @@ mod tests {
         let mut big = (2u32 << 20).to_le_bytes().to_vec();
         big.extend(vec![b' '; 10]);
         assert!(read_message(&mut std::io::Cursor::new(big)).is_none());
+    }
+
+    #[test]
+    fn the_popup_reaches_its_own_buttons_and_nothing_else() {
+        let of = |v: Value| action_call(&v).map(|(m, p)| (m, Value::Array(p)));
+        assert_eq!(of(json!({"action":"pauseAll"})), Some(("aria2.pauseAll", json!([]))));
+        assert_eq!(of(json!({"action":"setTurtle","enabled":true,"downloadLimit":1})), Some(("hd.setTurtle", json!([{"enabled":true}]))));
+        assert_eq!(of(json!({"action":"setTurtle"})), None);
+        let http = crate::hub::gid_text(7);
+        assert_eq!(of(json!({"action":"pause","gid":http})), Some(("aria2.pause", json!([http]))));
+        assert_eq!(of(json!({"action":"dismiss","gid":http})), Some(("aria2.removeDownloadResult", json!([http]))));
+        let torrent = crate::hub::gid_text(crate::hub::TORRENT | 3);
+        assert_eq!(of(json!({"action":"dismiss","gid":torrent})), Some(("aria2.remove", json!([torrent]))));
+        for refused in [json!({"action":"pause"}), json!({"action":"pause","gid":"no gid"}), json!({"action":"hd.removeWithFiles","gid":http}), json!({})] {
+            assert_eq!(of(refused.clone()), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn looking_at_the_popup_does_not_start_the_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Places { data: dir.path().join("data"), downloads: dir.path().join("downloads"), rustyfiles: None };
+        assert_eq!(status(&p)["running"], false);
+        assert_eq!(control(&p, &json!({"action":"pauseAll"}))["ok"], false);
+        assert!(!p.data.exists());
     }
 }
