@@ -440,6 +440,32 @@ fn a_pause_and_a_cancel_do_not_wait_for_connections_that_hang() {
     assert_eq!(soon(&d).phase, Phase::Cancelled);
 }
 
+/// A resume that came while the pause was still stopping the connections was dropped, and the download stayed paused.
+#[test]
+fn a_resume_right_after_a_pause_is_not_lost() {
+    let s = serve(4 * MB, Rules { ranges: true, hang_after: Mutex::new(Some(MB as u64 / 4)), ..Default::default() });
+    let d = Download::start(Request { url: url(&s, "again.bin"), dir: folder("again"), connections: 2, ..Default::default() });
+    while d.status().done < MB as u64 / 2 {
+        thread::sleep(Duration::from_millis(20));
+    }
+    *s.rules.hang_after.lock().unwrap() = None;
+    d.pause();
+    assert!(d.can_resume());
+    d.resume();
+    assert_eq!(std::fs::read(done_path(&d)).unwrap(), *s.body);
+
+    // paused, resumed and paused again: the last word counts
+    let s = serve(4 * MB, Rules { ranges: true, rate: MB as u64 / 2, ..Default::default() });
+    let d = Download::start(Request { url: url(&s, "last.bin"), dir: folder("last-word"), connections: 2, ..Default::default() });
+    while d.status().done < MB as u64 / 4 {
+        thread::sleep(Duration::from_millis(20));
+    }
+    d.pause();
+    d.resume();
+    d.pause();
+    assert_eq!(d.wait().phase, Phase::Paused);
+}
+
 #[test]
 fn a_refusal_fails_at_once_and_a_taken_name_gets_a_number() {
     let s = serve(10, Rules { status: Some(404), ..Default::default() });

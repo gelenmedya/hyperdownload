@@ -90,6 +90,8 @@ struct Book {
     /// When bytes last came on any connection (or the run began), and whether a worker found that asking again will not help.
     progress_at: Instant,
     gave_up: bool,
+    /// Resume was asked for while a pause was still stopping the connections: the download goes on once they have stopped.
+    resume_wanted: bool,
     speed: u64,
 }
 
@@ -265,24 +267,40 @@ impl Download {
 
     /// Stops the connections; what was fetched stays (when the server answers ranges). [`Download::resume`] goes on.
     pub fn pause(&self) {
-        let b = self.shared.book.lock().unwrap();
+        let mut b = self.shared.book.lock().unwrap();
         if matches!(b.phase, Phase::Running | Phase::Starting) {
             self.shared.pause.store(true, Ordering::SeqCst);
+            b.resume_wanted = false;
         }
+    }
+
+    /// Whether it can be resumed: paused, failed, or still stopping after a pause.
+    pub fn can_resume(&self) -> bool {
+        let b = self.shared.book.lock().unwrap();
+        matches!(b.phase, Phase::Paused | Phase::Failed(_)) || self.stopping(&b)
+    }
+
+    /// Whether a pause is stopping the connections (`b` is the locked book).
+    fn stopping(&self, b: &Book) -> bool {
+        matches!(b.phase, Phase::Starting | Phase::Running) && self.shared.pause.load(Ordering::SeqCst)
     }
 
     /// Goes on after a pause, or tries again after a failure.
     pub fn resume(&self) {
         let saved = {
             let mut b = self.shared.book.lock().unwrap();
+            if self.stopping(&b) {
+                b.resume_wanted = true;
+                return;
+            }
             if !matches!(b.phase, Phase::Paused | Phase::Failed(_)) {
                 return;
             }
             b.phase = Phase::Starting;
             b.last_error = None;
+            self.shared.pause.store(false, Ordering::SeqCst);
             b.saved()
         };
-        self.shared.pause.store(false, Ordering::SeqCst);
         self.spawn_leader(saved);
     }
 
@@ -313,8 +331,18 @@ impl Download {
     fn spawn_leader(&self, saved: Option<Saved>) {
         let shared = self.shared.clone();
         thread::spawn(move || {
-            let end = lead(&shared, saved);
+            let mut end = lead(&shared, saved);
             let mut b = shared.book.lock().unwrap();
+            while end == Phase::Paused && std::mem::take(&mut b.resume_wanted) {
+                shared.pause.store(false, Ordering::SeqCst);
+                b.phase = Phase::Starting;
+                b.workers = 0;
+                let saved = b.saved();
+                drop(b);
+                end = lead(&shared, saved);
+                b = shared.book.lock().unwrap();
+            }
+            b.resume_wanted = false;
             if matches!(end, Phase::Done(_)) { b.finished = Some(std::time::SystemTime::now()); }
             b.phase = end;
             b.workers = 0;
@@ -342,6 +370,7 @@ impl Book {
             last_error: None,
             progress_at: Instant::now(),
             gave_up: false,
+            resume_wanted: false,
             speed: 0,
         }
     }

@@ -267,7 +267,7 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             match hub::named(actual) {
                 Named::Http(g) => {
                     let job = hub.http(g).or_else(|| hub.retry_http(g)).ok_or_else(|| bad("no such download"))?;
-                    if matches!(job.phase(), Phase::Paused | Phase::Failed(_)) { hub.enqueue(g, force); }
+                    if job.can_resume() { hub.enqueue(g, force); }
                 }
                 Named::Torrent(id) => {
                     let handle = hub.torrent.handle(id).map_err(|e| bad(e.to_string()))?;
