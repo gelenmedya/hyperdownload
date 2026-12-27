@@ -313,6 +313,10 @@ impl Hub {
 
     /// Replaces the URL of a paused or failed HTTP download while preserving its `.hdpart` progress.
     pub fn set_http_url(&self, gid: u64, url: String) -> bool {
+        // (one that failed before the program was started again is only listed: it becomes a download again first)
+        if self.http(gid).is_none() {
+            let _ = self.retry_http(gid);
+        }
         let ok = {
             let list = self.http.lock().unwrap();
             list.iter().find(|j| j.gid == gid).is_some_and(|j| j.download.replace_url(url))
