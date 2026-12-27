@@ -24,7 +24,7 @@ tokio = { version = "1", features = ["full"] }
 # The COM implement macro names windows-core directly. Both bindings are shared with the window.
 windows-core = "0.62"
 windows = { version = "0.62", features = [
-    "Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_Foundation", "Win32_Graphics_Gdi",
+    "Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security_Cryptography",
     "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_UI_Notifications",
     "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging",
 ] }

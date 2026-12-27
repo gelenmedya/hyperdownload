@@ -56,6 +56,14 @@ fn boolean(value: &Value) -> Option<bool> {
     }
 }
 
+// (on the disk before it takes the old one's place, as the other lists)
+fn write_beside(data: &Path, next: &Value) -> Result<PathBuf, String> {
+    let tmp = data.join("options.json.tmp");
+    std::fs::File::create(&tmp).and_then(|mut f| std::io::Write::write_all(&mut f, next.to_string().as_bytes()).and_then(|()| f.sync_all()))
+        .map_err(|e| e.to_string())?;
+    Ok(tmp)
+}
+
 impl Options {
     pub fn read(data: &Path) -> Self {
         let mut values = std::fs::read(data.join("options.json")).ok()
@@ -118,6 +126,20 @@ impl Options {
         if let Some(ratio) = v["seed-ratio"].as_f64() { limits.ratio = ratio; }
         if let Some(time) = v.get("seed-time") { limits.time_minutes = time.as_f64(); }
         seeding.replace_defaults(limits);
+    }
+
+    pub fn proxy(&self) -> hd_engine::ProxyConfig {
+        crate::proxy::from_saved(&self.0.lock().unwrap()["proxy"])
+    }
+
+    pub fn set_proxy(&self, data: &Path, cfg: &hd_engine::ProxyConfig) -> Result<(), String> {
+        let saved = crate::proxy::to_save(cfg)?;
+        let mut values = self.0.lock().unwrap();
+        let mut next = values.clone();
+        next["proxy"] = saved;
+        std::fs::rename(write_beside(data, &next)?, data.join("options.json")).map_err(|e| e.to_string())?;
+        *values = next;
+        Ok(())
     }
 
     pub fn open_links(&self) -> bool {
@@ -203,10 +225,7 @@ impl Options {
         if let Some(n) = limits.ratio { next["seed-ratio"] = json!(n); }
         if let Some(n) = limits.time_minutes { next["seed-time"] = json!(n); }
         if next != *values {
-            let tmp = data.join("options.json.tmp");
-            // (on the disk before it takes the old one's place, as the other lists)
-            std::fs::File::create(&tmp).and_then(|mut f| std::io::Write::write_all(&mut f, next.to_string().as_bytes()).and_then(|()| f.sync_all()))
-                .map_err(|e| e.to_string())?;
+            let tmp = write_beside(data, &next)?;
             let startup_changed = boolean(&next[START]).unwrap_or(false) != boolean(&values[START]).unwrap_or(false);
             if startup_changed && let Err(message) = crate::register::startup(next[START] == true) {
                 let _ = std::fs::remove_file(tmp);

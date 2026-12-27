@@ -72,7 +72,7 @@ fn write_message(out: &mut impl Write, v: &Value) {
 pub fn call(port: u16, token: &str, method: &str, mut params: Vec<Value>) -> Result<Value, String> {
     params.insert(0, json!(format!("token:{token}")));
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }).to_string();
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(10))).http_status_as_error(false).build().into();
+    let agent: ureq::Agent = ureq::Agent::config_builder().proxy(None).timeout_global(Some(Duration::from_secs(10))).http_status_as_error(false).build().into();
     let text = agent
         .post(&format!("http://127.0.0.1:{port}/jsonrpc"))
         .header("Content-Type", "application/json")

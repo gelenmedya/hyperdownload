@@ -544,7 +544,7 @@ fn write_at(f: &File, buf: &[u8], at: u64) -> std::io::Result<()> {
 /// Normalized `(scheme, host, non_default_port)` tuple for cookie scope comparisons.
 /// Default ports (`:80` for `http`, `:443` for `https`) normalize to `None` so an
 /// `http://host/a` -> `https://host/b` upgrade keeps matching.
-fn url_scope(url: &str) -> Option<(String, String, Option<u16>)> {
+pub(crate) fn url_scope(url: &str) -> Option<(String, String, Option<u16>)> {
     let (scheme, rest) = url.trim().split_once("://")?;
     let scheme = scheme.to_ascii_lowercase();
     let default_port = match scheme.as_str() {

@@ -120,6 +120,7 @@ impl Hub {
         let seeding = Seeding::new(torrent.clone(), &data);
         let options = crate::options::Options::read(&data);
         options.apply(&torrent, &seeding);
+        hd_engine::set_proxy(options.proxy());
         let traffic = options.traffic();
         torrent.enable_queue();
         torrent.set_rates(traffic.down, traffic.up);

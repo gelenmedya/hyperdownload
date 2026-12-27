@@ -5,7 +5,10 @@ use std::time::Duration;
 
 use ureq::ResponseExt as _;
 
+use crate::proxy::{self, ProxyConfig};
 use crate::Request;
+
+const MAX_REDIRECTS: usize = 10;
 
 // Bound read-ahead on each socket. Only the bytes actually returned are charged.
 pub(crate) fn read_size(room: usize, global: &crate::Limit, job: &crate::Limit) -> usize {
@@ -21,7 +24,8 @@ pub(crate) fn agent() -> ureq::Agent {
         // a stalled connection is given up and its piece asked for again
         // (timeout_per_read restarts on each socket read; timeout_recv_body would kill any stream after 30s total)
         .timeout_per_read(Some(Duration::from_secs(30)))
-        .max_redirects(10)
+        // (followed in `get`: each address on the way may need another proxy, or none)
+        .max_redirects(0)
         .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
         .build()
         .into()
@@ -59,7 +63,79 @@ impl std::fmt::Display for Fail {
 }
 
 fn get(agent: &ureq::Agent, url: &str, req: &Request, range: Option<(u64, Option<u64>)>, validator: Option<&str>) -> Result<ureq::http::Response<ureq::Body>, Fail> {
-    let mut r = agent.get(url);
+    get_through(&proxy::proxy(), agent, url, req, range, validator)
+}
+
+fn get_through(cfg: &ProxyConfig, agent: &ureq::Agent, url: &str, req: &Request, range: Option<(u64, Option<u64>)>, validator: Option<&str>) -> Result<ureq::http::Response<ureq::Body>, Fail> {
+    let mut url = url.to_string();
+    for hop in 0..=MAX_REDIRECTS {
+        // the cookie is for the first address only: it does not follow a redirect
+        let resp = get_once(cfg, agent, &url, req, hop == 0, range, validator)?;
+        if !matches!(resp.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+            return Ok(resp);
+        }
+        let to = header(&resp, "location").ok_or_else(|| Fail::Again("a redirect without an address".into()))?;
+        url = redirected(&url, &to).ok_or_else(|| Fail::Again("a redirect to an address that is not http or https".into()))?;
+    }
+    Err(Fail::Again("too many redirects".into()))
+}
+
+/// Where a `Location` leads from `base` (RFC 3986 §5.2): it may be a whole address or only a part of one.
+fn redirected(base: &str, to: &str) -> Option<String> {
+    let to = to.trim().split('#').next()?;
+    // (a `:` before any `/` or `?` ends a scheme)
+    if to.find(':').is_some_and(|i| !to[..i].contains(['/', '?'])) {
+        return crate::job::url_scope(to).map(|_| to.to_string());
+    }
+    let base = base.split('#').next()?;
+    let (scheme, rest) = base.split_once("://")?;
+    if to.starts_with("//") {
+        return Some(format!("{scheme}:{to}"));
+    }
+    if to.is_empty() {
+        return Some(base.to_string());
+    }
+    let before_query = rest.split('?').next()?;
+    if to.starts_with('?') {
+        return Some(format!("{scheme}://{before_query}{to}"));
+    }
+    let (host, path) = before_query.split_once('/').unwrap_or((before_query, ""));
+    let (to_path, query) = to.find('?').map_or((to, ""), |i| to.split_at(i));
+    let whole = match to_path.strip_prefix('/') {
+        Some(p) => p.to_string(),
+        None => format!("{}{to_path}", path.rfind('/').map_or("", |i| &path[..=i])),
+    };
+    let mut parts: Vec<&str> = Vec::new();
+    let mut names = whole.split('/').peekable();
+    while let Some(name) = names.next() {
+        let last = names.peek().is_none();
+        match name {
+            "." | ".." => {
+                if name == ".." {
+                    parts.pop();
+                }
+                if last {
+                    parts.push("");
+                }
+            }
+            _ => parts.push(name),
+        }
+    }
+    Some(format!("{scheme}://{host}/{}{query}", parts.join("/")))
+}
+
+/// One request through `cfg`, to see whether it works: the status it was answered with, the milliseconds it took, and the proxy it
+/// went through.
+pub fn test_proxy(cfg: &ProxyConfig, url: &str) -> Result<(u16, u64, String), String> {
+    let through = proxy::label(proxy::for_address(cfg, url)?.as_ref());
+    let started = std::time::Instant::now();
+    let resp = get_through(cfg, &agent(), url, &Request::default(), Some((0, Some(0))), None).map_err(|e| e.to_string())?;
+    Ok((resp.status().as_u16(), started.elapsed().as_millis() as u64, through))
+}
+
+fn get_once(cfg: &ProxyConfig, agent: &ureq::Agent, url: &str, req: &Request, cookie: bool, range: Option<(u64, Option<u64>)>, validator: Option<&str>) -> Result<ureq::http::Response<ureq::Body>, Fail> {
+    // (connections are kept apart by their proxy, so one that is open is not used for another one)
+    let mut r = agent.get(url).config().proxy(proxy::for_address(cfg, url).map_err(Fail::Again)?).build();
     if let Some((from, to)) = range {
         let to = to.map(|t| t.to_string()).unwrap_or_default();
         r = r.header("Range", format!("bytes={from}-{to}"));
@@ -71,7 +147,7 @@ fn get(agent: &ureq::Agent, url: &str, req: &Request, range: Option<(u64, Option
     if let Some(v) = &req.referer {
         r = r.header("Referer", v);
     }
-    if let Some(v) = &req.cookie {
+    if let Some(v) = req.cookie.as_ref().filter(|_| cookie) {
         r = r.header("Cookie", v);
     }
     if let Some(v) = &req.user_agent {
@@ -149,9 +225,145 @@ pub(crate) fn fetch(agent: &ureq::Agent, url: &str, req: &Request, from: u64, to
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
     #[test]
     fn the_size_from_a_content_range() {
         assert_eq!(super::total_of_content_range("bytes 0-0/12345"), Some(12345));
         assert_eq!(super::total_of_content_range("bytes 0-99/*"), None);
+    }
+
+    #[test]
+    fn where_a_redirect_leads() {
+        let base = "https://a.example/x/y/f.zip?k=1#part";
+        for (to, there) in [
+            ("http://b.example/g", "http://b.example/g"),
+            ("HTTPS://b.example/g#top", "HTTPS://b.example/g"),
+            ("//b.example/g", "https://b.example/g"),
+            ("/g?u=http://c/", "https://a.example/g?u=http://c/"),
+            ("g.zip", "https://a.example/x/y/g.zip"),
+            ("../g.zip?q=/../", "https://a.example/x/g.zip?q=/../"),
+            ("../../../g", "https://a.example/g"),
+            ("./", "https://a.example/x/y/"),
+            ("?k=2", "https://a.example/x/y/f.zip?k=2"),
+        ] {
+            assert_eq!(redirected(base, to).as_deref(), Some(there), "{to}");
+        }
+        assert_eq!(redirected("http://a.example", "g").as_deref(), Some("http://a.example/g"));
+        for to in ["ftp://b.example/g", "file:///C:/g", "javascript:alert(1)"] {
+            assert_eq!(redirected(base, to), None, "{to}");
+        }
+    }
+
+    fn listen(answer: impl Fn(TcpStream) + Send + Sync + 'static) -> u16 {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let answer = Arc::new(answer);
+        thread::spawn(move || {
+            for c in l.incoming().flatten() {
+                let answer = answer.clone();
+                thread::spawn(move || answer(c));
+            }
+        });
+        port
+    }
+
+    /// The head of a request, byte by byte: what follows it belongs to the next one.
+    fn head(c: &mut TcpStream) -> String {
+        let (mut got, mut b) = (Vec::new(), [0u8]);
+        while !got.ends_with(b"\r\n\r\n") && c.read(&mut b).is_ok_and(|n| n == 1) {
+            got.push(b[0]);
+        }
+        String::from_utf8(got).unwrap()
+    }
+
+    fn site(answer: String, asked: Arc<Mutex<Vec<String>>>) -> u16 {
+        listen(move |mut c| {
+            asked.lock().unwrap().push(head(&mut c));
+            let _ = c.write_all(answer.as_bytes());
+        })
+    }
+
+    fn pass_on(client: TcpStream, port: u16) {
+        let server = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (mut a, mut b) = (client.try_clone().unwrap(), server.try_clone().unwrap());
+        thread::spawn(move || std::io::copy(&mut a, &mut b));
+        let (mut server, mut client) = (server, client);
+        let _ = std::io::copy(&mut server, &mut client);
+        let _ = client.shutdown(std::net::Shutdown::Both);
+    }
+
+    fn manual(url: String, bypass: &str) -> ProxyConfig {
+        ProxyConfig { mode: crate::ProxyMode::Manual, url, username: Some("me".into()), password: Some("p:w".into()), bypass: bypass.into() }
+    }
+
+    const OK: &str = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+
+    #[test]
+    fn each_address_of_a_redirect_goes_through_its_own_proxy_or_none() {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let last = site(OK.into(), asked.clone());
+        let first = site(format!("HTTP/1.1 302 Found\r\nLocation: http://localhost:{last}/end\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"), asked.clone());
+        let through = Arc::new(Mutex::new(Vec::new()));
+        let seen = through.clone();
+        let proxy = listen(move |mut c| {
+            let h = head(&mut c);
+            let port = h.split_whitespace().nth(1).unwrap().rsplit(':').next().unwrap().parse().unwrap();
+            seen.lock().unwrap().push(h);
+            c.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+            pass_on(c, port);
+        });
+        let req = Request { cookie: Some("sid=1".into()), ..Default::default() };
+        let url = format!("http://127.0.0.1:{first}/start");
+        let resp = get_through(&manual(format!("127.0.0.1:{proxy}"), "localhost"), &agent(), &url, &req, None, None).unwrap();
+        assert_eq!(resp.get_uri().to_string(), format!("http://localhost:{last}/end"));
+        assert_eq!(resp.into_body().read_to_string().unwrap(), "ok");
+        let through = through.lock().unwrap();
+        assert_eq!(through.len(), 1, "the second host goes without the proxy");
+        assert!(through[0].starts_with(&format!("CONNECT 127.0.0.1:{first} ")));
+        // me:p:w
+        assert!(through[0].to_ascii_lowercase().contains("proxy-authorization: basic bwu6cdp3"), "{}", through[0]);
+        assert!(!through[0].contains("sid="), "the proxy does not get the site's cookie");
+        let asked = asked.lock().unwrap();
+        assert!(asked[0].contains("sid=1") && !asked[1].contains("sid=1"), "the cookie stays with the first address");
+        assert!(asked.iter().all(|h| !h.to_ascii_lowercase().contains("proxy-authorization")), "no site gets the proxy's password");
+    }
+
+    #[test]
+    fn a_socks5_proxy_gets_the_name_and_not_the_address() {
+        let there = site(OK.into(), Arc::default());
+        let proxy = listen(move |mut c| {
+            let mut n = [0u8; 2];
+            c.read_exact(&mut n).unwrap();
+            c.read_exact(&mut vec![0u8; n[1] as usize]).unwrap();
+            c.write_all(&[5, 2]).unwrap();
+            // the name and the password (RFC 1929)
+            let mut login = [0u8; 8];
+            c.read_exact(&mut login).unwrap();
+            assert_eq!(&login, b"\x01\x02me\x03p:w");
+            c.write_all(&[1, 0]).unwrap();
+            let mut to = [0u8; 5];
+            c.read_exact(&mut to).unwrap();
+            assert_eq!(to[3], 3, "a name");
+            let mut name = vec![0u8; to[4] as usize + 2];
+            c.read_exact(&mut name).unwrap();
+            assert!(name.starts_with(b"files.example"));
+            c.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0]).unwrap();
+            pass_on(c, there);
+        });
+        let got = test_proxy(&manual(format!("socks5://127.0.0.1:{proxy}"), ""), "http://files.example/f").unwrap();
+        assert_eq!((got.0, got.2), (200, format!("socks5://127.0.0.1:{proxy}")));
+    }
+
+    #[test]
+    fn a_circle_of_redirects_ends() {
+        let there = site("HTTP/1.1 302 Found\r\nLocation: /again\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".into(), Arc::default());
+        let direct = ProxyConfig { mode: crate::ProxyMode::Direct, ..Default::default() };
+        let got = get_through(&direct, &agent(), &format!("http://127.0.0.1:{there}/"), &Request::default(), None, None);
+        assert_eq!(got.err().unwrap().to_string(), "too many redirects");
     }
 }
