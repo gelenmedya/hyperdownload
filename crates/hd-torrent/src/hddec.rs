@@ -229,11 +229,6 @@ impl PcmDecoder for TrueHdDecoder {
     fn format(&self) -> Option<AudioFormat> {
         self.fmt
     }
-
-    fn reset(&mut self) {
-        self.fresh();
-        // keep self.fmt / layout: same stream, WAV header already sent
-    }
 }
 
 // ---------------------------------------------------------------------------------------
@@ -396,10 +391,6 @@ impl PcmDecoder for DtsDecoder {
 
     fn format(&self) -> Option<AudioFormat> {
         self.fmt
-    }
-
-    fn reset(&mut self) {
-        self.stream = None; // fresh QMF history
     }
 }
 

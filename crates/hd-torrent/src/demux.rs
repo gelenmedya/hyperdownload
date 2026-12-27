@@ -110,7 +110,6 @@ pub struct TrackInfo {
     pub codec: String,
     /// Raw codec id ("A_TRUEHD", "V_MPEGH/ISO/HEVC", or the MP4 sample-entry fourcc).
     pub codec_id: String,
-    #[allow(dead_code)]
     pub codec_private: Vec<u8>,
     pub language: Option<String>,
     pub name: Option<String>,
@@ -151,7 +150,6 @@ pub struct MediaInfo {
 pub struct Packet {
     pub pts_secs: f64,
     pub data: Vec<u8>,
-    #[allow(dead_code)]
     pub keyframe: bool,
     /// Packet duration in seconds when the container records it (altyazı ipuçları için).
     pub duration_secs: Option<f64>,

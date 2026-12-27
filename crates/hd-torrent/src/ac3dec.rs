@@ -8,7 +8,7 @@
 //!   ignored for the same reason (the bed/core is what the crate decodes).
 //! * dynrng (DRC) is ALWAYS applied by the crate (not configurable); `compr` and dialnorm ignored.
 //! * AHT / enhanced coupling frames (`Error::Unsupported`) and corrupt frames are concealed with
-//!   silence of the right length so A/V sync is kept; see `concealed_frames()`.
+//!   silence of the right length so A/V sync is kept.
 
 use anyhow::{Result, bail};
 use filmcraft_ac3::{Decoder, parse_header};
@@ -27,14 +27,6 @@ pub trait PcmDecoder: Send {
     fn decode(&mut self, packet: &[u8], out: &mut Vec<f32>) -> Result<()>;
     /// Known after the first successfully decoded frame.
     fn format(&self) -> Option<AudioFormat>;
-    /// Call after a seek.
-    #[allow(dead_code)] // her istek yeni çözücü açar; atlama yeni akıştır
-    fn reset(&mut self);
-    /// Number of syncframes replaced by silence because they could not be decoded.
-    #[allow(dead_code)]
-    fn concealed_frames(&self) -> u64 {
-        0
-    }
 }
 
 // Speaker bits (WAVEFORMATEXTENSIBLE).
@@ -63,18 +55,16 @@ pub fn channel_mask(acmod: u8, lfe: bool) -> u32 {
 struct Ac3Pcm {
     dec: Decoder,
     fmt: Option<AudioFormat>,
-    concealed: u64,
 }
 
 pub fn new_ac3_decoder() -> Box<dyn PcmDecoder> {
-    Box::new(Ac3Pcm { dec: Decoder::new(), fmt: None, concealed: 0 })
+    Box::new(Ac3Pcm { dec: Decoder::new(), fmt: None })
 }
 
 impl Ac3Pcm {
     fn push_silence(&mut self, samples: usize, out: &mut Vec<f32>) {
         if let Some(f) = self.fmt {
             out.resize(out.len() + samples * f.channels as usize, 0.0);
-            self.concealed += 1;
         }
     }
 }
@@ -154,13 +144,5 @@ impl PcmDecoder for Ac3Pcm {
 
     fn format(&self) -> Option<AudioFormat> {
         self.fmt
-    }
-
-    fn reset(&mut self) {
-        self.dec.reset();
-    }
-
-    fn concealed_frames(&self) -> u64 {
-        self.concealed
     }
 }

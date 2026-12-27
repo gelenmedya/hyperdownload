@@ -1040,7 +1040,6 @@ mod tests {
         fn format(&self) -> Option<AudioFormat> {
             self.0.then_some(AudioFormat { sample_rate: 48_000, channels: 2, channel_mask: 3 })
         }
-        fn reset(&mut self) {}
     }
 
     #[test]
