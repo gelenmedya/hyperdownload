@@ -141,7 +141,9 @@ fn add_options(options: &Value) -> AddOptions {
     AddOptions {
         dir: opt_str(options, "dir").map(PathBuf::from),
         sort_by_kind: flag(options, "hd-sort-by-kind"),
-        use_suggested: false,
+        // (an app that asks for itself says "hd-ask-files": "false": the suggested files then, without a question here. A preview is
+        // a question, whatever the rest says.)
+        use_suggested: options.get("hd-ask-files").is_some_and(|_| !flag(options, "hd-ask-files")) && !flag(options, "hd-preview"),
         paused: flag(options, "pause"),
         preview: flag(options, "hd-preview"),
         ask: flag(options, "hd-ask"),
@@ -922,6 +924,15 @@ mod swarm;
 #[cfg(test)]
 mod state_tests {
     use super::*;
+
+    #[test]
+    fn an_app_that_asks_for_itself_gets_the_suggested_files() {
+        let suggested = |v: Value| add_options(&v).use_suggested;
+        assert!(suggested(json!({ "hd-ask-files": "false" })) && suggested(json!({ "hd-ask-files": false })));
+        assert!(!suggested(json!({})) && !suggested(json!({ "hd-ask-files": "true" })));
+        // the Add sheet's preview is the question itself
+        assert!(!suggested(json!({ "hd-ask-files": false, "hd-preview": true })));
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn global_options_round_trip_and_override_legacy_host_only_after_a_folder_change() {
