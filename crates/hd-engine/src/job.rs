@@ -2,7 +2,7 @@
 //! fetches a piece and writes it in its place. A worker that has finished its piece takes half of the biggest piece left.
 
 use std::fs::{File, OpenOptions};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, mpsc};
@@ -435,7 +435,8 @@ fn write_state(target: &Path, saved: &Saved) {
     if let Ok(bytes) = serde_json::to_vec(saved) {
         let mut tmp = state_of(target).into_os_string();
         tmp.push(".tmp");
-        if std::fs::write(&tmp, bytes).is_ok() {
+        // (on the disk before it takes the old one's place: after a power cut the new name could stand for an empty file)
+        if File::create(&tmp).and_then(|mut f| f.write_all(&bytes).and_then(|()| f.sync_all())).is_ok() {
             let _ = std::fs::rename(&tmp, state_of(target));
         }
     }
@@ -1302,7 +1303,7 @@ mod grow_tests {
 #[cfg(test)]
 mod gdrive_tests {
     use super::*;
-    use std::io::{BufRead, BufReader, Write};
+    use std::io::{BufRead, BufReader};
     use std::net::TcpListener;
 
     #[test]
