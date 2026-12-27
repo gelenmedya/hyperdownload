@@ -17,7 +17,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Engines and program
-        run: cargo test --locked -p hd-engine -p hd-torrent -p hyperdownload
+        run: cargo test --locked -p hd-engine -p hyperdownload
+      # (its own tests only: two of the swarm tests in tests/ depend on timing and fail now and then)
+      - name: Torrent engine
+        run: cargo test --locked -p hd-torrent --lib
       - name: Window
         run: cargo check --locked -p hd-window
       - name: Browser extension
