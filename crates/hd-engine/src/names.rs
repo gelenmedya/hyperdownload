@@ -148,14 +148,14 @@ fn split_ext(name: &str) -> (&str, &str) {
     }
 }
 
-/// `dir\name` when it is free, else `dir\name (2).ext`, `(3)`… (neither the file nor its unfinished part may be there).
+/// `dir\name` when it is free, else `dir\name (1).ext`, `(2)`… (neither the file nor its unfinished part may be there).
 pub fn free_path(dir: &Path, name: &str, taken: impl Fn(&Path) -> bool) -> PathBuf {
     let first = dir.join(name);
     if !taken(&first) {
         return first;
     }
     let (stem, ext) = split_ext(name);
-    (2..).map(|n| dir.join(format!("{stem} ({n}){ext}"))).find(|p| !taken(p)).unwrap_or(first)
+    (1..).map(|n| dir.join(format!("{stem} ({n}){ext}"))).find(|p| !taken(p)).unwrap_or(first)
 }
 
 #[cfg(test)]
@@ -197,9 +197,9 @@ mod tests {
     #[test]
     fn a_taken_name_gets_a_number_before_its_extension() {
         let dir = Path::new(r"C:\d");
-        let taken = [PathBuf::from(r"C:\d\a.zip"), PathBuf::from(r"C:\d\a (2).zip")];
-        assert_eq!(free_path(dir, "a.zip", |p| taken.iter().any(|t| t == p)), PathBuf::from(r"C:\d\a (3).zip"));
+        let taken = [PathBuf::from(r"C:\d\a.zip"), PathBuf::from(r"C:\d\a (1).zip")];
+        assert_eq!(free_path(dir, "a.zip", |p| taken.iter().any(|t| t == p)), PathBuf::from(r"C:\d\a (2).zip"));
         assert_eq!(free_path(dir, "b.zip", |p| taken.iter().any(|t| t == p)), PathBuf::from(r"C:\d\b.zip"));
-        assert_eq!(free_path(dir, "noext", |_p| _p == Path::new(r"C:\d\noext")), PathBuf::from(r"C:\d\noext (2)"));
+        assert_eq!(free_path(dir, "noext", |_p| _p == Path::new(r"C:\d\noext")), PathBuf::from(r"C:\d\noext (1)"));
     }
 }

@@ -435,7 +435,7 @@ fn a_resume_in_the_same_run_and_a_cancel_that_removes_the_unfinished_file() {
     }
     d.cancel();
     assert_eq!(d.wait().phase, Phase::Cancelled);
-    let second = dir.join("r (2).bin");
+    let second = dir.join("r (1).bin");
     assert!(!part_of(&second).exists() && !state_of(&second).exists(), "the cancelled download's files are gone");
 }
 
@@ -534,7 +534,7 @@ fn a_refusal_fails_at_once_and_a_taken_name_gets_a_number() {
     let s = serve(1000, Rules { ranges: true, ..Default::default() });
     std::fs::write(dir.join("same.bin"), b"old").unwrap();
     let d = Download::start(Request { url: url(&s, "same.bin"), dir: dir.clone(), ..Default::default() });
-    assert_eq!(done_path(&d), dir.join("same (2).bin"));
+    assert_eq!(done_path(&d), dir.join("same (1).bin"));
     assert_eq!(std::fs::read(dir.join("same.bin")).unwrap(), b"old");
 }
 
