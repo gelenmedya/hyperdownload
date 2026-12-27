@@ -204,7 +204,9 @@ impl Options {
         if let Some(n) = limits.time_minutes { next["seed-time"] = json!(n); }
         if next != *values {
             let tmp = data.join("options.json.tmp");
-            std::fs::write(&tmp, next.to_string()).map_err(|e| e.to_string())?;
+            // (on the disk before it takes the old one's place, as the other lists)
+            std::fs::File::create(&tmp).and_then(|mut f| std::io::Write::write_all(&mut f, next.to_string().as_bytes()).and_then(|()| f.sync_all()))
+                .map_err(|e| e.to_string())?;
             let startup_changed = boolean(&next[START]).unwrap_or(false) != boolean(&values[START]).unwrap_or(false);
             if startup_changed && let Err(message) = crate::register::startup(next[START] == true) {
                 let _ = std::fs::remove_file(tmp);

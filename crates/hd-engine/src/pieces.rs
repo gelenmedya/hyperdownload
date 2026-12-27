@@ -61,6 +61,9 @@ pub struct Saved {
     /// The server's `ETag` or `Last-Modified`: a file that changed on the server meanwhile is fetched from the start.
     #[serde(default)]
     pub validator: Option<String>,
+    /// The address is one the user put in the place of another: it has to give the same file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replaced: bool,
 }
 
 impl Saved {

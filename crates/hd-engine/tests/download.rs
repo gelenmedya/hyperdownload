@@ -387,6 +387,34 @@ fn a_download_without_ranges_leaves_no_unfinished_file_and_touches_no_other() {
     assert_eq!(std::fs::read(&target).unwrap(), *s.body);
 }
 
+/// A fresh link goes on from what is there; one for another file loses nothing, also after the program was started again.
+#[test]
+fn a_replaced_link_must_give_the_same_file() {
+    let v1 = || Rules { ranges: true, etag: Mutex::new(Some("\"v1\"".into())), rate: 4 * MB as u64, ..Default::default() };
+    let (old, fresh, other) = (serve(6 * MB, v1()), serve(6 * MB, v1()), serve(5 * MB, v1()));
+    let dir = folder("fresh-link");
+    let target = dir.join("e.bin");
+    let d = Download::start(Request { url: url(&old, "e.bin"), dir: dir.clone(), connections: 2, ..Default::default() });
+    while d.status().done < 2 * MB as u64 {
+        thread::sleep(Duration::from_millis(20));
+    }
+    d.pause();
+    let kept = d.wait().done;
+    assert!(d.replace_url(url(&other, "e.bin")));
+    d.resume();
+    assert!(matches!(d.wait().phase, Phase::Failed(ref e) if e.contains("another file")));
+    assert!(part_of(&target).exists());
+    let again = Download::paused_from(&state_of(&target), Request::default()).unwrap();
+    again.resume();
+    assert!(matches!(again.wait().phase, Phase::Failed(ref e) if e.contains("another file")));
+    assert_eq!(again.status().done, kept);
+    assert!(again.replace_url(url(&fresh, "e.bin")));
+    again.resume();
+    assert_eq!(done_path(&again), target);
+    assert_eq!(std::fs::read(&target).unwrap(), *fresh.body);
+    assert!(fresh.sent.load(Ordering::SeqCst) < 6 * MB as u64 - kept + MB as u64, "only the rest was fetched");
+}
+
 #[test]
 fn a_resume_in_the_same_run_and_a_cancel_that_removes_the_unfinished_file() {
     let s = serve(6 * MB, Rules { ranges: true, rate: 4 * MB as u64, ..Default::default() });
