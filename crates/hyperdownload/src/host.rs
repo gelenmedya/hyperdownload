@@ -158,7 +158,13 @@ pub fn show_in_rustyfiles(p: &Places, gid: &str) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000 | 0x0000_0008 | 0x0100_0000);
+        const DETACHED: u32 = 0x0800_0000 | 0x0000_0008; // CREATE_NO_WINDOW | DETACHED_PROCESS
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        // (a job that may not be left refuses the breakaway, as in `connect`: started inside it then)
+        if cmd.creation_flags(DETACHED | CREATE_BREAKAWAY_FROM_JOB).spawn().is_ok() {
+            return;
+        }
+        cmd.creation_flags(DETACHED);
     }
     let _ = cmd.spawn();
 }
