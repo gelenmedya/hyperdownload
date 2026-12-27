@@ -67,7 +67,7 @@ async fn a_time_limit_ends_seeding_and_it_stays_ended_after_a_restart() {
     assert_eq!(engine.view(id, false).unwrap().state, "paused", "a stopped torrent that was started by anything else is paused again");
 
     // the user starts it: a fresh turn
-    again.resume(&hash);
+    again.resume(&hash, engine.view(id, false).unwrap().uploaded);
     engine.start_torrent(id).await.unwrap();
     assert!(wait_for(20, || engine.view(id, false).is_some_and(|v| v.state == "live")).await);
     again.tick().await;
@@ -117,7 +117,6 @@ async fn a_ratio_limit_ends_seeding_once_enough_has_been_uploaded() {
         .await
         .expect("leecher add");
 
-    // (a paused torrent reports no upload counter, so the most seen while it ran is what is looked at)
     let (mut stopped, mut peak) = (false, 0u64);
     for _ in 0..300 {
         peak = peak.max(engine.view(id, false).unwrap().uploaded);
@@ -133,5 +132,25 @@ async fn a_ratio_limit_ends_seeding_once_enough_has_been_uploaded() {
     assert!(stopped, "the ratio limit was never reached: uploaded {peak} of {}", v.total_bytes);
     assert!(!seeding.is_seeding(&v));
     assert!(peak > 0, "it stopped without anything having gone out");
+    assert!(v.uploaded >= peak, "what went out is still known once it is paused: {} of {peak}", v.uploaded);
+
+    // started again by the user, the ratio counts from here: the old uploads do not end it at once
+    leecher.stop().await;
+    seeding.resume(&v.info_hash, v.uploaded);
+    engine.start_torrent(id).await.unwrap();
+    assert!(wait_for(20, || engine.view(id, false).is_some_and(|v| v.state == "live")).await);
+    seeding.tick().await;
+    assert!(seeding.is_seeding(&engine.view(id, false).unwrap()), "a fresh turn");
+    engine.shutdown().await;
+    drop(seeding);
+    drop(engine);
+
+    // the program started again: the total is there, and so is the turn
+    let engine = disk_engine(data.path()).await;
+    assert!(wait_for(30, || engine.view(id, false).is_some_and(|v| v.state == "live")).await);
+    assert!(engine.view(id, false).unwrap().uploaded >= v.uploaded);
+    let seeding = Seeding::new(engine.clone(), data.path());
+    seeding.tick().await;
+    assert!(seeding.is_seeding(&engine.view(id, false).unwrap()), "the turn goes on after a restart");
     engine.shutdown().await;
 }

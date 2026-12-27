@@ -150,7 +150,7 @@ pub struct TorrentView {
     pub finished: bool,
     pub added_at: Option<u64>,
     pub finished_at: Option<u64>,
-    /// Bytes uploaded to peers since the torrent last started running.
+    /// Bytes uploaded to peers, over every run of the torrent.
     pub uploaded: u64,
     pub down: f64,
     pub up: f64,
@@ -228,6 +228,7 @@ pub struct Engine {
     /// Kullanıcının duraklattığı torrent'ler (info hash; `paused.json` ile kalıcı). Bizim iç
     /// `held` duraklatmamızdan ayrıdır: yeniden açılışta bunlar pencere uygulansa da duraklatılmış kalır.
     user_paused: Mutex<HashSet<String>>,
+    uploads: crate::uploads::Uploads,
     /// `adopt_window`un ilk başarısız denemesi (zaman aşımı iletisi için).
     adopt_started: Mutex<HashMap<usize, std::time::Instant>>,
 }
@@ -403,6 +404,7 @@ impl Engine {
             history: crate::history::History::load(data_dir),
             sources: Mutex::new(load_json_map(&data_dir.join("sources.json"))),
             user_paused: Mutex::new(load_json_set(&data_dir.join("paused.json"))),
+            uploads: crate::uploads::Uploads::load(data_dir),
             adopt_started: Default::default(),
             held: Mutex::new(restored),
             window_errors: Default::default(),
@@ -418,7 +420,20 @@ impl Engine {
     /// Oturumu durdurur (torrent'ler duraklatılır, ağ görevleri biter). Veriler ve oturum kaydı
     /// yerinde kalır; aynı `data_dir` ile yeniden başlatınca torrent'ler geri gelir.
     pub async fn shutdown(&self) {
+        let handles: Vec<_> = self.session.with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
+        handles.iter().for_each(|h| { self.uploaded(h); });
+        self.uploads.save();
         self.session.stop().await;
+    }
+
+    /// What the torrent has uploaded over all its runs.
+    fn uploaded(&self, h: &ManagedTorrent) -> u64 {
+        self.uploads.total(&h.info_hash().as_string(), || h.live().map(|l| l.get_uploaded_bytes()))
+    }
+
+    /// The upload totals go to the disk now and then while they grow.
+    pub fn keep_uploads(&self) {
+        self.uploads.save_if_due();
     }
 
     pub fn settings(&self) -> Settings {
@@ -1128,7 +1143,7 @@ impl Engine {
             torrent_bytes,
             finished: stats.finished,
             added_at, finished_at,
-            uploaded: stats.uploaded_bytes,
+            uploaded: self.uploaded(&h),
             down,
             up,
             eta,
@@ -1326,6 +1341,7 @@ impl Engine {
         self.session
             .delete(librqbit::api::TorrentIdOrHash::Id(id), delete_files)
             .await?;
+        self.uploads.forget(&view.info_hash);
         self.times.lock().unwrap().remove(&id);
 
         let mut leftover = Vec::new();
@@ -1449,7 +1465,11 @@ impl Engine {
         let h = self.handle(id)?;
         self.set_user_paused(&h.info_hash().as_string(), true);
         if h.is_paused() { return Ok(()); }
-        self.session.pause(&h).await
+        self.uploaded(&h);
+        let paused = self.session.pause(&h).await;
+        self.uploaded(&h);
+        self.uploads.save();
+        paused
     }
 
     /// Kullanıcı başlatması. Pencere hazırlanırken (tutulan torrent) başlatılamaz.

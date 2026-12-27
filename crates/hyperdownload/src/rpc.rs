@@ -276,7 +276,7 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
                 Named::Torrent(id) => {
                     let handle = hub.torrent.handle(id).map_err(|e| bad(e.to_string()))?;
                     let stats = handle.stats();
-                    hub.seeding.resume(&handle.info_hash().as_string());
+                    hub.seeding.resume(&handle.info_hash().as_string(), hub.torrent.view(id, false).map_or(0, |v| v.uploaded));
                     if handle.is_paused() || stats.error.is_some() { hub.enqueue(actual, force || stats.finished); }
                 },
                 Named::Adding(key) => {

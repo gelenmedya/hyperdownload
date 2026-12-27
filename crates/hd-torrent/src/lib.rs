@@ -15,5 +15,6 @@ pub mod seeding;
 pub mod server;
 pub mod support;
 pub mod title;
+pub mod uploads;
 pub mod window_policy;
 pub mod window_store;
