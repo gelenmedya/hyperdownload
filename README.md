@@ -84,8 +84,8 @@ site's cookies come from the window's own store (a container tab's too, for the 
 
 #### Downloads
 
-- One file over several connections: it starts with four and adds one while each added connection makes the download faster, up
-  to sixteen. A connection that is done with its part helps with the parts still left.
+- One file over several connections: it starts with four and adds more while the added ones make the download faster, up to
+  sixteen. A connection that is done with its part helps with the parts still left.
 - Each piece is written in its place in the file, so there is no "joining the parts" at the end.
 - Pause and resume, also after a restart; a file that changed on the server starts again instead of mixing two versions.
 - The SHA-256 is checked when the site gives one, and a finished file is marked as coming from the internet (the Mark of the Web),
