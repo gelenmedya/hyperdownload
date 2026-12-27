@@ -29,6 +29,10 @@ struct Rules {
     status: Option<u16>,
     /// Answers with 403 once this many answers have already been served (simulates a 1-connection / rate-limited server).
     refuse_after: Option<usize>,
+    /// While set the server is away: a connection is closed without an answer, and a running answer is cut.
+    away: AtomicBool,
+    /// Answers after this many send their head and then close.
+    only_heads_after: Option<usize>,
 }
 
 struct Server {
@@ -108,6 +112,9 @@ fn answer(conn: TcpStream, body: &[u8], rules: &Rules, sent: &AtomicU64, answers
     }
     let n = answers.fetch_add(1, Ordering::SeqCst);
     let mut out = conn;
+    if rules.away.load(Ordering::SeqCst) {
+        return;
+    }
     let hang_after = *rules.hang_after.lock().unwrap();
     let hang = || thread::sleep(Duration::from_secs(20));
     if hang_after == Some(0) {
@@ -146,6 +153,9 @@ fn answer(conn: TcpStream, body: &[u8], rules: &Rules, sent: &AtomicU64, answers
     if out.write_all(head.as_bytes()).is_err() {
         return;
     }
+    if rules.only_heads_after.is_some_and(|limit| n >= limit) {
+        return;
+    }
     let mut at = from;
     let started = Instant::now();
     let limit = if n < rules.cut_answers { rules.cut_after } else { None };
@@ -157,6 +167,9 @@ fn answer(conn: TcpStream, body: &[u8], rules: &Rules, sent: &AtomicU64, answers
         };
         if hang_after.is_some_and(|l| at - from >= l) {
             return hang();
+        }
+        if rules.away.load(Ordering::SeqCst) {
+            return;
         }
         if chunk_end <= at {
             // the connection is "lost"
@@ -272,6 +285,34 @@ fn lost_connections_are_asked_for_again_from_where_they_stopped() {
     assert_eq!(std::fs::read(&p).unwrap(), *s.body);
     // nothing fetched twice beyond the broken answers' own bytes
     assert!(s.sent.load(Ordering::SeqCst) < 6 * MB as u64 + 6 * 300 * 1024 + MB as u64, "sent {}", s.sent.load(Ordering::SeqCst));
+}
+
+/// Four connections losing the same server at once counted as four of the six tries: the download failed though the server was back.
+#[test]
+fn a_server_that_is_away_for_a_moment_does_not_end_the_download() {
+    let s = serve(8 * MB, Rules { ranges: true, rate: MB as u64 / 2, ..Default::default() });
+    let d = Download::start(Request { url: url(&s, "away.bin"), dir: folder("away"), connections: 8, ..Default::default() });
+    while d.status().done < MB as u64 {
+        thread::sleep(Duration::from_millis(20));
+    }
+    s.rules.away.store(true, Ordering::SeqCst);
+    thread::sleep(Duration::from_secs(4));
+    s.rules.away.store(false, Ordering::SeqCst);
+    assert_eq!(std::fs::read(done_path(&d)).unwrap(), *s.body);
+}
+
+/// A server that closes after the head of each answer was asked again without a pause, for ever.
+#[test]
+fn a_server_that_sends_only_heads_is_not_asked_without_end() {
+    let s = serve(8 * MB, Rules { ranges: true, only_heads_after: Some(0), ..Default::default() });
+    let d = Download::start(Request { url: url(&s, "heads.bin"), dir: folder("heads"), connections: 4, ..Default::default() });
+    let started = Instant::now();
+    while started.elapsed() < Duration::from_secs(40) && !matches!(d.phase(), Phase::Failed(_)) {
+        thread::sleep(Duration::from_millis(50));
+    }
+    let answers = s.answers.load(Ordering::SeqCst);
+    assert!(matches!(d.phase(), Phase::Failed(_)), "{:?}", d.phase());
+    assert!(answers < 60, "asked {answers} times");
 }
 
 #[test]
