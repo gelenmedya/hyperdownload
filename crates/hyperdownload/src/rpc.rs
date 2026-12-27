@@ -102,6 +102,7 @@ const METHODS: &[&str] = &[
     "hd.disk",
     "hd.choose",
     "hd.streamUrl",
+    "hd.setUrl",
 ];
 
 fn param_gid(params: &[Value], i: usize) -> Result<u64, Fail> {
@@ -439,6 +440,27 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             let file = params.get(1).and_then(|v| v.as_str().and_then(|s| s.parse::<usize>().ok()).or(v.as_u64().map(|n| n as usize))).filter(|n| *n > 0).ok_or_else(|| bad("a file index (from 1) is needed"))?;
             let Named::Torrent(id) = hub::named(gid) else { return Err(bad("only a torrent's files stream")) };
             Ok(json!(format!("{}?token={}", hub.torrent.stream_url(id, file - 1), hub.token)))
+        }
+        // Replaces the URL of a paused or failed HTTP download while keeping saved `.hdpart` progress.
+        "hd.setUrl" => {
+            let gid = param_gid(params, 0)?;
+            let url = params
+                .get(1)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|u| {
+                    u.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+                        || u.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+                })
+                .ok_or_else(|| bad("an http or https URL is needed"))?;
+            let Named::Http(g) = hub::named(gid) else {
+                return Err(bad("only HTTP downloads support replacing the URL"));
+            };
+            if hub.set_http_url(g, url.to_string()) {
+                Ok(json!("OK"))
+            } else {
+                Err(bad("pause or stop the download before changing its URL"))
+            }
         }
         _ => Err((1, format!("No such method: {method}"))),
     }
@@ -1050,6 +1072,7 @@ mod state_tests {
         assert!(!add_options(&json!({"pause":"false"})).paused);
         assert!(!add_options(&json!({})).paused);
         assert!(METHODS.contains(&"hd.claimChoice"));
+        assert!(METHODS.contains(&"hd.setUrl"));
     }
 
     #[test]

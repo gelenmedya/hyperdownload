@@ -310,6 +310,18 @@ impl Hub {
         }
         gone
     }
+
+    /// Replaces the URL of a paused or failed HTTP download while preserving its `.hdpart` progress.
+    pub fn set_http_url(&self, gid: u64, url: String) -> bool {
+        let ok = {
+            let list = self.http.lock().unwrap();
+            list.iter().find(|j| j.gid == gid).is_some_and(|j| j.download.replace_url(url))
+        };
+        if ok {
+            self.save();
+        }
+        ok
+    }
 }
 
 /// `%LOCALAPPDATA%\HyperDownload`, where the program keeps its lists, its torrent session and `rpc.json`.
