@@ -613,6 +613,31 @@ fn free_space(_dir: &Path) -> Option<u64> {
     None
 }
 
+/// The bytes a file takes on the disk: of a sparse one, only what was written.
+#[cfg(windows)]
+fn on_disk(path: &Path) -> u64 {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCompressedFileSizeW(name: *const u16, high: *mut u32) -> u32;
+        fn SetLastError(code: u32);
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut high = 0u32;
+    // SAFETY: the name ends with a zero, and both live through the call. The low half may be 0xFFFFFFFF and right: the error tells.
+    let low = unsafe {
+        SetLastError(0);
+        GetCompressedFileSizeW(wide.as_ptr(), &mut high)
+    };
+    if low == u32::MAX && std::io::Error::last_os_error().raw_os_error() != Some(0) { 0 } else { u64::from(high) << 32 | u64::from(low) }
+}
+
+#[cfg(unix)]
+fn on_disk(path: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).map_or(0, |m| m.blocks() * 512)
+}
+
 fn fmt_bytes(n: u64) -> String {
     if n >= 1 << 30 {
         format!("{:.2} GB", n as f64 / (1u64 << 30) as f64)
@@ -811,7 +836,8 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
     }
     let target = if same { req.dir.join(&name) } else { names::free_path(&req.dir, &name, |p| p.exists() || part_of(p).exists()) };
     if let Some(total) = probe.total {
-        let existing = if same { std::fs::metadata(part_of(&target)).map(|m| m.len()).unwrap_or(0) } else { 0 };
+        // (what it takes on the disk, not its length: that is the whole size from the start)
+        let existing = if same { on_disk(&part_of(&target)) } else { 0 };
         if let Err(msg) = check_free_space(&req.dir, total, existing, free_space(&req.dir)) {
             return Phase::Failed(msg);
         }
@@ -1818,6 +1844,21 @@ mod gdrive_tests {
         for (path, cookie) in h2.iter() {
             assert_eq!(cookie, &None, "host 2 request {path} unexpectedly carried cookie {cookie:?}");
         }
+    }
+
+    /// The unfinished file has its whole length from the start: counted as there, a resume on a full disk was let through.
+    #[test]
+    fn a_file_counts_by_what_it_takes_on_the_disk() {
+        let p = std::env::temp_dir().join(format!("hd-on-disk-{}", std::process::id()));
+        let f = File::create(&p).unwrap();
+        mark_sparse(&f);
+        f.set_len(1 << 30).unwrap();
+        write_at(&f, &[1; 100_000], 0).unwrap();
+        f.sync_all().unwrap();
+        assert!((100_000..10 << 20).contains(&on_disk(&p)), "{}", on_disk(&p));
+        drop(f);
+        let _ = std::fs::remove_file(&p);
+        assert_eq!(on_disk(&p), 0);
     }
 
     #[test]
