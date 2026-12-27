@@ -8,17 +8,25 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 pub fn sha256_of(path: &Path) -> std::io::Result<String> {
+    Ok(sha256_unless(path, || false)?.unwrap_or_default())
+}
+
+/// [`sha256_of`], left in the middle (`None`) once `stopped`: a big file takes a while.
+pub(crate) fn sha256_unless(path: &Path, stopped: impl Fn() -> bool) -> std::io::Result<Option<String>> {
     let mut f = std::fs::File::open(path)?;
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     loop {
+        if stopped() {
+            return Ok(None);
+        }
         let n = f.read(&mut buf)?;
         if n == 0 {
             break;
         }
         h.update(&buf[..n]);
     }
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(Some(h.finalize().iter().map(|b| format!("{b:02x}")).collect()))
 }
 
 /// The text of the `Zone.Identifier` stream for a file from `url` (reached from `referer`).

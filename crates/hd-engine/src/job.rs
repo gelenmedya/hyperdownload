@@ -868,13 +868,22 @@ fn rest(shared: &Shared, tries: u32) -> bool {
 
 /// The finished file gets its name (a free one, if the name was taken meanwhile); the state beside it goes.
 fn finish(shared: &Shared, file: Arc<File>, target: &Path) -> Phase {
-    let _ = file.sync_all();
+    // (a disk that could not take the last bytes says so here: the file is not whole then)
+    let synced = file.sync_all();
     drop(file);
+    let cancelled = || shared.cancel.load(Ordering::SeqCst);
+    if cancelled() {
+        return stop_phase(shared);
+    }
+    if let Err(e) = synced {
+        return Phase::Failed(e.to_string());
+    }
     // the checksum the caller knows: a file that is not it is not given its name
     if let Some(want) = &shared.req.sha256 {
-        match crate::check::sha256_of(&part_of(target)) {
-            Ok(got) if got.eq_ignore_ascii_case(want.trim()) => {}
-            Ok(got) => {
+        match crate::check::sha256_unless(&part_of(target), cancelled) {
+            Ok(None) => return stop_phase(shared),
+            Ok(Some(got)) if got.eq_ignore_ascii_case(want.trim()) => {}
+            Ok(Some(got)) => {
                 shared.discard_part();
                 return Phase::Failed(format!("the file arrived different from the expected one (SHA-256 {got}, expected {want})"));
             }
