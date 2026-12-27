@@ -343,6 +343,31 @@ impl Download {
         }
     }
 
+    /// Asks the server for the name and the size of a download that was added paused and has not started, so that the user can be
+    /// shown them first. Nothing is written, and no answer changes nothing: the download asks again when it starts.
+    pub fn look(&self) {
+        let new = |b: &Book| b.phase == Phase::Paused && b.target.is_none() && b.total.is_none();
+        let url = {
+            let b = self.shared.book.lock().unwrap();
+            if !new(&b) { return; }
+            prepare_probe(&b.url, None, gdrive_download_url).0
+        };
+        let req = for_url(&effective_req(&self.shared), &url);
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(net::probe(&net::agent(), &req));
+        });
+        // (whoever asked is waiting with a window open)
+        let Ok(Ok(probe)) = rx.recv_timeout(Duration::from_secs(8)) else { return };
+        let mut b = self.shared.book.lock().unwrap();
+        // (started, or given another link, meanwhile)
+        if !new(&b) { return; }
+        if b.name.is_none() {
+            b.name = Some(names::safe(self.shared.req.name.as_deref().or(probe.name.as_deref()).unwrap_or("download")));
+        }
+        b.total = probe.total;
+    }
+
     /// Stops the connections; what was fetched stays (when the server answers ranges). [`Download::resume`] goes on.
     pub fn pause(&self) {
         let mut b = self.shared.book.lock().unwrap();
