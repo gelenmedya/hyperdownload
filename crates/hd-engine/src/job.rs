@@ -455,6 +455,25 @@ fn write_at(f: &File, mut buf: &[u8], mut at: u64) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Has NTFS keep the parts not written yet as holes, as librqbit does for a torrent's files. A file system without sparse files
+/// refuses, and the file is written as before.
+#[cfg(windows)]
+fn mark_sparse(f: &File) {
+    use std::ffi::c_void;
+    use std::os::windows::io::AsRawHandle;
+    const FSCTL_SET_SPARSE: u32 = 0x0009_00c4;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn DeviceIoControl(device: *mut c_void, code: u32, input: *const c_void, input_len: u32, output: *mut c_void, output_len: u32, returned: *mut u32, overlapped: *mut c_void) -> i32;
+    }
+    let mut returned = 0u32;
+    // SAFETY: the handle is open for as long as `f` is borrowed, the call takes no buffers, and `returned` outlives it
+    unsafe { DeviceIoControl(f.as_raw_handle(), FSCTL_SET_SPARSE, std::ptr::null(), 0, std::ptr::null_mut(), 0, &mut returned, std::ptr::null_mut()) };
+}
+
+#[cfg(not(windows))]
+fn mark_sparse(_: &File) {}
+
 #[cfg(unix)]
 fn write_at(f: &File, buf: &[u8], at: u64) -> std::io::Result<()> {
     use std::os::unix::fs::FileExt;
@@ -640,7 +659,11 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
         Err(e) => return Phase::Failed(format!("{}: {e}", part_of(&target).display())),
     };
     if let Some(total) = probe.total.filter(|_| probe.ranges) {
-        // (the whole size at once: the pieces are written where they belong)
+        // (the whole size at once: the pieces are written where they belong. Sparse first: NTFS fills an ordinary file with zeros up to
+        // the first byte written, and the first pieces taken are the last ones of the file)
+        if !same {
+            mark_sparse(&file);
+        }
         let _ = file.set_len(total);
     }
     let pieces = match (&saved, probe.total) {
