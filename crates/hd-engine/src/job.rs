@@ -377,6 +377,23 @@ impl Download {
         Some(moved)
     }
 
+    /// The same request, going on with the unfinished file of `target` that is on the disk (one the user took back out of the
+    /// Recycle Bin), while nothing of its own is there yet. As always, what is there is kept only when the server's file is the same.
+    pub fn go_on_with(&self, target: &Path) -> Option<Download> {
+        let b = self.shared.book.lock().unwrap();
+        if b.phase != Phase::Paused || b.target.is_some() || !part_of(target).is_file() { return None; }
+        let taken = Download::paused_from(&state_of(target), Request { dir: target.parent()?.to_path_buf(), ..self.shared.req.clone() }).ok()?;
+        // (the state names its file itself: it must be this one)
+        if taken.target().as_deref() != Some(target) { return None; }
+        {
+            let mut to = taken.shared.book.lock().unwrap();
+            to.replaced |= to.url != b.url;
+            (to.url, to.cookie_url, to.cookie, to.referer) = (b.url.clone(), b.cookie_url.clone(), b.cookie.clone(), b.referer.clone());
+        }
+        taken.set_limit(self.limit());
+        Some(taken)
+    }
+
     /// Asks the server for the name and the size of a download that was added paused and has not started, so that the user can be
     /// shown them first. Nothing is written, and no answer changes nothing: the download asks again when it starts.
     pub fn look(&self) {

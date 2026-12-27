@@ -113,6 +113,7 @@ const METHODS: &[&str] = &[
     "hd.streamUrl",
     "hd.setUrl",
     "hd.probe",
+    "hd.goOnWith",
     "hd.removeWithFiles",
     "hd.getProxy",
     "hd.setProxy",
@@ -409,6 +410,15 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
                 tokio::task::spawn_blocking(move || d.look()).await.map_err(|e| bad(e.to_string()))?;
             }
             status_of(hub, gid).ok_or_else(|| bad("no such download"))
+        }
+        // A waiting download goes on with an unfinished file on the disk (the whole path of the file it becomes).
+        "hd.goOnWith" => {
+            let gid = param_gid(params, 0)?;
+            let target = params.get(1).and_then(Value::as_str).map(PathBuf::from).filter(|p| p.is_absolute()).ok_or_else(|| bad("a whole path is needed"))?;
+            match hub::named(gid) {
+                Named::Http(g) if hub.go_on_with(g, &target) => Ok(json!("OK")),
+                _ => Err(bad("there is no unfinished file it can go on with")),
+            }
         }
         "hd.popupStatus" => Ok(popup_status(&all(hub), hub.options.turtle())),
         "hd.getTurtle" => Ok(hub.options.turtle()),
@@ -1320,6 +1330,8 @@ mod state_tests {
         let row = dispatch(&hub, "aria2.tellStatus", &[json!(asks)]).await.unwrap();
         assert_eq!((&row["status"], &row["hdAwaitingDir"], &row["hdReferer"]), (&json!("paused"), &json!(true), &json!("https://site.example/list")));
         assert!(dispatch(&hub, "aria2.changeOption", &[json!(asks), json!({"dir":"elsewhere"})]).await.is_err(), "a whole path only");
+        assert!(dispatch(&hub, "hd.goOnWith", &[json!(asks), json!("report.pdf")]).await.is_err(), "a whole path only");
+        assert!(dispatch(&hub, "hd.goOnWith", &[json!(asks), json!(downloads.join("report.pdf"))]).await.is_err(), "nothing is there");
         dispatch(&hub, "aria2.changeOption", &[json!(asks), json!({"dir":elsewhere})]).await.unwrap();
         handle(&hub, json!({"id":1,"method":"aria2.unpause","params":["token:test",asks]})).await;
         for _ in 0..200 {

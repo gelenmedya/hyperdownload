@@ -370,6 +370,32 @@ fn a_pause_keeps_what_came_and_a_restart_goes_on_from_it() {
     assert!(sent_after <= 8 * MB as u64 - kept + 2 * 256 * 1024, "only the rest was fetched: {sent_after} after {kept}");
 }
 
+/// The unfinished file came back from the Recycle Bin, and its link was asked for again.
+#[test]
+fn a_waiting_download_goes_on_with_an_unfinished_file_on_the_disk() {
+    let s = serve(8 * MB, Rules { ranges: true, etag: Mutex::new(Some("\"v1\"".into())), rate: 4 * MB as u64, ..Default::default() });
+    let dir = folder("taken");
+    let first = Download::start(Request { url: url(&s, "t.bin"), dir: dir.clone(), connections: 2, ..Default::default() });
+    let started = Instant::now();
+    while first.status().done < 2 * MB as u64 {
+        assert!(started.elapsed() < Duration::from_secs(20), "no progress");
+        thread::sleep(Duration::from_millis(20));
+    }
+    first.pause();
+    let kept = first.wait().done;
+    let (target, sent) = (dir.join("t.bin"), s.sent.load(Ordering::SeqCst));
+    let waiting = Download::paused(Request { url: format!("{}?again", url(&s, "t.bin")), dir: folder("taken-elsewhere"), connections: 2, ..Default::default() });
+    assert!(waiting.go_on_with(&dir.join("other.bin")).is_none(), "there is no such unfinished file");
+    let taken = waiting.go_on_with(&target).unwrap();
+    assert_eq!((taken.phase(), taken.status().done, taken.url()), (Phase::Paused, kept, waiting.url()));
+    assert!(taken.go_on_with(&target).is_none(), "it has a file of its own now");
+    taken.resume();
+    let p = done_path(&taken);
+    assert_eq!((p.as_path(), std::fs::read(&p).unwrap() == *s.body), (target.as_path(), true));
+    let more = s.sent.load(Ordering::SeqCst) - sent;
+    assert!(more <= 8 * MB as u64 - kept + 2 * 256 * 1024, "only the rest was fetched: {more} after {kept}");
+}
+
 #[test]
 fn a_file_changed_on_the_server_meanwhile_starts_again() {
     let s = serve(6 * MB, Rules { ranges: true, etag: Mutex::new(Some("\"v1\"".into())), rate: 4 * MB as u64, ..Default::default() });
