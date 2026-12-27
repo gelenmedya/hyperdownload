@@ -75,6 +75,8 @@ struct Book {
     name: Option<String>,
     /// The finished file's path, chosen once the name is known.
     target: Option<PathBuf>,
+    /// The unfinished file beside `target` is this download's. Not once it was removed: another download may have the name by then.
+    owns_part: bool,
     total: Option<u64>,
     ranges: bool,
     validator: Option<String>,
@@ -141,6 +143,11 @@ impl Shared {
         let _book = self.book.lock().unwrap();
         self.run.fetch_add(1, Ordering::SeqCst);
     }
+
+    /// Removes this download's unfinished file and its state, when it has one.
+    fn discard_part(&self) {
+        self.book.lock().unwrap().discard_part();
+    }
 }
 
 /// A running (or paused, or finished) download. Clones steer the same download.
@@ -187,6 +194,11 @@ impl Download {
             req.dir = state.parent().map(Path::to_path_buf).unwrap_or_default();
         }
         let d = Download::new(req);
+        {
+            let mut b = d.shared.book.lock().unwrap();
+            b.target = Some(d.shared.req.dir.join(&saved.name));
+            b.owns_part = true;
+        }
         d.spawn_leader(Some(saved));
         Ok(d)
     }
@@ -205,6 +217,7 @@ impl Download {
             b.phase = Phase::Paused;
             b.name = Some(saved.name.clone());
             b.target = Some(d.shared.req.dir.join(&saved.name));
+            b.owns_part = true;
             b.total = saved.total;
             b.ranges = true;
             b.validator = saved.validator.clone();
@@ -310,9 +323,7 @@ impl Download {
         let mut b = self.shared.book.lock().unwrap();
         // (a paused or failed download has no leader to clean up after it: done here)
         if matches!(b.phase, Phase::Paused | Phase::Failed(_)) {
-            if let Some(t) = &b.target {
-                remove_part(t);
-            }
+            b.discard_part();
             b.phase = Phase::Cancelled;
             self.shared.changed.notify_all();
         }
@@ -359,6 +370,7 @@ impl Book {
             url,
             name: None,
             target: None,
+            owns_part: false,
             total: None,
             ranges: false,
             validator: None,
@@ -377,6 +389,14 @@ impl Book {
 
     fn done(&self) -> u64 {
         if self.pieces.is_empty() { self.streamed } else { self.pieces.iter().map(|p| p.done).sum() }
+    }
+
+    fn discard_part(&mut self) {
+        if std::mem::take(&mut self.owns_part)
+            && let Some(t) = &self.target
+        {
+            remove_part(t);
+        }
     }
 
     /// What lets this download go on later (only one with ranges and a known size).
@@ -530,7 +550,7 @@ fn probe_with_fallback(shared: &Arc<Shared>, agent: &ureq::Agent, rewrite: impl 
     let mut tries = 0;
     loop {
         let url = shared.book.lock().unwrap().url.clone();
-        let Some(looked) = probe_or_stop(shared, agent, for_url(req, &url)) else { return Err(stop_early(shared)) };
+        let Some(looked) = probe_or_stop(shared, agent, for_url(req, &url)) else { return Err(stop_phase(shared)) };
         match looked {
             Ok(p) => return Ok(p),
             // refused: once more from the address the browser's own download had reached (a link only a browser may follow, or
@@ -545,7 +565,7 @@ fn probe_with_fallback(shared: &Arc<Shared>, agent: &ureq::Agent, rewrite: impl 
             Err(Fail::Refused(403)) if !retried_403 => {
                 retried_403 = true;
                 if rest(shared, 2) {
-                    return Err(stop_early(shared));
+                    return Err(stop_phase(shared));
                 }
                 continue;
             }
@@ -565,7 +585,7 @@ fn probe_with_fallback(shared: &Arc<Shared>, agent: &ureq::Agent, rewrite: impl 
                     return Err(Phase::Failed(e));
                 }
                 if rest(shared, tries) {
-                    return Err(stop_early(shared));
+                    return Err(stop_phase(shared));
                 }
             }
         }
@@ -590,12 +610,6 @@ fn probe_or_stop(shared: &Shared, agent: &ureq::Agent, req: Request) -> Option<R
     }
 }
 
-/// Paused, or cancelled, before the file was opened: a cancel still removes what an earlier run left of it.
-fn stop_early(shared: &Shared) -> Phase {
-    let target = shared.book.lock().unwrap().target.clone();
-    stop_phase(shared, target.as_deref())
-}
-
 fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
     let agent = net::agent();
     let req = &shared.req;
@@ -615,6 +629,11 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
         (_, Some(n)) => names::safe(n),
         _ => names::safe(probe.name.as_deref().unwrap_or("download")),
     };
+    if !same && (saved.is_none() || probe.ranges) {
+        // It starts again: what an earlier run left is no use, and it kept its own name from the new file ("f (2).bin").
+        // (An answer without ranges where there were some may be a sign-in page: for that nothing already fetched is thrown away.)
+        shared.discard_part();
+    }
     let target = if same { req.dir.join(&name) } else { names::free_path(&req.dir, &name, |p| p.exists() || part_of(p).exists()) };
     let file = match OpenOptions::new().create(true).write(true).truncate(!same).open(part_of(&target)) {
         Ok(f) => Arc::new(f),
@@ -634,6 +653,7 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
         b.url = probe.url.clone();
         b.name = target.file_name().map(|n| n.to_string_lossy().into_owned());
         b.target = Some(target.clone());
+        b.owns_part = true;
         b.total = probe.total;
         b.ranges = probe.ranges;
         b.validator = probe.validator.clone();
@@ -673,7 +693,8 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
             if stopped() {
                 // (nothing can be kept without ranges: a resume starts it again)
                 drop(file);
-                return stop_phase(shared, Some(&target));
+                shared.discard_part();
+                return stop_phase(shared);
             }
             let global = shared.global.get_or_init(|| crate::Limit::new(0));
             let got = match rx.recv_timeout(LOOK_EVERY) {
@@ -695,14 +716,14 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
                 }
                 Err(e) => {
                     drop(file);
-                    remove_part(&target);
+                    shared.discard_part();
                     return Phase::Failed(format!("the connection was lost, and this server cannot go on from where it was: {e}"));
                 }
             }
         }
         if probe.total.is_some_and(|t| t != at) {
             drop(file);
-            remove_part(&target);
+            shared.discard_part();
             return Phase::Failed("the file arrived shorter than the server said".into());
         }
         return finish(shared, file, &target);
@@ -791,17 +812,15 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
     }
     drop(file);
     if stopped() {
-        return stop_phase(shared, Some(&target));
+        return stop_phase(shared);
     }
     Phase::Failed(error.unwrap_or_else(|| "the download stopped".into()))
 }
 
-/// Paused, or cancelled (a cancel removes the unfinished file).
-fn stop_phase(shared: &Shared, target: Option<&Path>) -> Phase {
+/// Paused, or cancelled (a cancel removes the unfinished file, also what an earlier run left of it).
+fn stop_phase(shared: &Shared) -> Phase {
     if shared.cancel.load(Ordering::SeqCst) {
-        if let Some(t) = target {
-            remove_part(t);
-        }
+        shared.discard_part();
         Phase::Cancelled
     } else {
         Phase::Paused
@@ -829,7 +848,7 @@ fn finish(shared: &Shared, file: Arc<File>, target: &Path) -> Phase {
         match crate::check::sha256_of(&part_of(target)) {
             Ok(got) if got.eq_ignore_ascii_case(want.trim()) => {}
             Ok(got) => {
-                remove_part(target);
+                shared.discard_part();
                 return Phase::Failed(format!("the file arrived different from the expected one (SHA-256 {got}, expected {want})"));
             }
             Err(e) => return Phase::Failed(e.to_string()),
@@ -849,6 +868,7 @@ fn finish(shared: &Shared, file: Arc<File>, target: &Path) -> Phase {
             let mut b = shared.book.lock().unwrap();
             b.name = to.file_name().map(|n| n.to_string_lossy().into_owned());
             b.target = Some(to.clone());
+            b.owns_part = false;
             Phase::Done(to)
         }
         Err(e) => Phase::Failed(format!("{}: {e}", to.display())),

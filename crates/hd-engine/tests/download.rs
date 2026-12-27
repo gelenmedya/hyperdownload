@@ -357,7 +357,34 @@ fn a_file_changed_on_the_server_meanwhile_starts_again() {
     let target = dir.join("c.bin");
     let again = Download::continue_from(&state_of(&target), Request::default()).unwrap();
     let p = done_path(&again);
+    assert_eq!(p, target, "it keeps its name");
     assert_eq!(std::fs::read(&p).unwrap(), *s.body);
+    assert!(!part_of(&target).exists() && !state_of(&target).exists(), "the old unfinished file is gone");
+}
+
+#[test]
+fn a_download_without_ranges_leaves_no_unfinished_file_and_touches_no_other() {
+    let s = serve(4 * MB, Rules { rate: 2 * MB as u64, ..Default::default() });
+    let dir = folder("noranges-paused");
+    let target = dir.join("n.bin");
+    let start = || Download::start(Request { url: url(&s, "n.bin"), dir: dir.clone(), ..Default::default() });
+    let under_way = |d: &Download| {
+        while d.status().done < MB as u64 / 2 {
+            thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let first = start();
+    under_way(&first);
+    first.pause();
+    assert_eq!(first.wait().phase, Phase::Paused);
+    assert!(!part_of(&target).exists());
+    // another download takes the name meanwhile: neither the first one's cancel nor its resume may remove that file
+    let second = start();
+    under_way(&second);
+    first.cancel();
+    assert!(part_of(&target).exists());
+    assert_eq!(done_path(&second), target);
+    assert_eq!(std::fs::read(&target).unwrap(), *s.body);
 }
 
 #[test]
