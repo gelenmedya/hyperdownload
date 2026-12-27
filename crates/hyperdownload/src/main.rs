@@ -212,6 +212,11 @@ pub async fn shutdown(hub: &Hub) {
         job.download.pause();
     }
     hub.torrent.shutdown().await;
+    // (each writes how far it is as it stops: ended before that, the last seconds were fetched again)
+    let until = std::time::Instant::now() + Duration::from_secs(3);
+    while std::time::Instant::now() < until && hub.http_jobs().iter().any(|j| matches!(j.download.phase(), Phase::Starting | Phase::Running)) {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     #[cfg(windows)]
     tray::remove();
     let _ = std::fs::remove_file(hub.data.join("rpc.json"));
