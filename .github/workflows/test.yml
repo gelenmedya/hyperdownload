@@ -1,0 +1,24 @@
+name: Tests
+
+# On Windows, where the program runs. The window crate is only checked: it has a renderer to build and few tests.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Engines and program
+        run: cargo test --locked -p hd-engine -p hd-torrent -p hyperdownload
+      - name: Window
+        run: cargo check --locked -p hd-window
+      - name: Browser extension
+        run: node tools/test_extension.js
