@@ -16,7 +16,7 @@ mod proxy;
 pub use limit::Limit;
 pub use net::test_proxy;
 pub use proxy::{ProxyConfig, ProxyMode, check as check_proxy, proxy, set_proxy, split_credentials};
-pub use job::{Download, Phase, Segment, Status, discard_unfinished, part_of, state_of};
+pub use job::{Download, Phase, Segment, Status, discard_unfinished, part_of, same_link, state_of};
 
 use std::path::PathBuf;
 

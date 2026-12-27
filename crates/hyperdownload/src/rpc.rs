@@ -1089,6 +1089,51 @@ mod state_tests {
         e.shutdown().await;
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_link_asked_for_twice_is_one_download() {
+        use hd_torrent::engine::{Engine, EngineConfig, StorageMode};
+        let dir = tempfile::tempdir().unwrap();
+        let (data, downloads) = (dir.path().join("data"), dir.path().join("out"));
+        std::fs::create_dir_all(&data).unwrap();
+        let e = Engine::start(EngineConfig {
+            data_dir: data.clone(), default_download_dir: downloads.clone(), storage: StorageMode::Disk, listen_port: 0,
+        }, Arc::new(|_| {})).await.unwrap();
+        async fn add(hub: &Arc<Hub>, url: &str, options: Value) -> String {
+            let mut options = options;
+            options["pause"] = json!(true);
+            let reply = handle(hub, json!({"id":1,"method":"aria2.addUri","params":["token:test",[url],options]})).await;
+            reply["result"].as_str().unwrap_or_else(|| panic!("{reply}")).to_string()
+        }
+        // (port 9 answers nobody: nothing here is started)
+        let link = "http://127.0.0.1:9/get?id=1";
+        let hub = Arc::new(Hub::new("test".into(), data.clone(), downloads.clone(), e.clone()));
+        let first = add(&hub, link, json!({})).await;
+        assert_eq!(add(&hub, "http://127.0.0.1:9/get?id=1#again", json!({})).await, first);
+        assert_ne!(add(&hub, "http://127.0.0.1:9/get?id=2", json!({})).await, first, "another file of the same page");
+        assert_ne!(add(&hub, link, json!({"out":"other.zip"})).await, first, "a copy the user named");
+        assert_ne!(add(&hub, link, json!({"dir":dir.path().join("else")})).await, first, "a copy in another folder");
+        assert_eq!(hub.http_jobs().len(), 4);
+        let fresh = "http://127.0.0.1:9/get?id=3";
+        assert!(hub.set_http_url(gid_of(&first).unwrap(), fresh.into()));
+        assert_eq!(add(&hub, fresh, json!({})).await, first, "the link that took its place");
+        drop(hub);
+
+        let hub = Arc::new(Hub::new("test".into(), data.clone(), downloads.clone(), e.clone()));
+        assert_eq!(add(&hub, fresh, json!({})).await, first, "also after a restart");
+        // cancelled: the link is a new download
+        handle(&hub, json!({"id":1,"method":"aria2.remove","params":["token:test",first]})).await;
+        assert_ne!(add(&hub, fresh, json!({})).await, first);
+        drop(hub);
+
+        // one that failed in an earlier run, from a list written before the link was kept
+        let failed = json!([{"gid":7,"url":link,"dir":downloads,"target":null,"status":"error","error":"HTTP 403"}]);
+        std::fs::write(data.join("jobs.json"), failed.to_string()).unwrap();
+        let hub = Arc::new(Hub::new("test".into(), data, downloads, e.clone()));
+        assert_eq!(add(&hub, link, json!({})).await, gid_text(7));
+        assert!(hub.ended().is_empty());
+        e.shutdown().await;
+    }
+
     #[test]
     fn pause_accepts_aria2_strings_and_json_booleans() {
         assert!(!force_on_add(&json!({})));
