@@ -228,6 +228,9 @@ impl Download {
         {
             let mut b = d.shared.book.lock().unwrap();
             b.phase = Phase::Paused;
+            if let Some(link) = saved.link {
+                b.cookie_url = link;
+            }
             b.name = Some(saved.name.clone());
             b.target = Some(d.shared.req.dir.join(&saved.name));
             b.owns_part = true;
@@ -283,6 +286,7 @@ impl Download {
                 && let Ok(mut saved) = serde_json::from_slice::<Saved>(&bytes)
             {
                 saved.url = new_url;
+                saved.link = None;
                 saved.replaced = true;
                 let _ = write_state(&target, &saved);
             }
@@ -549,6 +553,7 @@ impl Book {
     fn saved(&self) -> Option<Saved> {
         (self.ranges && self.total.is_some() && !self.pieces.is_empty()).then(|| Saved {
             url: self.url.clone(),
+            link: Some(self.cookie_url.clone()).filter(|l| *l != self.url),
             name: self.name.clone().unwrap_or_default(),
             total: self.total,
             pieces: self.pieces.clone(),
@@ -1231,8 +1236,9 @@ fn finish(shared: &Shared, file: Arc<File>, target: &Path) -> Phase {
             let _ = std::fs::remove_file(state_of(target));
             // marked as coming from the internet, as browsers mark their downloads (Defender and SmartScreen look at it)
             let (motw_url, motw_ref) = {
+                // (the link that was given, not where it led: that address may carry a token)
                 let b = shared.book.lock().unwrap();
-                (b.url.clone(), b.referer.clone())
+                (b.cookie_url.clone(), b.referer.clone())
             };
             crate::check::mark_of_the_web(&to, &motw_url, motw_ref.as_deref());
             let mut b = shared.book.lock().unwrap();

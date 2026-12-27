@@ -733,6 +733,45 @@ fn a_known_checksum_is_checked_and_the_file_is_marked_as_from_the_internet() {
     }
 }
 
+/// Where a link led to may carry a token: the finished file's mark names the link that was given, also after the program was
+/// started again on the way.
+#[cfg(windows)]
+#[test]
+fn the_mark_of_the_web_names_the_given_link_and_not_where_it_led() {
+    let s = serve(6 * MB, Rules { ranges: true, rate: 4 * MB as u64, ..Default::default() });
+    let to = url(&s, "m.bin?token=secret");
+    let hop = TcpListener::bind("127.0.0.1:0").unwrap();
+    let link = format!("http://{}/given", hop.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in hop.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            while lines.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+            let _ = write!(stream, "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    let mark = |p: PathBuf| {
+        let mut zone = p.into_os_string();
+        zone.push(":Zone.Identifier");
+        std::fs::read_to_string(zone).expect("the Zone.Identifier stream")
+    };
+    let start = |dir: PathBuf| Download::start(Request { url: link.clone(), dir, connections: 2, ..Default::default() });
+    let text = mark(done_path(&start(folder("mark"))));
+    assert!(text.contains(&link) && !text.contains("secret"), "{text}");
+    let d = start(folder("mark-again"));
+    while d.status().done < MB as u64 {
+        thread::sleep(Duration::from_millis(20));
+    }
+    d.pause();
+    d.wait();
+    let again = Download::paused_from(&state_of(&d.target().unwrap()), Request::default()).unwrap();
+    again.resume();
+    let p = done_path(&again);
+    assert_eq!(std::fs::read(&p).unwrap(), *s.body);
+    let text = mark(p);
+    assert!(text.contains(&link) && !text.contains("secret"), "{text}");
+}
+
 #[test]
 fn a_refused_link_is_tried_once_from_where_the_browser_got_to() {
     let refusing = serve(10, Rules { status: Some(403), ..Default::default() });
