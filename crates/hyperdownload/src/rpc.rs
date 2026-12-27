@@ -293,7 +293,12 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             }
             match hub::named(gid) {
                 // (an HTTP download's unfinished file goes; a finished file stays, as in aria2)
-                Named::Http(g) => hub.http(g).ok_or_else(|| bad("no such download"))?.cancel(),
+                Named::Http(g) => match hub.http(g) {
+                    Some(d) => d.cancel(),
+                    // (one from before the program was started again: only listed, and it could not be taken off)
+                    None if hub.forget(g) => {}
+                    None => return Err(bad("no such download")),
+                },
                 Named::Torrent(id) => {
                     hub.torrent.remove(id, false).await.map_err(|e| bad(e.to_string()))?;
                 }

@@ -287,13 +287,16 @@ impl Hub {
         self.ended.lock().unwrap().clone()
     }
 
-    /// Forgets a download that has ended (aria2's removeDownloadResult). False when it is still going.
+    /// Forgets a download that has ended (aria2's removeDownloadResult). False when it is still going. A failed one takes its
+    /// unfinished file with it: nothing listed it any more, and it stayed on the disk for good.
     pub fn forget(&self, gid: u64) -> bool {
         let mut http = self.http.lock().unwrap();
         if let Some(i) = http.iter().position(|j| j.gid == gid) {
             if matches!(http[i].download.status().phase, Phase::Done(_) | Phase::Failed(_) | Phase::Cancelled) {
-                http.remove(i);
+                let job = http.remove(i);
                 drop(http);
+                // (does nothing to a finished one)
+                job.download.cancel();
                 self.save();
                 return true;
             }
@@ -301,11 +304,13 @@ impl Hub {
         }
         drop(http);
         let mut ended = self.ended.lock().unwrap();
-        let before = ended.len();
-        ended.retain(|e| e.gid != gid);
-        let gone = ended.len() != before;
+        let found = ended.iter().position(|e| e.gid == gid).map(|i| ended.remove(i));
         drop(ended);
-        if gone {
+        let gone = found.is_some();
+        if let Some(e) = found {
+            if let (Phase::Failed(_), Some(target)) = (&e.phase, &e.target) {
+                hd_engine::discard_unfinished(target, &e.url);
+            }
             self.save();
         }
         gone

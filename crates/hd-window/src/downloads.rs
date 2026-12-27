@@ -334,7 +334,7 @@ impl Downloads {
         let subject = if rows.len() == 1 { rows[0].name.clone() } else { format!("{} downloads", rows.len()) };
         let mut explanation = "Completed files stay on disk.".to_string();
         if rows.iter().any(|r| r.state == Filter::Seeding) { explanation.push_str(" Sharing will stop."); }
-        if rows.iter().any(|r| !r.torrent && !matches!(r.state, Filter::Finished | Filter::Failed)) {
+        if rows.iter().any(|r| !r.torrent && r.state != Filter::Finished) {
             explanation.push_str(" Unfinished HTTP files will be discarded.");
         }
         let form = Confirmation {

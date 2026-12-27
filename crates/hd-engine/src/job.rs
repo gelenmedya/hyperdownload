@@ -463,6 +463,14 @@ impl Book {
     }
 }
 
+/// Removes what an unfinished download from `url` left for `target`: nothing when the state there is another download's.
+pub fn discard_unfinished(target: &Path, url: &str) {
+    let state = std::fs::read(state_of(target)).ok().and_then(|b| serde_json::from_slice::<Saved>(&b).ok());
+    if state.is_some_and(|s| s.url == url) {
+        remove_part(target);
+    }
+}
+
 /// `<target>.hdpart`, the file while it downloads.
 pub fn part_of(target: &Path) -> PathBuf {
     let mut s = target.as_os_str().to_owned();
