@@ -601,6 +601,13 @@ impl Engine {
         self.accept(key, Some(files), None, "")
     }
 
+    /// Another folder for an addition whose files are being chosen.
+    pub fn set_pending_dir(&self, key: u64, dir: PathBuf) {
+        if let Some(p) = self.pending.lock().unwrap().iter_mut().find(|p| p.key == key && p.choice.is_some()) {
+            (p.options.dir, p.options.sort_by_kind) = (Some(dir), false);
+        }
+    }
+
     pub fn accept(&self, key: u64, files: Option<Vec<usize>>, options: Option<AddOptions>, owner: &str) -> anyhow::Result<()> {
         let mut list = self.pending.lock().unwrap();
         let p = list.iter_mut().find(|p| p.key == key).context("The addition has expired.")?;

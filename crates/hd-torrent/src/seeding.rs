@@ -213,6 +213,9 @@ impl Seeding {
         }
     }
 
+    /// Whether its limits ended its seeding.
+    pub fn has_ended(&self, hash: &str) -> bool { self.state.lock().unwrap().saved.stopped.contains(hash) }
+
     /// Whether a torrent is seeding now: finished, running, and not stopped by its limits.
     pub fn is_seeding(&self, v: &TorrentView) -> bool {
         v.state == "live" && v.finished && !self.state.lock().unwrap().saved.stopped.contains(&v.info_hash)

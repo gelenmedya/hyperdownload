@@ -2,6 +2,7 @@
 //! by a GID as aria2 names them (16 hex digits). The HTTP downloads are listed in `jobs.json` so that a program started again shows
 //! the unfinished ones (paused) and the finished ones until they are cleared; the torrents keep their own session.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -99,6 +100,8 @@ pub struct Hub {
     http: Mutex<Vec<HttpJob>>,
     /// HTTP downloads that ended in an earlier run (they have no `Download` any more): shown until cleared.
     ended: Mutex<Vec<EndedJob>>,
+    /// Browser downloads that wait for rustyfiles to ask where they go. Not kept: after a restart they are paused ones.
+    asking: Mutex<HashSet<u64>>,
     next: AtomicU64,
     /// What `jobs.json` was last written with: the same list is not written again (see [`Hub::save`]).
     saved: Mutex<Vec<u8>>,
@@ -137,7 +140,7 @@ impl Hub {
             notices: Default::default(),
             admission: Default::default(), queue: Mutex::new(Queue::read(&data)), bandwidth: hd_engine::Limit::new(traffic.down),
             options, token, links: Default::default(), data, downloads, torrent, seeding, http: Mutex::new(Vec::new()),
-            ended: Mutex::new(Vec::new()), next: AtomicU64::new(1), saved: Mutex::new(Vec::new())
+            ended: Mutex::new(Vec::new()), asking: Default::default(), next: AtomicU64::new(1), saved: Mutex::new(Vec::new())
         };
         hub.restore();
         hub.restore_queue();
@@ -283,6 +286,35 @@ impl Hub {
         if !paused { self.enqueue(gid, force); }
         self.save();
         gid
+    }
+
+    /// A download added paused so that the user can say where it goes. One that is there already in part just goes on.
+    pub fn ask_where(&self, gid: u64) {
+        let Some(job) = self.http(gid) else { return };
+        if job.is_new() {
+            self.asking.lock().unwrap().insert(gid);
+        } else if job.can_resume() {
+            self.enqueue(gid, false);
+        }
+    }
+
+    pub fn is_asking(&self, gid: u64) -> bool { self.asking.lock().unwrap().contains(&gid) }
+
+    pub fn asked(&self, gid: u64) { self.asking.lock().unwrap().remove(&gid); }
+
+    /// Sends a download that has not started to another folder.
+    pub fn set_http_dir(&self, gid: u64, dir: PathBuf) -> bool {
+        let moved = {
+            let mut list = self.http.lock().unwrap();
+            let Some(job) = list.iter_mut().find(|j| j.gid == gid) else { return false };
+            if same_folder(&job.dir, &dir) { return true; }
+            let Some(download) = job.download.into_folder(dir.clone()) else { return false };
+            download.share_limit(self.bandwidth.clone());
+            (job.download, job.dir) = (download, dir);
+            true
+        };
+        self.save();
+        moved
     }
 
     pub fn note_start(&self, gid: u64, from_sheet: bool) {

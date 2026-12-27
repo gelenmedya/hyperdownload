@@ -58,6 +58,8 @@ async fn private_preview_can_be_discarded_or_claimed_later_and_added_paused() {
     assert!(e.claim_choice(key, "one", true));
     assert!(e.claim_choice(key, "two", false));
     assert!(e.accept(key, Some(vec![10]), None, "two").is_err());
+    let dir = data.path().join("elsewhere");
+    e.set_pending_dir(key, dir.clone());
     e.accept(key, Some(vec![0]), None, "two").unwrap();
     assert!(wait_for(30, || e.resolved(key).and_then(|id| e.view(id, false)).is_some_and(|v| v.state == "paused")).await);
     let view = e.view(e.resolved(key).unwrap(), false).unwrap();

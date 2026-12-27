@@ -351,6 +351,32 @@ impl Download {
         }
     }
 
+    /// The page the link was on.
+    pub fn referer(&self) -> Option<String> { self.shared.book.lock().unwrap().referer.clone() }
+
+    /// Where the browser's own download had got to.
+    pub fn fallback_url(&self) -> Option<&str> { self.shared.req.fallback_url.as_deref() }
+
+    /// Whether it was added paused and nothing of it is there yet.
+    pub fn is_new(&self) -> bool {
+        let b = self.shared.book.lock().unwrap();
+        b.phase == Phase::Paused && b.target.is_none()
+    }
+
+    /// The same request for another folder, while nothing of it is there yet.
+    pub fn into_folder(&self, dir: PathBuf) -> Option<Download> {
+        let b = self.shared.book.lock().unwrap();
+        if b.phase != Phase::Paused || b.target.is_some() { return None; }
+        let moved = Download::paused(Request { dir, ..self.shared.req.clone() });
+        {
+            let mut to = moved.shared.book.lock().unwrap();
+            (to.name, to.total) = (b.name.clone(), b.total);
+            (to.url, to.cookie_url, to.cookie, to.referer) = (b.url.clone(), b.cookie_url.clone(), b.cookie.clone(), b.referer.clone());
+        }
+        moved.set_limit(self.limit());
+        Some(moved)
+    }
+
     /// Asks the server for the name and the size of a download that was added paused and has not started, so that the user can be
     /// shown them first. Nothing is written, and no answer changes nothing: the download asks again when it starts.
     pub fn look(&self) {
