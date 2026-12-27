@@ -399,7 +399,8 @@ fn kept_state(kept: &std::path::Path, target: &std::path::Path) -> PathBuf {
 #[test]
 fn the_state_files_of_both_builds_go_on() {
     for other_build in [false, true] {
-        let s = serve(6 * MB, Rules { ranges: true, etag: Mutex::new(Some("\"v1\"".into())), ..Default::default() });
+        // (a rate: without one the first look's answer runs far ahead of its reader, and counts as sent)
+        let s = serve(6 * MB, Rules { ranges: true, etag: Mutex::new(Some("\"v1\"".into())), rate: 8 * MB as u64, ..Default::default() });
         let dir = folder(if other_build { "state-other" } else { "state-own" });
         let kept = dir.join("state");
         std::fs::create_dir_all(&kept).unwrap();
