@@ -1,4 +1,4 @@
-const DEFAULTS = { enabled: true, minMb: 1, excluded: [] };
+const DEFAULTS = { enabled: true, magnets: false, minMb: 1, excluded: [] };
 const $ = (id) => document.getElementById(id);
 const t = (key, subs, fallback = "") => (chrome.i18n && chrome.i18n.getMessage(key, subs)) || fallback;
 
@@ -12,11 +12,13 @@ for (const el of document.querySelectorAll("[data-i18n]")) {
 
 chrome.storage.sync.get(DEFAULTS).then((s) => {
   $("enabled").checked = s.enabled;
+  $("magnets").checked = s.magnets;
   $("minMb").value = s.minMb;
   $("excluded").value = s.excluded.join("\n");
 });
 
 $("enabled").addEventListener("change", (e) => chrome.storage.sync.set({ enabled: e.target.checked }));
+$("magnets").addEventListener("change", (e) => chrome.storage.sync.set({ magnets: e.target.checked }));
 $("minMb").addEventListener("change", (e) => chrome.storage.sync.set({ minMb: Math.max(0, Number(e.target.value) || 0) }));
 $("excluded").addEventListener("change", (e) =>
   chrome.storage.sync.set({ excluded: e.target.value.split(/\r?\n/).map((l) => l.trim()).filter(Boolean) })

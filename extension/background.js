@@ -13,6 +13,8 @@
 // download is decided right after it is created, still held meanwhile; a file that finished before it could be held stays with
 // the browser.
 //
+// A magnet link clicked on a page is no download of the browser's: alt.js sends it here when that is switched on in the popup.
+//
 // A right-click on a link, an image, a video or an audio file offers "Download with hyperdownload": the same hand-over as above, for
 // an address the person picked by hand (the page it was on is its referrer, and the site's cookies go with it).
 //
@@ -27,7 +29,7 @@
 //   - hyperdownload cannot be reached.
 
 const HOST = "com.gelenmedya.hyperdownload";
-const DEFAULTS = { enabled: true, minMb: 1, excluded: [] };
+const DEFAULTS = { enabled: true, magnets: false, minMb: 1, excluded: [] };
 const t = (key, subs, fallback = "") => (chrome.i18n && chrome.i18n.getMessage(key, subs)) || fallback;
 
 let altUntil = 0;
@@ -57,10 +59,14 @@ async function note(item, what, taken = false) {
   } catch {}
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg && msg.alt) altUntil = Date.now() + 3000;
   if (msg && msg.picked) rememberPicked(msg.picked);
   if (msg && msg.unpicked) rememberPicked([]);
+  if (msg && msg.magnet) {
+    takeMagnet(String(msg.magnet), sender.tab || {}).then((taken) => reply({ taken }), () => reply({ taken: false }));
+    return true;
+  }
   if (msg && msg.ping) {
     send({ type: "ping" }).then(reply);
     return true;
@@ -323,6 +329,24 @@ chrome.runtime.onStartup.addListener(createMenu);
 function menuTarget(info) {
   const url = info.linkUrl || info.srcUrl || "";
   return /^(https?:|magnet:)/i.test(url) ? url : "";
+}
+
+// A magnet link clicked on a page. False: it is opened as it would be without the extension.
+async function takeMagnet(url, tab) {
+  const s = await settings();
+  if (!/^magnet:\?/i.test(url) || !s.enabled || !s.magnets || excludedHost(hostOf(tab.url), s.excluded)) return false;
+  const tabId = tab.id >= 0 ? tab.id : -1;
+  const item = { url, filename: new URL(url).searchParams.get("dn") || "magnet" };
+  const held = reserve(url);
+  if (!held) {
+    badge(tabId, "OK", "#1a7f37");
+    return true;
+  }
+  const answer = await send({ type: "add", url });
+  if (!answer.ok) release(held);
+  note(item, answer.ok ? t("logTakenMagnet", undefined, "taken by hyperdownload (magnet link)") : t("logLeftToBrowser", [`hyperdownload: ${answer.error}`], `left to the browser: hyperdownload: ${answer.error}`), answer.ok);
+  badge(tabId, answer.ok ? "OK" : "!", answer.ok ? "#1a7f37" : "#c42b1c");
+  return !!answer.ok;
 }
 
 // The little badge on the toolbar button says how it went (no notification permission is needed for that).

@@ -50,6 +50,7 @@ function browser({ holdDelay, hostAnswers, stored, locale }) {
     },
     webRequest: { onBeforeRequest: { addListener() {} } },
     storage: {
+      onChanged: { addListener() {} },
       // the first read (the hold's) may be slow, as a real one can be
       sync: { get: (d) => later(gets++ === 0 ? holdDelay : 1, Object.assign({}, d, stored)) },
       local: {
@@ -176,6 +177,33 @@ async function runTaps(name, answer, expect, gap = 0) {
   return ok;
 }
 
+// A click on a link of a page (alt.js), with the background script behind it: what was sent, and whether the browser got the link.
+async function runMagnet(name, { href = "magnet:?xt=urn:btih:abc&dn=Some%20film", stored = { magnets: true }, page = "https://example.com/list", answer = { ok: true }, click = {}, gone }, expect) {
+  const sent = [];
+  const b = browser({ holdDelay: 1, hostAnswers: (msg) => (sent.push(msg), answer), stored });
+  const common = { console: { debug() {} }, navigator: { userAgent: "test" }, URL, setTimeout, Date, Map, Promise, Object, String, JSON };
+  vm.runInContext(source, vm.createContext({ chrome: b.chrome, ...common }));
+  class Element {}
+  const on = {};
+  let opened = 0;
+  const link = Object.assign(new Element(), { href, matches: (q) => q === "a[href]", click: () => opened++ });
+  const pageChrome = { ...b.chrome, runtime: { ...b.chrome.runtime, sendMessage: (msg) => {
+    if (gone) throw new Error("Extension context invalidated.");
+    return new Promise((done) => b.listeners.message.forEach((f) => f(msg, { tab: { id: 1, url: page } }, done)));
+  } } };
+  const document = { addEventListener: (type, f) => (on[type] = f) };
+  vm.runInContext(fs.readFileSync(path.join(extDir, "alt.js"), "utf8"), vm.createContext({ chrome: pageChrome, document, Element, ...common }));
+  await new Promise((r) => setTimeout(r, 20));
+  let prevented = false;
+  on.click({ isTrusted: true, button: 0, composedPath: () => [new Object(), link], preventDefault: () => (prevented = true), ...click });
+  await new Promise((r) => setTimeout(r, 60));
+  // (not prevented, the browser opens the link itself)
+  const got = { sent: sent.map((m) => m.url), opened: prevented ? opened : 1, said: (b.local.log[0] || {}).name };
+  const ok = got.sent.length === (expect.sent ?? 0) && got.opened === expect.opened && (!expect.said || got.said === expect.said);
+  console.log(`${ok ? "ok  " : "FAIL"} ${name}: sent ${got.sent.length}, opened by the browser ${got.opened}`);
+  return ok;
+}
+
 (async () => {
   const big = { id: 1, url: "https://example.com/big.zip", finalUrl: "https://example.com/big.zip", filename: "big.zip", totalBytes: 50 << 20 };
   const small = { id: 2, url: "https://example.com/small.txt", finalUrl: "https://example.com/small.txt", filename: "small.txt", totalBytes: 2000 };
@@ -200,6 +228,15 @@ async function runTaps(name, answer, expect, gap = 0) {
   results.push(await run("switched off, nothing is held or noted", { holdDelay: 1, item: big, stored: { enabled: false } }, { state: "in_progress", said: "undefined" }));
   results.push(await runTaps("a repeated tap is not sent again", () => ({ ok: true }), (got) => got.states.join() === "cancelled,cancelled" && got.adds === 1));
   results.push(await runTaps("a failed tap can be tried again", (n) => (n === 1 ? { ok: false, error: "not running" } : { ok: true }), (got) => got.states.join() === "in_progress,cancelled" && got.adds === 2, 100));
+  results.push(await runMagnet("a clicked magnet link is taken", {}, { sent: 1, opened: 0, said: "Some film" }));
+  results.push(await runMagnet("a magnet link stays with the browser until that is switched on", { stored: {} }, { opened: 1 }));
+  results.push(await runMagnet("a magnet link of an excluded site stays with the browser", { stored: { magnets: true, excluded: ["example.com"] } }, { opened: 1 }));
+  results.push(await runMagnet("switched off, a magnet link stays with the browser", { stored: { magnets: true, enabled: false } }, { opened: 1 }));
+  results.push(await runMagnet("a magnet link hyperdownload refuses is opened as before", { answer: { ok: false, error: "not running" } }, { sent: 1, opened: 1 }));
+  results.push(await runMagnet("a magnet link on a page older than the extension is opened as before", { gone: true }, { opened: 1 }));
+  results.push(await runMagnet("a magnet link clicked with Ctrl is left alone", { click: { ctrlKey: true } }, { opened: 1 }));
+  results.push(await runMagnet("a click the page handled itself is left alone", { click: { defaultPrevented: true } }, { opened: 1 }));
+  results.push(await runMagnet("an ordinary link is left alone", { href: "https://example.com/a.html" }, { opened: 1 }));
   results.push(checkLocales());
   results.push(await run("Korean locale marks taken downloads", { holdDelay: 1, item: big, locale: "ko" }, { state: "cancelled", said: "hyperdownload로 받음", taken: true }));
   results.push(await run("Korean locale formats browser fallback reasons", { holdDelay: 1, item: small, locale: "ko" }, { state: "in_progress", said: "브라우저에 맡김: 작은 파일", taken: false }));

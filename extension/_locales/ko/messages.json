@@ -85,5 +85,11 @@
   },
   "reasonSmallFile": {
     "message": "작은 파일"
+  },
+  "takeOverMagnets": {
+    "message": "마그넷 링크 넘겨받기"
+  },
+  "logTakenMagnet": {
+    "message": "hyperdownload로 받음 (마그넷 링크)"
   }
 }

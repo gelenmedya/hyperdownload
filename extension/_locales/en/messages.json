@@ -108,5 +108,13 @@
   "reasonSmallFile": {
     "message": "small file",
     "description": "Reason a download stayed in the browser because it is below the minimum size."
+  },
+  "takeOverMagnets": {
+    "message": "Take over magnet links",
+    "description": "Popup checkbox label: a magnet link clicked on a page goes to hyperdownload."
+  },
+  "logTakenMagnet": {
+    "message": "taken by hyperdownload (magnet link)",
+    "description": "Log entry status when a clicked magnet link was handed to hyperdownload."
   }
 }
