@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use hd_engine::{Download, Phase, Request, part_of, state_of};
+use hd_engine::{Download, Phase, Request, part_of, state_of, take_over_state};
 
 /// What the test server does.
 #[derive(Default)]
@@ -252,6 +252,31 @@ fn added_paused_makes_no_request_until_resumed() {
 }
 
 #[test]
+fn a_look_at_a_paused_download_gives_its_name_and_size_and_starts_nothing() {
+    let len = 300_000;
+    let s = serve(len, Rules { ranges: true, ..Default::default() });
+    let dir = folder("look");
+    let d = Download::paused(Request { url: url(&s, "/get?id=1"), dir: dir.clone(), ..Default::default() });
+    d.look();
+    let st = d.status();
+    assert_eq!((st.phase.clone(), st.total), (Phase::Paused, Some(len as u64)));
+    assert!(st.name.is_some_and(|n| !n.is_empty()));
+    assert!(d.target().is_none());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing is written");
+    let asked = s.answers.load(Ordering::SeqCst);
+    d.look();
+    assert_eq!(s.answers.load(Ordering::SeqCst), asked, "what is known is not asked for again");
+    d.resume();
+    assert!(matches!(d.wait().phase, Phase::Done(_)));
+    assert_eq!(std::fs::read(done_path(&d)).unwrap(), body(len));
+
+    // a server that is not there: the download is as it was
+    let d = Download::paused(Request { url: "http://127.0.0.1:9/x.bin".into(), dir, ..Default::default() });
+    d.look();
+    assert_eq!((d.status().phase, d.status().total), (Phase::Paused, None));
+}
+
+#[test]
 fn a_file_comes_in_pieces_through_several_connections_and_takes_the_servers_name() {
     let s = serve(9 * MB + 123, Rules { ranges: true, disposition: Some(r#"attachment; filename="büyük dosya.bin""#.into()), ..Default::default() });
     let dir = folder("ranges");
@@ -297,8 +322,10 @@ fn a_server_that_is_away_for_a_moment_does_not_end_the_download() {
     }
     s.rules.away.store(true, Ordering::SeqCst);
     thread::sleep(Duration::from_secs(4));
+    assert!(d.status().trying_again.is_some(), "it says that it is reconnecting");
     s.rules.away.store(false, Ordering::SeqCst);
     assert_eq!(std::fs::read(done_path(&d)).unwrap(), *s.body);
+    assert_eq!(d.status().trying_again, None);
 }
 
 /// A server that closes after the head of each answer was asked again without a pause, for ever.
@@ -343,6 +370,32 @@ fn a_pause_keeps_what_came_and_a_restart_goes_on_from_it() {
     assert!(sent_after <= 8 * MB as u64 - kept + 2 * 256 * 1024, "only the rest was fetched: {sent_after} after {kept}");
 }
 
+/// The unfinished file came back from the Recycle Bin, and its link was asked for again.
+#[test]
+fn a_waiting_download_goes_on_with_an_unfinished_file_on_the_disk() {
+    let s = serve(8 * MB, Rules { ranges: true, etag: Mutex::new(Some("\"v1\"".into())), rate: 4 * MB as u64, ..Default::default() });
+    let dir = folder("taken");
+    let first = Download::start(Request { url: url(&s, "t.bin"), dir: dir.clone(), connections: 2, ..Default::default() });
+    let started = Instant::now();
+    while first.status().done < 2 * MB as u64 {
+        assert!(started.elapsed() < Duration::from_secs(20), "no progress");
+        thread::sleep(Duration::from_millis(20));
+    }
+    first.pause();
+    let kept = first.wait().done;
+    let (target, sent) = (dir.join("t.bin"), s.sent.load(Ordering::SeqCst));
+    let waiting = Download::paused(Request { url: format!("{}?again", url(&s, "t.bin")), dir: folder("taken-elsewhere"), connections: 2, ..Default::default() });
+    assert!(waiting.go_on_with(&dir.join("other.bin")).is_none(), "there is no such unfinished file");
+    let taken = waiting.go_on_with(&target).unwrap();
+    assert_eq!((taken.phase(), taken.status().done, taken.url()), (Phase::Paused, kept, waiting.url()));
+    assert!(taken.go_on_with(&target).is_none(), "it has a file of its own now");
+    taken.resume();
+    let p = done_path(&taken);
+    assert_eq!((p.as_path(), std::fs::read(&p).unwrap() == *s.body), (target.as_path(), true));
+    let more = s.sent.load(Ordering::SeqCst) - sent;
+    assert!(more <= 8 * MB as u64 - kept + 2 * 256 * 1024, "only the rest was fetched: {more} after {kept}");
+}
+
 #[test]
 fn a_file_changed_on_the_server_meanwhile_starts_again() {
     let s = serve(6 * MB, Rules { ranges: true, etag: Mutex::new(Some("\"v1\"".into())), rate: 4 * MB as u64, ..Default::default() });
@@ -385,6 +438,97 @@ fn a_download_without_ranges_leaves_no_unfinished_file_and_touches_no_other() {
     assert!(part_of(&target).exists());
     assert_eq!(done_path(&second), target);
     assert_eq!(std::fs::read(&target).unwrap(), *s.body);
+}
+
+/// Where the other build kept the state of `target`.
+fn kept_state(kept: &std::path::Path, target: &std::path::Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(target.to_string_lossy().to_ascii_lowercase().as_bytes());
+    kept.join(format!("{}.hdpart.json", hash.iter().take(12).map(|b| format!("{b:02x}")).collect::<String>()))
+}
+
+/// A state file as each build writes it, with 2 of the 6 MB fetched: from either, only the rest is fetched. The other build kept it in
+/// a folder of its own and wrote more into it.
+#[test]
+fn the_state_files_of_both_builds_go_on() {
+    for other_build in [false, true] {
+        // (a rate: without one the first look's answer runs far ahead of its reader, and counts as sent)
+        let s = serve(6 * MB, Rules { ranges: true, etag: Mutex::new(Some("\"v1\"".into())), rate: 8 * MB as u64, ..Default::default() });
+        let dir = folder(if other_build { "state-other" } else { "state-own" });
+        let kept = dir.join("state");
+        std::fs::create_dir_all(&kept).unwrap();
+        let target = dir.join("Film.bin");
+        let mut part = vec![0u8; 6 * MB];
+        part[..2 * MB].copy_from_slice(&s.body[..2 * MB]);
+        std::fs::write(part_of(&target), part).unwrap();
+        let common = format!(
+            r#""url":"{}","name":"Film.bin","total":6291456,"pieces":[{{"start":0,"end":3145728,"done":2097152}},{{"start":3145728,"end":6291456,"done":0}}],"validator":"\"v1\"""#,
+            url(&s, "Film.bin")
+        );
+        let old = kept_state(&kept, &target);
+        if other_build {
+            std::fs::write(&old, format!(r#"{{{common},"dir":{:?},"original_url":null}}"#, dir.display().to_string())).unwrap();
+        } else {
+            std::fs::write(state_of(&target), format!("{{{common}}}")).unwrap();
+        }
+        take_over_state(&target, &kept);
+        assert!(!old.exists() && state_of(&target).exists());
+        let d = Download::paused_from(&state_of(&target), Request::default()).unwrap();
+        assert_eq!(d.status().done, 2 * MB as u64);
+        d.resume();
+        assert_eq!(done_path(&d), target);
+        assert_eq!(std::fs::read(&target).unwrap(), *s.body);
+        let sent = s.sent.load(Ordering::SeqCst);
+        assert!(sent < 5 * MB as u64, "only the rest was fetched: {sent}");
+    }
+}
+
+#[test]
+fn a_newer_state_beside_the_file_is_not_replaced_by_an_old_one() {
+    let dir = folder("state-newer");
+    let target = dir.join("n.bin");
+    std::fs::write(part_of(&target), b"").unwrap();
+    let old = kept_state(&dir, &target);
+    std::fs::write(&old, r#"{"url":"http://old/","name":"n.bin","total":1,"pieces":[]}"#).unwrap();
+    thread::sleep(Duration::from_millis(50));
+    std::fs::write(state_of(&target), "newer").unwrap();
+    take_over_state(&target, &dir);
+    assert_eq!(std::fs::read_to_string(state_of(&target)).unwrap(), "newer");
+    // one that cannot be read is not taken, and not removed
+    std::fs::remove_file(state_of(&target)).unwrap();
+    std::fs::write(&old, "{").unwrap();
+    take_over_state(&target, &dir);
+    assert!(old.exists() && !state_of(&target).exists());
+}
+
+/// Started again, the address a link led to has expired: the link is asked. A page in the place of the file is not taken for it.
+#[test]
+fn an_expired_address_goes_back_to_the_link_and_only_for_the_same_file() {
+    let v1 = || Rules { ranges: true, etag: Mutex::new(Some("\"v1\"".into())), rate: 4 * MB as u64, ..Default::default() };
+    let (link, page) = (serve(6 * MB, v1()), serve(5000, Rules::default()));
+    let expired = serve(1, Rules { status: Some(403), ..Default::default() });
+    let dir = folder("expired");
+    let target = dir.join("x.bin");
+    let d = Download::start(Request { url: url(&link, "x.bin"), dir: dir.clone(), connections: 2, ..Default::default() });
+    while d.status().done < 2 * MB as u64 {
+        thread::sleep(Duration::from_millis(20));
+    }
+    d.pause();
+    let kept = d.wait().done;
+    let saved = std::fs::read_to_string(state_of(&target)).unwrap().replace(&url(&link, "x.bin"), &url(&expired, "x.bin"));
+    let after_restart = |to: &Server| {
+        std::fs::write(state_of(&target), &saved).unwrap();
+        let d = Download::paused_from(&state_of(&target), Request { fallback_url: Some(url(to, "x.bin")), ..Default::default() }).unwrap();
+        d.resume();
+        d
+    };
+    let d = after_restart(&page);
+    assert!(matches!(d.wait().phase, Phase::Failed(ref e) if e.contains("another file")), "{:?}", d.status());
+    assert_eq!(d.status().done, kept);
+    assert!(part_of(&target).exists() && !target.exists());
+    let d = after_restart(&link);
+    assert_eq!(done_path(&d), target);
+    assert_eq!(std::fs::read(&target).unwrap(), *link.body);
 }
 
 /// A fresh link goes on from what is there; one for another file loses nothing, also after the program was started again.
@@ -435,7 +579,7 @@ fn a_resume_in_the_same_run_and_a_cancel_that_removes_the_unfinished_file() {
     }
     d.cancel();
     assert_eq!(d.wait().phase, Phase::Cancelled);
-    let second = dir.join("r (2).bin");
+    let second = dir.join("r (1).bin");
     assert!(!part_of(&second).exists() && !state_of(&second).exists(), "the cancelled download's files are gone");
 }
 
@@ -534,7 +678,7 @@ fn a_refusal_fails_at_once_and_a_taken_name_gets_a_number() {
     let s = serve(1000, Rules { ranges: true, ..Default::default() });
     std::fs::write(dir.join("same.bin"), b"old").unwrap();
     let d = Download::start(Request { url: url(&s, "same.bin"), dir: dir.clone(), ..Default::default() });
-    assert_eq!(done_path(&d), dir.join("same (2).bin"));
+    assert_eq!(done_path(&d), dir.join("same (1).bin"));
     assert_eq!(std::fs::read(dir.join("same.bin")).unwrap(), b"old");
 }
 
@@ -587,6 +731,45 @@ fn a_known_checksum_is_checked_and_the_file_is_marked_as_from_the_internet() {
         let text = std::fs::read_to_string(zone).expect("the Zone.Identifier stream");
         assert!(text.contains("ZoneId=3") && text.contains("ReferrerUrl=https://example.com/page") && text.contains("/c.bin"), "{text}");
     }
+}
+
+/// Where a link led to may carry a token: the finished file's mark names the link that was given, also after the program was
+/// started again on the way.
+#[cfg(windows)]
+#[test]
+fn the_mark_of_the_web_names_the_given_link_and_not_where_it_led() {
+    let s = serve(6 * MB, Rules { ranges: true, rate: 4 * MB as u64, ..Default::default() });
+    let to = url(&s, "m.bin?token=secret");
+    let hop = TcpListener::bind("127.0.0.1:0").unwrap();
+    let link = format!("http://{}/given", hop.local_addr().unwrap());
+    thread::spawn(move || {
+        for stream in hop.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            while lines.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+            let _ = write!(stream, "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        }
+    });
+    let mark = |p: PathBuf| {
+        let mut zone = p.into_os_string();
+        zone.push(":Zone.Identifier");
+        std::fs::read_to_string(zone).expect("the Zone.Identifier stream")
+    };
+    let start = |dir: PathBuf| Download::start(Request { url: link.clone(), dir, connections: 2, ..Default::default() });
+    let text = mark(done_path(&start(folder("mark"))));
+    assert!(text.contains(&link) && !text.contains("secret"), "{text}");
+    let d = start(folder("mark-again"));
+    while d.status().done < MB as u64 {
+        thread::sleep(Duration::from_millis(20));
+    }
+    d.pause();
+    d.wait();
+    let again = Download::paused_from(&state_of(&d.target().unwrap()), Request::default()).unwrap();
+    again.resume();
+    let p = done_path(&again);
+    assert_eq!(std::fs::read(&p).unwrap(), *s.body);
+    let text = mark(p);
+    assert!(text.contains(&link) && !text.contains("secret"), "{text}");
 }
 
 #[test]

@@ -13,11 +13,14 @@
 // download is decided right after it is created, still held meanwhile; a file that finished before it could be held stays with
 // the browser.
 //
+// A magnet link clicked on a page is no download of the browser's: alt.js sends it here when that is switched on in the popup.
+//
 // A right-click on a link, an image, a video or an audio file offers "Download with hyperdownload": the same hand-over as above, for
 // an address the person picked by hand (the page it was on is its referrer, and the site's cookies go with it).
 //
 // The browser keeps the download when:
-//   - the extension is switched off (its popup), or the site is in the list left to the browser,
+//   - the extension is switched off (its popup), or the site or the file's type is in the list left to the browser,
+//   - it belongs to a private window and those are left to the browser (nothing is noted then),
 //   - the link was clicked with Alt held (alt.js tells this script),
 //   - the person right-clicked this very address and the download follows: "Save image as...", "Save link as..." and the like
 //     (issue 12: the browser asks "Save as" for them, and a download taken here never gets that window),
@@ -27,7 +30,7 @@
 //   - hyperdownload cannot be reached.
 
 const HOST = "com.gelenmedya.hyperdownload";
-const DEFAULTS = { enabled: true, minMb: 1, excluded: [] };
+const DEFAULTS = { enabled: true, contextMenu: true, magnets: false, skipPrivate: false, minMb: 1, skipExts: [], excluded: [] };
 const t = (key, subs, fallback = "") => (chrome.i18n && chrome.i18n.getMessage(key, subs)) || fallback;
 
 let altUntil = 0;
@@ -57,10 +60,14 @@ async function note(item, what, taken = false) {
   } catch {}
 }
 
-chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (msg && msg.alt) altUntil = Date.now() + 3000;
   if (msg && msg.picked) rememberPicked(msg.picked);
   if (msg && msg.unpicked) rememberPicked([]);
+  if (msg && msg.magnet) {
+    takeMagnet(String(msg.magnet), sender.tab || {}).then((taken) => reply({ taken }), () => reply({ taken: false }));
+    return true;
+  }
   if (msg && msg.ping) {
     send({ type: "ping" }).then(reply);
     return true;
@@ -145,6 +152,17 @@ function hostOf(url) {
   }
 }
 
+// The type by the file's name, or by the address when the name has none.
+function skippedType(item, list) {
+  const type = (name) => (/\.([^./\\]+)$/.exec(name || "") || [])[1];
+  let path = "";
+  try {
+    path = new URL(item.finalUrl || item.url).pathname;
+  } catch {}
+  const ext = (type(item.filename) || type(path) || "").toLowerCase();
+  return !!ext && list.includes(ext);
+}
+
 function excludedHost(host, list) {
   return list.some((s) => {
     const d = String(s).trim().toLowerCase().replace(/^\*\./, "");
@@ -192,7 +210,7 @@ function send(msg) {
 
 function eligible(item, s) {
   const url = item.finalUrl || item.url;
-  return s.enabled && /^https?:/i.test(url) && item.byExtensionId !== chrome.runtime.id;
+  return s.enabled && !(s.skipPrivate && item.incognito) && /^https?:/i.test(url) && item.byExtensionId !== chrome.runtime.id;
 }
 
 // Firefox has no onDeterminingFilename: the download is decided right after it is created, with it held meanwhile.
@@ -249,6 +267,7 @@ async function decide(item) {
   }
   if (await wasPicked(url, finalUrl)) return giveBack(t("reasonSaveAs", undefined, "Save as picked"));
   if (excludedHost(hostOf(url), s.excluded) || excludedHost(hostOf(finalUrl), s.excluded)) return giveBack(t("reasonExcludedSite", undefined, "site left to the browser"));
+  if (skippedType(item, s.skipExts)) return giveBack(t("reasonFileType", undefined, "file type left to the browser"));
   if (wasPosted(url, finalUrl)) return giveBack(t("reasonFormPost", undefined, "it answered a form"));
   const size = item.totalBytes > 0 ? item.totalBytes : item.fileSize;
   if (size > 0 && size < s.minMb * 1024 * 1024) return giveBack(t("reasonSmallFile", undefined, "small file"));
@@ -305,10 +324,12 @@ if (HAS_DETERMINING)
 
 const MENU_ID = "hyperdownload-download";
 
-function createMenu() {
+async function createMenu() {
+  const { contextMenu } = await settings();
   try {
     chrome.contextMenus.removeAll(() => {
       void chrome.runtime.lastError;
+      if (!contextMenu) return;
       chrome.contextMenus.create({ id: MENU_ID, title: t("contextMenuDownload", undefined, "Download with hyperdownload"), contexts: ["link", "image", "video", "audio"] }, () => void chrome.runtime.lastError);
     });
   } catch (e) {
@@ -317,12 +338,34 @@ function createMenu() {
 }
 chrome.runtime.onInstalled.addListener(createMenu);
 chrome.runtime.onStartup.addListener(createMenu);
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "sync" && changes.contextMenu) createMenu();
+});
 
 // What the menu was opened on: a link wins (a picture that is a link goes by its link, as "Save link as" does); otherwise the
 // picture, video or audio file itself.
 function menuTarget(info) {
   const url = info.linkUrl || info.srcUrl || "";
   return /^(https?:|magnet:)/i.test(url) ? url : "";
+}
+
+// A magnet link clicked on a page. False: it is opened as it would be without the extension.
+async function takeMagnet(url, tab) {
+  const s = await settings();
+  if (!/^magnet:\?/i.test(url) || !s.enabled || !s.magnets || (s.skipPrivate && tab.incognito) || excludedHost(hostOf(tab.url), s.excluded)) return false;
+  const tabId = tab.id >= 0 ? tab.id : -1;
+  const item = { url, filename: new URL(url).searchParams.get("dn") || "magnet" };
+  const held = reserve(url);
+  if (!held) {
+    badge(tabId, "OK", "#1a7f37");
+    return true;
+  }
+  // (the page it was on: rustyfiles can sort by site)
+  const answer = await send({ type: "add", url, page: /^https?:/i.test(tab.url || "") ? tab.url : undefined });
+  if (!answer.ok) release(held);
+  note(item, answer.ok ? t("logTakenMagnet", undefined, "taken by hyperdownload (magnet link)") : t("logLeftToBrowser", [`hyperdownload: ${answer.error}`], `left to the browser: hyperdownload: ${answer.error}`), answer.ok);
+  badge(tabId, answer.ok ? "OK" : "!", answer.ok ? "#1a7f37" : "#c42b1c");
+  return !!answer.ok;
 }
 
 // The little badge on the toolbar button says how it went (no notification permission is needed for that).
@@ -350,6 +393,7 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
     type: "add",
     url,
     referer: web && /^https?:/i.test(referer) ? referer : undefined,
+    page: !web && /^https?:/i.test(referer) ? referer : undefined,
     cookie: web ? (await cookieHeader(url, !!(tab && tab.incognito), tab && tab.cookieStoreId)) || undefined : undefined,
     userAgent: navigator.userAgent,
   });

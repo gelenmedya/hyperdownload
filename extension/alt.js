@@ -31,3 +31,26 @@ document.addEventListener(
   },
   true
 );
+
+// A magnet link clicked on the page goes to hyperdownload when that is switched on in the popup; otherwise, and whenever
+// hyperdownload does not take it, to the program Windows opens magnet links with, as without the extension.
+let magnets = false;
+chrome.storage.sync.get({ magnets: false }).then((s) => (magnets = s.magnets), () => {});
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "sync" && changes.magnets) magnets = !!changes.magnets.newValue;
+});
+// (not in the capture phase: a page that does something of its own with the click keeps it)
+document.addEventListener("click", (e) => {
+  if (!magnets || !e.isTrusted || e.defaultPrevented || e.button !== 0 || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  const link = e.composedPath().find((n) => n instanceof Element && n.matches("a[href]"));
+  if (!link || !/^magnet:\?/i.test(link.href)) return;
+  e.preventDefault();
+  // (a click made by a script is not trusted, so it does not come back here)
+  const openAsBefore = () => link.click();
+  try {
+    chrome.runtime.sendMessage({ magnet: link.href }).then((r) => r && r.taken || openAsBefore(), openAsBefore);
+  } catch {
+    // the extension was updated or removed since the page was opened
+    openAsBefore();
+  }
+});

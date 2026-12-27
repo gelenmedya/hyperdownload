@@ -108,5 +108,105 @@
   "reasonSmallFile": {
     "message": "small file",
     "description": "Reason a download stayed in the browser because it is below the minimum size."
+  },
+  "takeOverMagnets": {
+    "message": "Take over magnet links",
+    "description": "Popup checkbox label: a magnet link clicked on a page goes to hyperdownload."
+  },
+  "logTakenMagnet": {
+    "message": "taken by hyperdownload (magnet link)",
+    "description": "Log entry status when a clicked magnet link was handed to hyperdownload."
+  },
+  "slowMode": {
+    "message": "Slow mode",
+    "description": "Popup switch: downloads run at the slow limit while it is on."
+  },
+  "slowModeLimit": {
+    "message": "Slow mode ($LIMIT$)",
+    "description": "Popup switch, with the speed limit slow mode sets.",
+    "placeholders": {
+      "limit": {
+        "content": "$1",
+        "example": "1.0 MB/s"
+      }
+    }
+  },
+  "downloadsHeading": {
+    "message": "Downloads",
+    "description": "Popup heading above the unfinished downloads."
+  },
+  "moreDownloads": {
+    "message": "and $COUNT$ more",
+    "description": "Popup line below the list when there are more unfinished downloads than it shows.",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "5"
+      }
+    }
+  },
+  "statusPaused": {
+    "message": "paused",
+    "description": "State of a paused download."
+  },
+  "statusWaiting": {
+    "message": "waiting",
+    "description": "State of a download that waits for its turn."
+  },
+  "statusFailed": {
+    "message": "failed",
+    "description": "State of a failed download, when no reason is known."
+  },
+  "pauseAll": {
+    "message": "Pause all",
+    "description": "Button that pauses every download."
+  },
+  "openDownloads": {
+    "message": "Open",
+    "description": "Button that opens the Downloads page of rustyfiles."
+  },
+  "resumeAll": {
+    "message": "Resume all",
+    "description": "Button that resumes every paused download."
+  },
+  "pause": {
+    "message": "Pause",
+    "description": "Button that pauses one download."
+  },
+  "resume": {
+    "message": "Resume",
+    "description": "Button that resumes one download."
+  },
+  "retry": {
+    "message": "Retry",
+    "description": "Button that tries a failed download again."
+  },
+  "dismiss": {
+    "message": "Remove from the list",
+    "description": "Tooltip of the button that takes a failed download off the list."
+  },
+  "showInMenu": {
+    "message": "Show in the right-click menu",
+    "description": "Popup checkbox label for the entry in the browser's right-click menu."
+  },
+  "skipPrivateWindows": {
+    "message": "Leave private windows to the browser",
+    "description": "Popup checkbox label: downloads of private windows are not taken."
+  },
+  "skippedTypesLabel": {
+    "message": "File types left to the browser",
+    "description": "Popup label above the list of file extensions."
+  },
+  "excludeThisSite": {
+    "message": "Exclude this site",
+    "description": "Popup button that adds the site of the open tab to the list left to the browser."
+  },
+  "clearLog": {
+    "message": "Clear",
+    "description": "Popup button that empties the list of last downloads."
+  },
+  "reasonFileType": {
+    "message": "file type left to the browser",
+    "description": "Reason a download stayed in the browser because its file type is in the list."
   }
 }

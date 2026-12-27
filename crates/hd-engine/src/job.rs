@@ -41,6 +41,8 @@ pub struct Status {
     /// The file's pieces in order, each with what is written of it and whether a connection is on it now: what a progress bar draws
     /// the connections' work from. One piece from 0 for a download without ranges.
     pub segments: Vec<Segment>,
+    /// The connection was lost and is being tried again: the last error.
+    pub trying_again: Option<String>,
 }
 
 /// One piece of a download: its bytes `start..end`, how many of them are written from `start`, and whether a connection works on it.
@@ -98,6 +100,8 @@ struct Book {
     /// When bytes last came on any connection (or the run began), and whether a worker found that asking again will not help.
     progress_at: Instant,
     gave_up: bool,
+    /// The last try brought nothing, and no connection got anything since.
+    trying_again: bool,
     /// Resume was asked for while a pause was still stopping the connections: the download goes on once they have stopped.
     resume_wanted: bool,
     speed: u64,
@@ -167,6 +171,9 @@ const MAX_FRUITLESS: u32 = 6;
 /// A download is given up only when no connection got anything for this long. The tries were counted for all connections together:
 /// four of them losing the same server used up four of the six at once, and a server away for 3 s ended the download.
 const GIVE_UP_AFTER: Duration = Duration::from_secs(20);
+/// ... and for this long when part of the file is here already: the address is good, so it is the network that is away (a router that
+/// starts again, a laptop between two networks).
+const RECONNECT_FOR: Duration = Duration::from_secs(10 * 60);
 /// An answer that ended with less than this counts as a try that brought nothing: it is waited before the next. Without that a server
 /// that closes right after its answer's head was asked again thousands of times a second.
 const LITTLE: u64 = 64 * 1024;
@@ -221,6 +228,9 @@ impl Download {
         {
             let mut b = d.shared.book.lock().unwrap();
             b.phase = Phase::Paused;
+            if let Some(link) = saved.link {
+                b.cookie_url = link;
+            }
             b.name = Some(saved.name.clone());
             b.target = Some(d.shared.req.dir.join(&saved.name));
             b.owns_part = true;
@@ -276,11 +286,30 @@ impl Download {
                 && let Ok(mut saved) = serde_json::from_slice::<Saved>(&bytes)
             {
                 saved.url = new_url;
+                saved.link = None;
                 saved.replaced = true;
                 let _ = write_state(&target, &saved);
             }
         }
         true
+    }
+
+    /// The same link was asked for again: a paused or failed download goes on from the link itself (where it led to before may have
+    /// expired) and with the session the browser sent this time, when it sent one.
+    pub fn ask_again(&self, req: &Request) {
+        let mut b = self.shared.book.lock().unwrap();
+        if !matches!(b.phase, Phase::Paused | Phase::Failed(_)) {
+            return;
+        }
+        if req.cookie.is_some() || !cookie_allowed(&b.cookie_url, &req.url) {
+            b.cookie = req.cookie.clone();
+        }
+        if req.referer.is_some() {
+            b.referer = req.referer.clone();
+        }
+        b.url = req.url.clone();
+        b.cookie_url = req.url.clone();
+        b.last_error = None;
     }
 
     pub fn verified_sha256(&self) -> Option<&str> {
@@ -322,7 +351,76 @@ impl Download {
             connections: b.workers,
             resumable: b.ranges && b.total.is_some(),
             segments: segments_of(&b),
+            trying_again: b.last_error.clone().filter(|_| b.trying_again && matches!(b.phase, Phase::Starting | Phase::Running)),
         }
+    }
+
+    /// The page the link was on.
+    pub fn referer(&self) -> Option<String> { self.shared.book.lock().unwrap().referer.clone() }
+
+    /// Where the browser's own download had got to.
+    pub fn fallback_url(&self) -> Option<&str> { self.shared.req.fallback_url.as_deref() }
+
+    /// Whether it was added paused and nothing of it is there yet.
+    pub fn is_new(&self) -> bool {
+        let b = self.shared.book.lock().unwrap();
+        b.phase == Phase::Paused && b.target.is_none()
+    }
+
+    /// The same request for another folder, while nothing of it is there yet.
+    pub fn into_folder(&self, dir: PathBuf) -> Option<Download> {
+        let b = self.shared.book.lock().unwrap();
+        if b.phase != Phase::Paused || b.target.is_some() { return None; }
+        let moved = Download::paused(Request { dir, ..self.shared.req.clone() });
+        {
+            let mut to = moved.shared.book.lock().unwrap();
+            (to.name, to.total) = (b.name.clone(), b.total);
+            (to.url, to.cookie_url, to.cookie, to.referer) = (b.url.clone(), b.cookie_url.clone(), b.cookie.clone(), b.referer.clone());
+        }
+        moved.set_limit(self.limit());
+        Some(moved)
+    }
+
+    /// The same request, going on with the unfinished file of `target` that is on the disk (one the user took back out of the
+    /// Recycle Bin), while nothing of its own is there yet. As always, what is there is kept only when the server's file is the same.
+    pub fn go_on_with(&self, target: &Path) -> Option<Download> {
+        let b = self.shared.book.lock().unwrap();
+        if b.phase != Phase::Paused || b.target.is_some() || !part_of(target).is_file() { return None; }
+        let taken = Download::paused_from(&state_of(target), Request { dir: target.parent()?.to_path_buf(), ..self.shared.req.clone() }).ok()?;
+        // (the state names its file itself: it must be this one)
+        if taken.target().as_deref() != Some(target) { return None; }
+        {
+            let mut to = taken.shared.book.lock().unwrap();
+            to.replaced |= to.url != b.url;
+            (to.url, to.cookie_url, to.cookie, to.referer) = (b.url.clone(), b.cookie_url.clone(), b.cookie.clone(), b.referer.clone());
+        }
+        taken.set_limit(self.limit());
+        Some(taken)
+    }
+
+    /// Asks the server for the name and the size of a download that was added paused and has not started, so that the user can be
+    /// shown them first. Nothing is written, and no answer changes nothing: the download asks again when it starts.
+    pub fn look(&self) {
+        let new = |b: &Book| b.phase == Phase::Paused && b.target.is_none() && b.total.is_none();
+        let url = {
+            let b = self.shared.book.lock().unwrap();
+            if !new(&b) { return; }
+            prepare_probe(&b.url, None, gdrive_download_url).0
+        };
+        let req = for_url(&effective_req(&self.shared), &url);
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = tx.send(net::probe(&net::agent(), &req));
+        });
+        // (whoever asked is waiting with a window open)
+        let Ok(Ok(probe)) = rx.recv_timeout(Duration::from_secs(8)) else { return };
+        let mut b = self.shared.book.lock().unwrap();
+        // (started, or given another link, meanwhile)
+        if !new(&b) { return; }
+        if b.name.is_none() {
+            b.name = Some(names::safe(self.shared.req.name.as_deref().or(probe.name.as_deref()).unwrap_or("download")));
+        }
+        b.total = probe.total;
     }
 
     /// Stops the connections; what was fetched stays (when the server answers ranges). [`Download::resume`] goes on.
@@ -433,6 +531,7 @@ impl Book {
             last_error: None,
             progress_at: Instant::now(),
             gave_up: false,
+            trying_again: false,
             resume_wanted: false,
             speed: 0,
         }
@@ -454,6 +553,7 @@ impl Book {
     fn saved(&self) -> Option<Saved> {
         (self.ranges && self.total.is_some() && !self.pieces.is_empty()).then(|| Saved {
             url: self.url.clone(),
+            link: Some(self.cookie_url.clone()).filter(|l| *l != self.url),
             name: self.name.clone().unwrap_or_default(),
             total: self.total,
             pieces: self.pieces.clone(),
@@ -484,6 +584,27 @@ pub fn state_of(target: &Path) -> PathBuf {
     let mut s = part_of(target).into_os_string();
     s.push(".json");
     PathBuf::from(s)
+}
+
+/// Some builds kept the state of an unfinished download in a folder of their own (`kept`), named after a hash of the target. It is
+/// moved to its place beside the file, so that the download goes on instead of starting again; a newer one that is there stays.
+pub fn take_over_state(target: &Path, kept: &Path) {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::digest(target.to_string_lossy().to_ascii_lowercase().as_bytes());
+    let old = kept.join(format!("{}.hdpart.json", hash.iter().take(12).map(|b| format!("{b:02x}")).collect::<String>()));
+    let written = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+    let Some(at) = written(&old).filter(|_| part_of(target).exists()) else { return };
+    if written(&state_of(target)).is_some_and(|t| t >= at) {
+        return;
+    }
+    let read = |p: &Path| std::fs::read(p).ok().and_then(|b| serde_json::from_slice::<Saved>(&b).ok());
+    if let Some(saved) = read(&old) {
+        write_state(target, &saved);
+        // (only once it is there for certain)
+        if read(&state_of(target)).as_ref() == Some(&saved) {
+            let _ = std::fs::remove_file(old);
+        }
+    }
 }
 
 fn remove_part(target: &Path) {
@@ -544,7 +665,7 @@ fn write_at(f: &File, buf: &[u8], at: u64) -> std::io::Result<()> {
 /// Normalized `(scheme, host, non_default_port)` tuple for cookie scope comparisons.
 /// Default ports (`:80` for `http`, `:443` for `https`) normalize to `None` so an
 /// `http://host/a` -> `https://host/b` upgrade keeps matching.
-fn url_scope(url: &str) -> Option<(String, String, Option<u16>)> {
+pub(crate) fn url_scope(url: &str) -> Option<(String, String, Option<u16>)> {
     let (scheme, rest) = url.trim().split_once("://")?;
     let scheme = scheme.to_ascii_lowercase();
     let default_port = match scheme.as_str() {
@@ -570,6 +691,16 @@ fn url_scope(url: &str) -> Option<(String, String, Option<u16>)> {
     } else {
         Some((scheme, host, (port != default_port).then_some(port)))
     }
+}
+
+/// Whether two addresses are one link. Everything counts but the part after `#`, which is never sent: two files often differ only in
+/// their query (`?id=1`, `?id=2`).
+pub fn same_link(a: &str, b: &str) -> bool {
+    fn rest(url: &str) -> Option<&str> {
+        let after = url.trim().split_once("://")?.1.split('#').next()?;
+        Some(after.find(['/', '?']).map_or("", |i| &after[i..])).map(|r| if r == "/" { "" } else { r })
+    }
+    url_scope(a).is_some_and(|s| Some(s) == url_scope(b)) && rest(a) == rest(b)
 }
 
 /// Returns whether a cookie obtained from `from_url` may be sent to `to_url`.
@@ -740,6 +871,14 @@ fn tries_fallback(tries: u32, has_fallback: bool) -> bool {
     has_fallback && tries >= 2
 }
 
+/// Another address for the same file. What is there of it goes on only when that one gives the same file: it may answer with a page
+/// that asks to sign in, which was then saved as the download.
+fn turn_to(shared: &Shared, url: String) {
+    let mut b = shared.book.lock().unwrap();
+    b.url = url;
+    b.replaced = true;
+}
+
 fn probe_with_fallback(shared: &Arc<Shared>, agent: &ureq::Agent, rewrite: impl Fn(&str) -> Option<String>) -> Result<net::Probe, Phase> {
     let req = &shared.req;
     let mut fallback = {
@@ -759,8 +898,7 @@ fn probe_with_fallback(shared: &Arc<Shared>, agent: &ureq::Agent, rewrite: impl 
             // refused: once more from the address the browser's own download had reached (a link only a browser may follow, or
             // one it has used up), or from the pasted URL when the rewritten one was refused, without the cookies when that is another site
             Err(Fail::Refused(_)) if fallback.is_some() => {
-                let to = fallback.take().unwrap_or_default();
-                shared.book.lock().unwrap().url = to;
+                turn_to(shared, fallback.take().unwrap_or_default());
                 continue;
             }
             // A server that limits concurrent/rapid requests (e.g. Dropbox) may return 403 right after the browser's own
@@ -779,8 +917,7 @@ fn probe_with_fallback(shared: &Arc<Shared>, agent: &ureq::Agent, rewrite: impl 
                 // the browser's session): the address the browser's own download had reached is tried instead, once. Only a refusal
                 // did that, so such a link was asked six times and failed without the other address ever being tried (issue 21).
                 if tries_fallback(tries, fallback.is_some()) {
-                    let to = fallback.take().unwrap_or_default();
-                    shared.book.lock().unwrap().url = to;
+                    turn_to(shared, fallback.take().unwrap_or_default());
                     tries = 0;
                     continue;
                 }
@@ -832,13 +969,13 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
         (_, Some(n)) => names::safe(n),
         _ => names::safe(probe.name.as_deref().unwrap_or("download")),
     };
-    // A link the user put in the place of an expired one, for another file or for a page that asks to sign in: what was fetched stays,
+    // A link the user put in the place of an expired one, or the next address after a refusal, for another file or for a page that asks to sign in: what was fetched stays,
     // for a better link. (A file that changed behind its own link starts again, below.)
-    if !same && saved.as_ref().is_some_and(|s| s.replaced) {
+    if !same && saved.is_some() && shared.book.lock().unwrap().replaced {
         return Phase::Failed("the new link gives another file than the one started; what was downloaded is kept".into());
     }
     if !same && (saved.is_none() || probe.ranges) {
-        // It starts again: what an earlier run left is no use, and it kept its own name from the new file ("f (2).bin").
+        // It starts again: what an earlier run left is no use, and it kept its own name from the new file ("f (1).bin").
         // (An answer without ranges where there were some may be a sign-in page: for that nothing already fetched is thrown away.)
         shared.discard_part();
     }
@@ -882,6 +1019,7 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
         b.streamed = 0;
         b.progress_at = Instant::now();
         b.gave_up = false;
+        b.trying_again = false;
         b.phase = Phase::Running;
         shared.changed.notify_all();
     }
@@ -1098,8 +1236,9 @@ fn finish(shared: &Shared, file: Arc<File>, target: &Path) -> Phase {
             let _ = std::fs::remove_file(state_of(target));
             // marked as coming from the internet, as browsers mark their downloads (Defender and SmartScreen look at it)
             let (motw_url, motw_ref) = {
+                // (the link that was given, not where it led: that address may carry a token)
                 let b = shared.book.lock().unwrap();
-                (b.url.clone(), b.referer.clone())
+                (b.cookie_url.clone(), b.referer.clone())
             };
             crate::check::mark_of_the_web(&to, &motw_url, motw_ref.as_deref());
             let mut b = shared.book.lock().unwrap();
@@ -1113,14 +1252,15 @@ fn finish(shared: &Shared, file: Arc<File>, target: &Path) -> Phase {
 }
 
 /// Whether a connection's failure ends the download: it tried often enough, and no other connection got anything for long either.
-fn gives_up(tries: u32, since_progress: Duration) -> bool {
-    tries >= MAX_FRUITLESS && since_progress >= GIVE_UP_AFTER
+fn gives_up(tries: u32, since_progress: Duration, has_part: bool) -> bool {
+    tries >= MAX_FRUITLESS && since_progress >= if has_part { RECONNECT_FOR } else { GIVE_UP_AFTER }
 }
 
 /// Writes down a try that brought nothing; true when the download is given up with it.
 fn failed_try(b: &mut Book, error: String, tries: u32) -> bool {
     b.last_error = Some(error);
-    b.gave_up |= gives_up(tries, b.progress_at.elapsed());
+    b.trying_again = true;
+    b.gave_up |= gives_up(tries, b.progress_at.elapsed(), b.done() > 0);
     b.gave_up
 }
 
@@ -1281,6 +1421,7 @@ fn work(shared: &Arc<Shared>, run: u64, file: &File, agent: &ureq::Agent, initia
                     // (the end may have moved while writing: count only up to it)
                     p.done += (n as u64).min(p.end.saturating_sub(p.next()));
                     b.progress_at = Instant::now();
+                    b.trying_again = false;
                     got += n as u64;
                 }
                 Err(e) => {
@@ -1679,6 +1820,30 @@ mod gdrive_tests {
         }
         assert!(!d.replace_url("https://cdn.example.com/third.zip".into()));
         assert_eq!(d.url(), "https://cdn.example.com/new.zip");
+    }
+
+    #[test]
+    fn a_link_is_the_same_only_when_all_that_is_sent_is() {
+        let link = "https://example.com/get?id=1";
+        for same in ["https://example.com/get?id=1", "HTTPS://Example.com:443/get?id=1#top"] {
+            assert!(same_link(link, same), "{same}");
+        }
+        for other in ["https://example.com/get?id=2", "https://example.com/get", "https://example.com/Get?id=1", "http://example.com/get?id=1", "https://a.example.com/get?id=1"] {
+            assert!(!same_link(link, other), "{other}");
+        }
+        assert!(same_link("http://example.com", "http://example.com/"));
+        assert!(!same_link("magnet:?xt=1", "magnet:?xt=1"));
+    }
+
+    #[test]
+    fn asking_again_takes_the_new_session_and_the_link_itself() {
+        let d = Download::paused(Request { url: "https://example.com/f".into(), cookie: Some("sid=old".into()), referer: Some("https://example.com/".into()), ..Default::default() });
+        d.shared.book.lock().unwrap().url = "https://cdn.example.net/f?expired".into();
+        d.ask_again(&Request { url: "https://example.com/f".into(), ..Default::default() });
+        assert_eq!((d.url().as_str(), effective_req(&d.shared).cookie.as_deref()), ("https://example.com/f", Some("sid=old")));
+        d.ask_again(&Request { url: "https://example.com/f".into(), cookie: Some("sid=new".into()), ..Default::default() });
+        let req = effective_req(&d.shared);
+        assert_eq!((req.cookie.as_deref(), req.referer.as_deref()), (Some("sid=new"), Some("https://example.com/")));
     }
 
     #[test]

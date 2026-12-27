@@ -17,9 +17,22 @@
   section { padding: 8px 16px 14px; border-top: 1px solid var(--line); }
   label { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 8px 0; }
   input[type="number"] { width: 64px; background: transparent; color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; }
-  textarea { width: 100%; box-sizing: border-box; height: 64px; background: transparent; color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 6px; font: 12px ui-monospace, monospace; resize: vertical; }
+  input[type="text"] { width: 96px; background: transparent; color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; }
+  textarea { width: 100%; margin-top: 6px; box-sizing: border-box; height: 64px; background: transparent; color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 6px; font: 12px ui-monospace, monospace; resize: vertical; }
   input[type="checkbox"] { accent-color: var(--ember); width: 16px; height: 16px; }
   .hint { font-size: 11px; color: var(--dim); margin-top: 6px; }
+  [hidden] { display: none !important; }
+  button { background: transparent; color: var(--ink); border: 1px solid var(--line); border-radius: 6px; padding: 2px 8px; font: 11px "Segoe UI", system-ui, sans-serif; cursor: pointer; }
+  button:hover { border-color: var(--ember); }
+  .row { display: flex; align-items: center; gap: 6px; }
+  .row > :first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row.whole > :first-child { white-space: normal; }
+  .row button { flex: none; }
+  .item { padding: 5px 0; font-size: 12px; }
+  .item small { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; }
+  .item.failed small, .err { color: #f87171; }
+  .bar { height: 3px; margin: 3px 0; background: var(--line); border-radius: 3px; overflow: hidden; }
+  .bar div { height: 100%; background: var(--ember); }
   .log { margin-top: 6px; max-height: 150px; overflow-y: auto; font-size: 12px; }
   .log div { padding: 3px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .log span { color: var(--dim); }
@@ -31,15 +44,36 @@
   <img src="icons/48.png" alt="">
   <div><b>hyperdownload</b><div class="state" id="state">…</div></div>
 </header>
+<section id="live" hidden>
+  <label><span id="slowLabel" data-i18n="slowMode">Slow mode</span> <input type="checkbox" id="slow"></label>
+  <div id="downloads" hidden>
+    <div class="row">
+      <span id="summary" data-i18n="downloadsHeading">Downloads</span>
+      <button type="button" id="open" data-i18n="openDownloads" hidden>Open</button>
+      <button type="button" id="pauseAll" data-i18n="pauseAll">Pause all</button>
+      <button type="button" id="resumeAll" data-i18n="resumeAll">Resume all</button>
+    </div>
+    <div id="items"></div>
+    <div class="hint" id="more" hidden></div>
+  </div>
+  <div class="hint err" id="failed" hidden></div>
+</section>
 <section>
   <label><span data-i18n="takeOverDownloads">Take over downloads</span> <input type="checkbox" id="enabled"></label>
+  <label><span data-i18n="takeOverMagnets">Take over magnet links</span> <input type="checkbox" id="magnets"></label>
+  <label><span data-i18n="showInMenu">Show in the right-click menu</span> <input type="checkbox" id="contextMenu"></label>
+  <label><span data-i18n="skipPrivateWindows">Leave private windows to the browser</span> <input type="checkbox" id="skipPrivate"></label>
   <label><span data-i18n="leaveSmallerThanMb">Leave files smaller than (MB) to the browser</span> <input type="number" id="minMb" min="0" step="0.5"></label>
-  <div data-i18n="excludedSitesLabel">Sites left to the browser (one per line)</div>
+  <label><span data-i18n="skippedTypesLabel">File types left to the browser</span> <input type="text" id="skipExts" placeholder="pdf, svg"></label>
+  <div class="row whole">
+    <span data-i18n="excludedSitesLabel">Sites left to the browser (one per line)</span>
+    <button type="button" id="excludeSite" data-i18n="excludeThisSite">Exclude this site</button>
+  </div>
   <textarea id="excluded" placeholder="example.com"></textarea>
   <div class="hint" data-i18n="altClickHint">Hold Alt while clicking a link to let the browser download it.</div>
 </section>
 <section>
-  <div data-i18n="lastDownloadsHeading">Last downloads</div>
+  <div class="row"><span data-i18n="lastDownloadsHeading">Last downloads</span><button type="button" id="clearLog" data-i18n="clearLog">Clear</button></div>
   <div id="log" class="log"></div>
 </section>
 <script src="popup.js"></script>

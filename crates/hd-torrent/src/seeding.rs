@@ -6,7 +6,7 @@
 //!
 //! When both limits are in force, whichever is reached first ends the seeding. A torrent whose limit was reached is paused (it
 //! then reads as complete) and stays paused after a restart, until the user starts it again, which gives it a fresh turn. The
-//! ratio counts what this run of the program has uploaded: librqbit's counters start again with the program.
+//! ratio counts everything the torrent has uploaded (`uploads`), pauses and restarts included, since its turn began.
 //!
 //! The limits are the defaults set for the program (`aria2.changeGlobalOption`) unless a torrent has its own (`aria2.addUri`,
 //! `aria2.addTorrent`, `aria2.changeOption`). They are kept in `seeding.json` in the data folder.
@@ -106,6 +106,9 @@ struct Saved {
     per: HashMap<String, Overrides>,
     #[serde(default)]
     stopped: HashSet<String>,
+    /// What a torrent had uploaded when the user gave it a fresh turn: the ratio counts from there.
+    #[serde(default)]
+    turns: HashMap<String, u64>,
 }
 
 #[derive(Default)]
@@ -193,21 +196,25 @@ impl Seeding {
     /// A torrent that was removed takes its limits with it.
     pub fn forget(&self, hash: &str) {
         let mut st = self.state.lock().unwrap();
-        let changed = st.saved.per.remove(hash).is_some() | st.saved.stopped.remove(hash);
+        let changed = st.saved.per.remove(hash).is_some() | st.saved.stopped.remove(hash) | st.saved.turns.remove(hash).is_some();
         st.since.remove(hash);
         if changed {
             self.save(&st);
         }
     }
 
-    /// The user starts a torrent whose seeding had ended: it gets a fresh turn.
-    pub fn resume(&self, hash: &str) {
+    /// The user starts a torrent whose seeding had ended: it gets a fresh turn. (After a pause of the user's own the turn goes on.)
+    pub fn resume(&self, hash: &str, uploaded: u64) {
         let mut st = self.state.lock().unwrap();
         st.since.remove(hash);
         if st.saved.stopped.remove(hash) {
+            st.saved.turns.insert(hash.to_string(), uploaded);
             self.save(&st);
         }
     }
+
+    /// Whether its limits ended its seeding.
+    pub fn has_ended(&self, hash: &str) -> bool { self.state.lock().unwrap().saved.stopped.contains(hash) }
 
     /// Whether a torrent is seeding now: finished, running, and not stopped by its limits.
     pub fn is_seeding(&self, v: &TorrentView) -> bool {
@@ -217,6 +224,7 @@ impl Seeding {
     /// One look at every torrent: seeding starts its clock, a reached limit pauses the torrent.
     pub async fn tick(&self) {
         let views = self.engine.list();
+        self.engine.keep_uploads();
         let mut stop: Vec<(usize, String)> = Vec::new();
         {
             let mut st = self.state.lock().unwrap();
@@ -246,7 +254,7 @@ impl Seeding {
                         continue;
                     }
                     let since = *st.since.entry(hash.clone()).or_insert_with(Instant::now);
-                    if reached(&limits, v.uploaded, v.total_bytes, since.elapsed()).is_some() {
+                    if reached(&limits, v.uploaded.saturating_sub(st.saved.turns.get(hash).copied().unwrap_or(0)), v.total_bytes, since.elapsed()).is_some() {
                         stop.push((v.id, hash.clone()));
                     }
                 } else {

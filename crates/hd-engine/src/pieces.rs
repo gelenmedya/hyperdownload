@@ -53,6 +53,9 @@ pub fn split_biggest(pieces: &mut Vec<Piece>) -> Option<usize> {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
     pub url: String,
+    /// The link that was given, where it led on to `url` (missing in a state from before it was kept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
     /// The name it will have once finished.
     pub name: String,
     /// The size the server said; `None` for a download of unknown size (it cannot go on after a restart, only start again).

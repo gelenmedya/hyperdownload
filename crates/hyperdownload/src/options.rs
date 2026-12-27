@@ -7,8 +7,9 @@ const OPEN: &str = "hd-open-windows-links";
 const OFFER: &str = "hd-offer-clipboard";
 const SLOW: &str = "hd-slow-mode";
 const START: &str = "hd-start-with-windows";
-const SWITCHES: [(&str, bool); 14] = [
-    (OPEN, true), (OFFER, false), (SLOW, false),
+const SCHEDULED: &str = "hd-slow-schedule-enabled";
+const SWITCHES: [(&str, bool); 15] = [
+    (OPEN, true), (OFFER, false), (SLOW, false), (SCHEDULED, false),
     ("hd-notify-started", true), ("hd-notify-finished", true),
     ("hd-notify-torrents-only", false), ("hd-show-tray", false),
     (START, false), ("hd-sort-by-kind", false), ("hd-ask-files", true),
@@ -19,6 +20,13 @@ const PORT: &str = "listen-port";
 const SPLIT: &str = "split";
 const TEXT: [(&str, &str); 2] = [("hd-player", "built-in"), ("hd-subtitle-language", "tr")];
 const COUNT: &str = "max-concurrent-downloads";
+// The schedule of slow mode: from and to in minutes after midnight, and the days (Monday is bit 0). (name, default, highest)
+const SCHEDULE: [(&str, u64, u64); 3] = [
+    ("hd-slow-schedule-start", 9 * 60, 24 * 60 - 1), ("hd-slow-schedule-end", 23 * 60, 24 * 60 - 1),
+    ("hd-slow-schedule-days", 0x7f, 0x7f),
+];
+// Whether the schedule's hours were on when it was last looked at. Kept, so that a start of the program is not taken for a change.
+const WITHIN: &str = "hd-slow-schedule-within";
 const RATES: [(&str, u32); 4] = [
     ("max-overall-download-limit", 0), ("max-overall-upload-limit", 0),
     ("hd-alt-download-limit", 1 << 20), ("hd-alt-upload-limit", 256 << 10),
@@ -42,6 +50,20 @@ pub fn rate(value: &Value) -> Result<u32, String> {
         .ok_or_else(|| "Enter a rate from 0 to 1,000,000,000 bytes per second.".into())
 }
 
+/// Whether a time is within the schedule's hours. A range over midnight belongs to the day it starts on.
+fn within(minute: u64, day: u64, [start, end, days]: [u64; 3]) -> bool {
+    let on = |day: u64| days & (1 << (day % 7)) != 0;
+    if start <= end { on(day) && (start..end).contains(&minute) }
+    else { on(day) && minute >= start || on(day + 6) && minute < end }
+}
+
+/// The local time as minutes after midnight, and the day of the week from Monday (0).
+#[cfg(windows)]
+pub fn local_time() -> (u64, u64) {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    (t.wHour as u64 * 60 + t.wMinute as u64, (t.wDayOfWeek as u64 + 6) % 7)
+}
+
 pub fn job_rate(options: &Value) -> Result<Option<u32>, String> {
     options.get("max-download-limit").map(rate).transpose()
 }
@@ -56,6 +78,14 @@ fn boolean(value: &Value) -> Option<bool> {
     }
 }
 
+// (on the disk before it takes the old one's place, as the other lists)
+fn write_beside(data: &Path, next: &Value) -> Result<PathBuf, String> {
+    let tmp = data.join("options.json.tmp");
+    std::fs::File::create(&tmp).and_then(|mut f| std::io::Write::write_all(&mut f, next.to_string().as_bytes()).and_then(|()| f.sync_all()))
+        .map_err(|e| e.to_string())?;
+    Ok(tmp)
+}
+
 impl Options {
     pub fn read(data: &Path) -> Self {
         let mut values = std::fs::read(data.join("options.json")).ok()
@@ -65,7 +95,7 @@ impl Options {
         for (key, _) in RATES {
             if let Some(n) = values.get(key).and_then(|v| rate(v).ok()) { values[key] = json!(n); }
         }
-        for (key, min, max) in [(COUNT, 0, 10), (PORT, 1, 65535), (SPLIT, 0, 16)] {
+        for (key, min, max) in [(COUNT, 0, 10), (PORT, 1, 65535), (SPLIT, 0, 16)].into_iter().chain(SCHEDULE.map(|(key, _, max)| (key, 0, max))) {
             if let Some(value) = values.get(key) {
                 let n = value.as_u64().or_else(|| value.as_str()?.parse().ok());
                 values[key] = json!(n.filter(|n| (min..=max).contains(n)));
@@ -120,6 +150,20 @@ impl Options {
         seeding.replace_defaults(limits);
     }
 
+    pub fn proxy(&self) -> hd_engine::ProxyConfig {
+        crate::proxy::from_saved(&self.0.lock().unwrap()["proxy"])
+    }
+
+    pub fn set_proxy(&self, data: &Path, cfg: &hd_engine::ProxyConfig) -> Result<(), String> {
+        let saved = crate::proxy::to_save(cfg)?;
+        let mut values = self.0.lock().unwrap();
+        let mut next = values.clone();
+        next["proxy"] = saved;
+        std::fs::rename(write_beside(data, &next)?, data.join("options.json")).map_err(|e| e.to_string())?;
+        *values = next;
+        Ok(())
+    }
+
     pub fn open_links(&self) -> bool {
         boolean(&self.0.lock().unwrap()[OPEN]).unwrap_or(true)
     }
@@ -131,6 +175,9 @@ impl Options {
         }
         for (key, default) in RATES.into_iter().chain([(COUNT, 0), (PORT, 6891), (SPLIT, 0)]) {
             options[key] = json!(values[key].as_u64().unwrap_or(default as u64).to_string());
+        }
+        for (key, default, _) in SCHEDULE {
+            options[key] = json!(values[key].as_u64().unwrap_or(default).to_string());
         }
         for (key, default) in TEXT {
             options[key] = json!(values[key].as_str().unwrap_or(default));
@@ -148,6 +195,50 @@ impl Options {
             values[key].as_u64().unwrap_or(default as u64) as u32
         });
         Traffic { down, up, count: values[COUNT].as_u64().unwrap_or(0) as usize }
+    }
+
+    /// Slow mode, its two limits and its schedule, as `hd.getTurtle` answers.
+    pub fn turtle(&self) -> Value {
+        let v = self.0.lock().unwrap();
+        let limit = |i: usize| v[RATES[i].0].as_u64().unwrap_or(RATES[i].1 as u64);
+        let [start, end, days] = SCHEDULE.map(|(key, default, _)| v[key].as_u64().unwrap_or(default));
+        json!({
+            "enabled": boolean(&v[SLOW]).unwrap_or(false), "downloadLimit": limit(2), "uploadLimit": limit(3),
+            "scheduleEnabled": boolean(&v[SCHEDULED]).unwrap_or(false),
+            "scheduleStart": start, "scheduleEnd": end, "scheduleDays": days,
+        })
+    }
+
+    /// The names `hd.setTurtle` uses; what is not given stays as it is.
+    pub fn set_turtle(&self, data: &Path, changes: &Value) -> Result<(), String> {
+        let mut named = json!({});
+        for (from, to) in [
+            ("enabled", SLOW), ("downloadLimit", RATES[2].0), ("uploadLimit", RATES[3].0), ("scheduleEnabled", SCHEDULED),
+            ("scheduleStart", SCHEDULE[0].0), ("scheduleEnd", SCHEDULE[1].0), ("scheduleDays", SCHEDULE[2].0),
+        ] {
+            if let Some(value) = changes.get(from).filter(|v| !v.is_null()) { named[to] = value.clone(); }
+        }
+        self.change(data, &named)
+    }
+
+    /// Switches slow mode when the schedule's hours begin or end. In between it stays as the user last set it.
+    pub fn follow_schedule(&self, data: &Path, minute: u64, day: u64) -> Result<(), String> {
+        let mut values = self.0.lock().unwrap();
+        let was = boolean(&values[WITHIN]);
+        let now = (boolean(&values[SCHEDULED]) == Some(true))
+            .then(|| within(minute, day, SCHEDULE.map(|(key, default, _)| values[key].as_u64().unwrap_or(default))));
+        if now == was { return Ok(()); }
+        let mut next = values.clone();
+        next[WITHIN] = json!(now);
+        match (was, now) {
+            (_, Some(true)) => next[SLOW] = json!(true),
+            (Some(true), Some(false)) => next[SLOW] = json!(false),
+            // (a schedule that was just switched on or off says nothing about slow mode outside its hours)
+            _ => {}
+        }
+        std::fs::rename(write_beside(data, &next)?, data.join("options.json")).map_err(|e| e.to_string())?;
+        *values = next;
+        Ok(())
     }
 
     pub fn change(&self, data: &Path, changes: &Value) -> Result<(), String> {
@@ -174,7 +265,7 @@ impl Options {
         for (key, value, low, high) in [
             (SPLIT, changes.get(SPLIT).or_else(|| changes.get("max-connection-per-server")), 0, 16),
             (PORT, changes.get(PORT), 1, 65535),
-        ] {
+        ].into_iter().chain(SCHEDULE.map(|(key, _, max)| (key, changes.get(key), 0, max))) {
             if let Some(value) = value {
                 let n = value.as_u64().or_else(|| value.as_str()?.parse().ok()).filter(|n| (low..=high).contains(n))
                     .ok_or_else(|| format!("{key} needs a number from {low} to {high}."))?;
@@ -203,10 +294,7 @@ impl Options {
         if let Some(n) = limits.ratio { next["seed-ratio"] = json!(n); }
         if let Some(n) = limits.time_minutes { next["seed-time"] = json!(n); }
         if next != *values {
-            let tmp = data.join("options.json.tmp");
-            // (on the disk before it takes the old one's place, as the other lists)
-            std::fs::File::create(&tmp).and_then(|mut f| std::io::Write::write_all(&mut f, next.to_string().as_bytes()).and_then(|()| f.sync_all()))
-                .map_err(|e| e.to_string())?;
+            let tmp = write_beside(data, &next)?;
             let startup_changed = boolean(&next[START]).unwrap_or(false) != boolean(&values[START]).unwrap_or(false);
             if startup_changed && let Err(message) = crate::register::startup(next[START] == true) {
                 let _ = std::fs::remove_file(tmp);
@@ -281,6 +369,58 @@ mod tests {
         restored.change(dir.path(), &json!({"hd-slow-mode": false})).unwrap();
         assert_eq!(restored.traffic().down, 4 << 20);
         assert!(rate(&json!("999999M")).is_err());
+    }
+
+    #[test]
+    fn a_schedule_covers_its_hours_and_the_night_after_its_days() {
+        let (monday, tuesday, saturday, sunday) = (0, 1, 5, 6);
+        let office = [9 * 60, 17 * 60, 0b0011111];
+        assert!(within(9 * 60, monday, office));
+        assert!(!within(9 * 60 - 1, monday, office));
+        assert!(!within(17 * 60, monday, office), "the end is not part of it");
+        assert!(!within(12 * 60, saturday, office));
+        let sunday_night = [22 * 60, 6 * 60, 1 << sunday];
+        assert!(within(23 * 60, sunday, sunday_night));
+        assert!(within(5 * 60, monday, sunday_night), "it goes on over midnight");
+        assert!(!within(5 * 60, sunday, sunday_night), "that night began on Saturday");
+        assert!(!within(23 * 60, monday, sunday_night));
+        assert!(!within(5 * 60, tuesday, sunday_night));
+        assert!(!within(12 * 60, monday, [540, 540, 0x7f]), "no time at all");
+        assert!(!within(12 * 60, monday, [540, 1380, 0]), "no day at all");
+    }
+
+    #[test]
+    fn slow_mode_follows_the_schedule_and_a_switch_by_hand_holds_until_the_next_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        let options = Options::read(data);
+        let slow = |o: &Options| o.turtle()["enabled"] == true;
+        options.set_turtle(data, &json!({"enabled": true, "scheduleStart": 600, "scheduleEnd": 660})).unwrap();
+        options.follow_schedule(data, 630, 0).unwrap();
+        assert!(slow(&options), "no schedule: nothing is touched");
+        options.set_turtle(data, &json!({"scheduleEnabled": true})).unwrap();
+        options.follow_schedule(data, 500, 0).unwrap();
+        assert!(slow(&options), "switched on before its hours: slow mode stays as it was set");
+        options.set_turtle(data, &json!({"enabled": false})).unwrap();
+
+        options.follow_schedule(data, 600, 0).unwrap();
+        assert!(slow(&options), "its hours began");
+        options.set_turtle(data, &json!({"enabled": false})).unwrap();
+        options.follow_schedule(data, 601, 0).unwrap();
+        assert!(!slow(&options), "switched off by hand");
+        let options = Options::read(data);
+        options.follow_schedule(data, 602, 0).unwrap();
+        assert!(!slow(&options), "and a restart does not switch it on again");
+        options.set_turtle(data, &json!({"enabled": true})).unwrap();
+
+        // the program was closed when the hours ended
+        let options = Options::read(data);
+        options.follow_schedule(data, 900, 0).unwrap();
+        assert!(!slow(&options), "its hours are over");
+        assert!(options.set_turtle(data, &json!({"scheduleStart": 1440})).is_err());
+        assert!(options.set_turtle(data, &json!({"scheduleDays": 128})).is_err());
+        let t = options.turtle();
+        assert_eq!((t["scheduleStart"].as_u64(), t["scheduleEnd"].as_u64(), t["scheduleDays"].as_u64()), (Some(600), Some(660), Some(127)));
     }
 
     #[test]

@@ -85,5 +85,83 @@
   },
   "reasonSmallFile": {
     "message": "작은 파일"
+  },
+  "takeOverMagnets": {
+    "message": "마그넷 링크 넘겨받기"
+  },
+  "logTakenMagnet": {
+    "message": "hyperdownload로 받음 (마그넷 링크)"
+  },
+  "slowMode": {
+    "message": "느린 모드"
+  },
+  "slowModeLimit": {
+    "message": "느린 모드 ($LIMIT$)",
+    "placeholders": {
+      "limit": {
+        "content": "$1",
+        "example": "1.0 MB/s"
+      }
+    }
+  },
+  "downloadsHeading": {
+    "message": "다운로드"
+  },
+  "moreDownloads": {
+    "message": "외 $COUNT$개",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "5"
+      }
+    }
+  },
+  "statusPaused": {
+    "message": "일시 중지됨"
+  },
+  "statusWaiting": {
+    "message": "대기 중"
+  },
+  "statusFailed": {
+    "message": "실패"
+  },
+  "pauseAll": {
+    "message": "모두 일시 중지"
+  },
+  "openDownloads": {
+    "message": "열기"
+  },
+  "resumeAll": {
+    "message": "모두 다시 시작"
+  },
+  "pause": {
+    "message": "일시 중지"
+  },
+  "resume": {
+    "message": "다시 시작"
+  },
+  "retry": {
+    "message": "다시 시도"
+  },
+  "dismiss": {
+    "message": "목록에서 제거"
+  },
+  "showInMenu": {
+    "message": "오른쪽 클릭 메뉴에 표시"
+  },
+  "skipPrivateWindows": {
+    "message": "비공개 창은 브라우저에 맡기기"
+  },
+  "skippedTypesLabel": {
+    "message": "브라우저에 맡길 파일 형식"
+  },
+  "excludeThisSite": {
+    "message": "이 사이트 제외"
+  },
+  "clearLog": {
+    "message": "지우기"
+  },
+  "reasonFileType": {
+    "message": "제외된 파일 형식"
   }
 }

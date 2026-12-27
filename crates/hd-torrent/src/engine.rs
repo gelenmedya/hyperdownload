@@ -116,6 +116,8 @@ pub struct AddOptions {
     /// A preview always waits, even for one file. It is private until Download.
     pub preview: bool,
     pub ask: bool,
+    /// The files to download, already chosen: nothing is asked or suggested. A preview still asks.
+    pub files: Option<Vec<usize>>,
 }
 
 impl Pending {
@@ -134,6 +136,8 @@ pub struct FileView {
     pub len: u64,
     pub progress: u64,
     pub included: bool,
+    /// 0 not downloaded, 1 normal, 2 before the others
+    pub priority: u8,
     pub kind: FileKind,
 }
 
@@ -150,7 +154,7 @@ pub struct TorrentView {
     pub finished: bool,
     pub added_at: Option<u64>,
     pub finished_at: Option<u64>,
-    /// Bytes uploaded to peers since the torrent last started running.
+    /// Bytes uploaded to peers, over every run of the torrent.
     pub uploaded: u64,
     pub down: f64,
     pub up: f64,
@@ -228,6 +232,14 @@ pub struct Engine {
     /// Kullanıcının duraklattığı torrent'ler (info hash; `paused.json` ile kalıcı). Bizim iç
     /// `held` duraklatmamızdan ayrıdır: yeniden açılışta bunlar pencere uygulansa da duraklatılmış kalır.
     user_paused: Mutex<HashSet<String>>,
+    uploads: crate::uploads::Uploads,
+    /// Files to get before the others, by info hash (`priorities.json`; every value is 2, "high").
+    priorities: Mutex<HashMap<String, HashMap<usize, u8>>>,
+    /// Files that were in the folder before the torrent was added, by info hash (`found.json`): removing the torrent with its files
+    /// leaves them, unless they are chosen in it. No entry for a torrent added before this was kept.
+    found: Mutex<HashMap<String, Vec<usize>>>,
+    /// Torrents whose pieces come in order, by info hash (`sequential.json`).
+    sequential: Mutex<HashSet<String>>,
     /// `adopt_window`un ilk başarısız denemesi (zaman aşımı iletisi için).
     adopt_started: Mutex<HashMap<usize, std::time::Instant>>,
 }
@@ -403,12 +415,21 @@ impl Engine {
             history: crate::history::History::load(data_dir),
             sources: Mutex::new(load_json_map(&data_dir.join("sources.json"))),
             user_paused: Mutex::new(load_json_set(&data_dir.join("paused.json"))),
+            uploads: crate::uploads::Uploads::load(data_dir),
+            priorities: Mutex::new(std::fs::read(data_dir.join("priorities.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()),
+            found: Mutex::new(std::fs::read(data_dir.join("found.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()),
+            sequential: Mutex::new(load_json_set(&data_dir.join("sequential.json"))),
             adopt_started: Default::default(),
             held: Mutex::new(restored),
             window_errors: Default::default(),
             adopted: Default::default(),
             settle_locks: Default::default(),
         });
+        for h in engine.session.with_torrents(|it| it.map(|(_, h)| h.clone()).collect::<Vec<_>>()) {
+            let hash = h.info_hash().as_string();
+            h.set_first_files(engine.first_files(&hash));
+            h.set_sequential(engine.is_sequential(&hash));
+        }
         if window_mode {
             engine.spawn_window_maintainer();
         }
@@ -418,7 +439,20 @@ impl Engine {
     /// Oturumu durdurur (torrent'ler duraklatılır, ağ görevleri biter). Veriler ve oturum kaydı
     /// yerinde kalır; aynı `data_dir` ile yeniden başlatınca torrent'ler geri gelir.
     pub async fn shutdown(&self) {
+        let handles: Vec<_> = self.session.with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
+        handles.iter().for_each(|h| { self.uploaded(h); });
+        self.uploads.save();
         self.session.stop().await;
+    }
+
+    /// What the torrent has uploaded over all its runs.
+    fn uploaded(&self, h: &ManagedTorrent) -> u64 {
+        self.uploads.total(&h.info_hash().as_string(), || h.live().map(|l| l.get_uploaded_bytes()))
+    }
+
+    /// The upload totals go to the disk now and then while they grow.
+    pub fn keep_uploads(&self) {
+        self.uploads.save_if_due();
     }
 
     pub fn settings(&self) -> Settings {
@@ -567,6 +601,13 @@ impl Engine {
         self.accept(key, Some(files), None, "")
     }
 
+    /// Another folder for an addition whose files are being chosen.
+    pub fn set_pending_dir(&self, key: u64, dir: PathBuf) {
+        if let Some(p) = self.pending.lock().unwrap().iter_mut().find(|p| p.key == key && p.choice.is_some()) {
+            (p.options.dir, p.options.sort_by_kind) = (Some(dir), false);
+        }
+    }
+
     pub fn accept(&self, key: u64, files: Option<Vec<usize>>, options: Option<AddOptions>, owner: &str) -> anyhow::Result<()> {
         let mut list = self.pending.lock().unwrap();
         let p = list.iter_mut().find(|p| p.key == key).context("The addition has expired.")?;
@@ -710,6 +751,7 @@ impl Engine {
             .await?;
         let ListOnlyResponse {
             info,
+            info_hash,
             seen_peers,
             torrent_bytes,
             output_folder,
@@ -731,7 +773,11 @@ impl Engine {
         let options = || self.pending.lock().unwrap().iter().find(|p| p.key == key)
             .map(|p| p.options.clone()).context("Addition cancelled.");
         let initial = options()?;
-        let only_files = if initial.preview || initial.ask || (!initial.use_suggested && s.ask_files && files.len() > 1 && (s.ask_all_files || media::needs_choice(&files))) {
+        let named: Option<Vec<usize>> = initial.files.as_ref().map(|f| f.iter().copied().filter(|&i| i < files.len()).collect());
+        let only_files = if let Some(chosen) = named.filter(|_| !initial.preview) {
+            anyhow::ensure!(!chosen.is_empty(), "None of the chosen files are in this torrent.");
+            (chosen.len() < files.len()).then_some(chosen)
+        } else if initial.preview || initial.ask || (!initial.use_suggested && s.ask_files && files.len() > 1 && (s.ask_all_files || media::needs_choice(&files))) {
             let chosen = self.ask_choice(key, &files, suggested).await?;
             (chosen.len() < files.len()).then_some(chosen)
         } else {
@@ -752,7 +798,14 @@ impl Engine {
             }
             root.join(output_folder.strip_prefix(&s.download_dir).unwrap_or(Path::new("")))
         });
-        self.add_to(torrent_bytes, only_files, seen_peers, folder, opts.paused, Some(key)).await
+        let found: Vec<usize> = info.iter_file_details().enumerate()
+            .filter(|(_, d)| d.filename.iter_components().fold(folder.clone().unwrap_or_else(|| output_folder.clone()), |p, c| p.join(&*c)).exists())
+            .map(|(i, _)| i).collect();
+        let hash = info_hash.as_string();
+        let known = self.session.with_torrents(|it| it.map(|(_, t)| t.info_hash()).any(|h| h == info_hash));
+        let id = self.add_to(torrent_bytes, only_files, seen_peers, folder, opts.paused, Some(key)).await?;
+        if !known { self.note_found(&hash, Some(found)); }
+        Ok(id)
     }
 
     /// Meta verisi hazır torrent'i oturuma ekler. Window kipinde duraklatılmış eklenir, pencere
@@ -959,6 +1012,112 @@ impl Engine {
         });
     }
 
+    pub fn is_sequential(&self, hash: &str) -> bool {
+        self.sequential.lock().unwrap().contains(hash)
+    }
+
+    /// Whether a torrent's pieces come strictly in order (to watch or read a file while it downloads). Slower with few full seeds.
+    pub fn set_sequential(&self, id: usize, on: bool) -> anyhow::Result<()> {
+        let handle = self.handle(id)?;
+        self.note_sequential(&handle.info_hash().as_string(), on);
+        handle.set_sequential(on);
+        Ok(())
+    }
+
+    fn note_sequential(&self, hash: &str, on: bool) {
+        let mut all = self.sequential.lock().unwrap();
+        if !(if on { all.insert(hash.to_string()) } else { all.remove(hash) }) { return; }
+        let written = serde_json::to_vec(&*all).map_err(std::io::Error::from)
+            .and_then(|b| crate::history::write_atomic(&self.data_dir.join("sequential.json"), &b));
+        if let Err(e) = written {
+            tracing::warn!("sequential.json could not be written: {e}");
+        }
+    }
+
+    fn first_files(&self, hash: &str) -> HashSet<usize> {
+        self.priorities.lock().unwrap().get(hash).into_iter().flatten().filter(|(_, p)| **p == 2).map(|(file, _)| *file).collect()
+    }
+
+    fn note_found(&self, hash: &str, files: Option<Vec<usize>>) {
+        let mut all = self.found.lock().unwrap();
+        match files {
+            Some(files) => { all.insert(hash.to_string(), files); }
+            None if all.remove(hash).is_none() => return,
+            None => {}
+        }
+        let written = serde_json::to_vec(&*all).map_err(std::io::Error::from)
+            .and_then(|b| crate::history::write_atomic(&self.data_dir.join("found.json"), &b));
+        if let Err(e) = written {
+            tracing::warn!("found.json could not be written: {e}");
+        }
+    }
+
+    /// The files on the disk that go with a torrent: those chosen in it, and what the engine itself made for the others (a piece at
+    /// the edge of a chosen file is written into its neighbour too). Never one that was there before and is not chosen, one that
+    /// another torrent uses, or one reached through a link that leads out of the torrent's folder.
+    fn own_files(&self, view: &TorrentView) -> Vec<PathBuf> {
+        let Ok(root) = Path::new(&view.output_folder).canonicalize() else { return Vec::new() };
+        let Some(meta) = self.handle(view.id).ok().and_then(|h| h.metadata.load_full()) else { return Vec::new() };
+        let found = self.found.lock().unwrap().get(&view.info_hash).cloned();
+        let others = self.files_in_use(Some(view.id));
+        view.files.iter().flatten().filter_map(|f| {
+            if meta.file_infos.get(f.idx).is_none_or(|i| i.attrs.padding) { return None; }
+            let path = self.file_path(view.id, f.idx)?;
+            if others.contains(&same_path(&path)) { return None; }
+            let real = path.canonicalize().ok().filter(|p| p.starts_with(&root) && p.is_file())?;
+            let own = f.included || match &found {
+                Some(found) => !found.contains(&f.idx),
+                None => real.metadata().is_ok_and(|m| m.len() == 0),
+            };
+            own.then_some(real)
+        }).collect()
+    }
+
+    /// The files of every torrent but one, as [`same_path`] writes them.
+    fn files_in_use(&self, but: Option<usize>) -> HashSet<String> {
+        let ids: Vec<(usize, usize)> = self.session.with_torrents(|it| it.filter(|(id, _)| Some(*id) != but)
+            .map(|(id, t)| (id, t.metadata.load().as_ref().map_or(0, |m| m.file_infos.len()))).collect());
+        ids.into_iter().flat_map(|(id, n)| (0..n).filter_map(move |f| self.file_path(id, f))).map(|p| same_path(&p)).collect()
+    }
+
+    fn change_priorities(&self, hash: &str, change: impl FnOnce(&mut HashMap<usize, u8>)) {
+        let mut all = self.priorities.lock().unwrap();
+        let before = all.get(hash).cloned().unwrap_or_default();
+        let mut files = before.clone();
+        change(&mut files);
+        if files == before { return; }
+        if files.is_empty() { all.remove(hash); } else { all.insert(hash.to_string(), files); }
+        let written = serde_json::to_vec(&*all).map_err(std::io::Error::from)
+            .and_then(|b| crate::history::write_atomic(&self.data_dir.join("priorities.json"), &b));
+        if let Err(e) = written {
+            tracing::warn!("priorities.json could not be written: {e}");
+        }
+    }
+
+    /// Files' priorities: 0 is not downloaded, 1 normal, 2 before the others. Files that are not named stay as they are.
+    pub async fn set_file_priorities(&self, id: usize, updates: &[(usize, u8)]) -> anyhow::Result<()> {
+        let handle = self.handle(id)?;
+        handle.wait_until_initialized().await?;
+        let count = handle.metadata.load().as_ref().map_or(0, |m| m.file_infos.len());
+        anyhow::ensure!(updates.iter().all(|(file, _)| *file < count), "There is no such file in this torrent.");
+        anyhow::ensure!(updates.iter().all(|(_, p)| *p <= 2), "A priority is 0, 1 or 2.");
+        let before: HashSet<usize> = handle.only_files().map_or_else(|| (0..count).collect(), |v| v.into_iter().collect());
+        let mut chosen = before.clone();
+        for &(file, priority) in updates {
+            if priority == 0 { chosen.remove(&file); } else { chosen.insert(file); }
+        }
+        anyhow::ensure!(!chosen.is_empty(), "At least one file has to stay chosen.");
+        let hash = handle.info_hash().as_string();
+        self.change_priorities(&hash, |files| for &(file, priority) in updates {
+            if priority == 2 { files.insert(file, 2); } else { files.remove(&file); }
+        });
+        handle.set_first_files(self.first_files(&hash));
+        if chosen != before {
+            self.select_files(id, &chosen.into_iter().collect::<Vec<_>>(), true).await?;
+        }
+        Ok(())
+    }
+
     /// Dosyayı indirme kümesine ekler (oynatmadan önce) veya kümeyi baştan belirler.
     pub async fn select_files(&self, id: usize, files: &[usize], replace: bool) -> anyhow::Result<()> {
         let handle = self.handle(id)?;
@@ -980,6 +1139,10 @@ impl Engine {
         }
         handle.wait_until_initialized().await?;
         self.session.update_only_files(&handle, &set).await?;
+        if replace {
+            // (a file that was left out does not come back as an important one)
+            self.change_priorities(&handle.info_hash().as_string(), |files| files.retain(|file, _| set.contains(file)));
+        }
         // Daraltılan seçim pencere denetleyicisinde önbellekte kalmasın: bir sonraki tick yeniden gönderir.
         let b = self.buffering.clone();
         let _ = tokio::task::spawn_blocking(move || b.reset_selection(id)).await;
@@ -1011,9 +1174,19 @@ impl Engine {
     }
 
     pub fn trackers(&self, id: usize) -> anyhow::Result<Vec<String>> {
-        let mut urls: Vec<_> = self.handle(id)?.shared().trackers.iter().map(ToString::to_string).collect();
+        let mut urls: Vec<_> = self.handle(id)?.shared().trackers.read().iter().map(ToString::to_string).collect();
         urls.sort_unstable();
         Ok(urls)
+    }
+
+    /// Asks the trackers for peers now.
+    pub fn reannounce(&self, id: usize) -> anyhow::Result<()> {
+        self.session.reannounce(&self.handle(id)?)
+    }
+
+    /// Adds trackers to a torrent (not to a private one). Returns how many were new.
+    pub async fn add_trackers(&self, id: usize, urls: &[String]) -> anyhow::Result<usize> {
+        self.session.add_trackers(&self.handle(id)?, urls).await
     }
 
     pub fn list(&self) -> Vec<TorrentView> {
@@ -1050,6 +1223,7 @@ impl Engine {
                 file_list.push((idx, name, path, d.len));
             }
         }
+        let first = if with_files { self.first_files(&shared.info_hash.as_string()) } else { HashSet::new() };
         let included = |idx: usize| only.as_ref().map(|o| o.contains(&idx)).unwrap_or(true);
         // Önce indirilenler arasından, yoksa tümünden ana video.
         let candidates = |only_included: bool| {
@@ -1107,6 +1281,7 @@ impl Engine {
                     len: *len,
                     progress: stats.file_progress.get(*idx).copied().unwrap_or(0),
                     included: included(*idx),
+                    priority: if !included(*idx) { 0 } else if first.contains(idx) { 2 } else { 1 },
                     kind: media::kind_of(name),
                 })
                 .collect()
@@ -1128,7 +1303,7 @@ impl Engine {
             torrent_bytes,
             finished: stats.finished,
             added_at, finished_at,
-            uploaded: stats.uploaded_bytes,
+            uploaded: self.uploaded(&h),
             down,
             up,
             eta,
@@ -1304,7 +1479,7 @@ impl Engine {
     pub async fn remove(self: &Arc<Self>, id: usize, delete_files: bool) -> anyhow::Result<serde_json::Value> {
         let view = self.view(id, true).context("torrent bulunamadı")?;
         let paths: Vec<PathBuf> = if delete_files {
-            (0..view.file_count).filter_map(|f| self.file_path(id, f)).filter(|p| p.exists()).collect()
+            self.own_files(&view)
         } else {
             Vec::new()
         };
@@ -1324,8 +1499,13 @@ impl Engine {
         self.hls.invalidate(id);
         self.media_cache.lock().unwrap().retain(|(hash, _), _| *hash != view.info_hash);
         self.session
-            .delete(librqbit::api::TorrentIdOrHash::Id(id), delete_files)
+            // (it would delete every file the torrent names, whoever put it there: the files are removed here)
+            .delete(librqbit::api::TorrentIdOrHash::Id(id), false)
             .await?;
+        self.uploads.forget(&view.info_hash);
+        self.change_priorities(&view.info_hash, |files| files.clear());
+        self.note_sequential(&view.info_hash, false);
+        self.note_found(&view.info_hash, None);
         self.times.lock().unwrap().remove(&id);
 
         let mut leftover = Vec::new();
@@ -1334,19 +1514,25 @@ impl Engine {
                 leftover.push(p.clone());
             }
         }
-        // Çok dosyalı torrent'in boş kalan klasörü (indirme klasörünün kendisi değil).
-        if delete_files && root != download_dir && root.starts_with(&download_dir) {
-            let _ = remove_empty_dirs(&root);
-        }
+        // The folders the files leave empty, and the torrent's own folder: never the folder the user saves to, nor another empty one in it.
+        let own_root = (view.file_count > 1 && root != download_dir && root.file_name().is_some_and(|n| n == view.name.as_str()))
+            .then(|| root.canonicalize().ok()).flatten();
+        let folders = move || remove_left_folders(&paths, &root, own_root.as_deref());
+        folders();
         if !leftover.is_empty() {
             let left = leftover.clone();
+            let this = self.clone();
             tokio::spawn(async move {
                 // Kilit (oynatıcı, antivirüs taraması) kalkınca silinir: 10 dakika boyunca dene.
                 let mut left = left;
                 for _ in 0..120 {
                     tokio::time::sleep(Duration::from_secs(5)).await;
+                    // (added again meanwhile: they are that torrent's now)
+                    let used = this.files_in_use(None);
+                    left.retain(|p| !used.contains(&same_path(p)));
                     left.retain(|p| p.exists() && std::fs::remove_file(p).is_err() && p.exists());
                     if left.is_empty() {
+                        folders();
                         break;
                     }
                 }
@@ -1449,7 +1635,11 @@ impl Engine {
         let h = self.handle(id)?;
         self.set_user_paused(&h.info_hash().as_string(), true);
         if h.is_paused() { return Ok(()); }
-        self.session.pause(&h).await
+        self.uploaded(&h);
+        let paused = self.session.pause(&h).await;
+        self.uploaded(&h);
+        self.uploads.save();
+        paused
     }
 
     /// Kullanıcı başlatması. Pencere hazırlanırken (tutulan torrent) başlatılamaz.
@@ -1593,14 +1783,22 @@ fn dir_size(dir: &Path) -> u64 {
 }
 
 /// Klasör ağacında yalnızca boş klasörleri siler (dosya içeren hiçbir şeye dokunmaz).
-fn remove_empty_dirs(dir: &Path) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let p = entry?.path();
-        if p.is_dir() {
-            let _ = remove_empty_dirs(&p);
-        }
+/// A path to compare with another: Windows does not tell capitals apart, and a real path there starts with `\\\\?\\`.
+fn same_path(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    if cfg!(windows) { s.strip_prefix(r"\\?\").unwrap_or(&s).to_lowercase() } else { s.into_owned() }
+}
+
+/// Removes the folders between the files and the torrent's folder, and `own_root`, that are empty now.
+fn remove_left_folders(files: &[PathBuf], root: &Path, own_root: Option<&Path>) {
+    let Ok(root) = root.canonicalize() else { return };
+    let mut dirs: Vec<&Path> = files.iter().flat_map(|f| f.ancestors().skip(1).take_while(|d| *d != root && d.starts_with(&root))).collect();
+    dirs.sort_unstable_by_key(|d| std::cmp::Reverse(d.components().count()));
+    dirs.dedup();
+    // (`remove_dir` refuses a folder that has anything in it)
+    for dir in dirs.into_iter().chain(own_root) {
+        let _ = std::fs::remove_dir(dir);
     }
-    std::fs::remove_dir(dir)
 }
 
 fn friendly_error(e: &anyhow::Error) -> String {

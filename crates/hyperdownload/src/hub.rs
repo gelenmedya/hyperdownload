@@ -2,6 +2,7 @@
 //! by a GID as aria2 names them (16 hex digits). The HTTP downloads are listed in `jobs.json` so that a program started again shows
 //! the unfinished ones (paused) and the finished ones until they are cleared; the torrents keep their own session.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -49,6 +50,8 @@ pub struct HttpJob {
     pub added: Option<u64>,
     pub download: Download,
     pub dir: PathBuf,
+    /// The link as it was asked for: the download's own address is where that led to.
+    link: String,
 }
 
 /// A line of `jobs.json`.
@@ -64,6 +67,11 @@ struct Listed {
     limit: u32,
     gid: u64,
     url: String,
+    #[serde(default)]
+    link: String,
+    /// What another build calls the link.
+    #[serde(default, skip_serializing)]
+    original_url: Option<String>,
     dir: PathBuf,
     /// The finished file, or the file it will be.
     target: Option<PathBuf>,
@@ -92,6 +100,8 @@ pub struct Hub {
     http: Mutex<Vec<HttpJob>>,
     /// HTTP downloads that ended in an earlier run (they have no `Download` any more): shown until cleared.
     ended: Mutex<Vec<EndedJob>>,
+    /// Browser downloads that wait for rustyfiles to ask where they go. Not kept: after a restart they are paused ones.
+    asking: Mutex<HashSet<u64>>,
     next: AtomicU64,
     /// What `jobs.json` was last written with: the same list is not written again (see [`Hub::save`]).
     saved: Mutex<Vec<u8>>,
@@ -110,6 +120,7 @@ pub struct EndedJob {
     limit: u32,
     pub gid: u64,
     pub url: String,
+    link: String,
     pub dir: PathBuf,
     pub target: Option<PathBuf>,
     pub phase: Phase,
@@ -120,6 +131,7 @@ impl Hub {
         let seeding = Seeding::new(torrent.clone(), &data);
         let options = crate::options::Options::read(&data);
         options.apply(&torrent, &seeding);
+        hd_engine::set_proxy(options.proxy());
         let traffic = options.traffic();
         torrent.enable_queue();
         torrent.set_rates(traffic.down, traffic.up);
@@ -128,7 +140,7 @@ impl Hub {
             notices: Default::default(),
             admission: Default::default(), queue: Mutex::new(Queue::read(&data)), bandwidth: hd_engine::Limit::new(traffic.down),
             options, token, links: Default::default(), data, downloads, torrent, seeding, http: Mutex::new(Vec::new()),
-            ended: Mutex::new(Vec::new()), next: AtomicU64::new(1), saved: Mutex::new(Vec::new())
+            ended: Mutex::new(Vec::new()), asking: Default::default(), next: AtomicU64::new(1), saved: Mutex::new(Vec::new())
         };
         hub.restore();
         hub.restore_queue();
@@ -159,28 +171,34 @@ impl Hub {
         let mut top = 0;
         for l in list {
             top = top.max(l.gid);
+            // (a list from before the link was kept)
+            let link = Some(l.link).filter(|s| !s.is_empty()).or(l.original_url).unwrap_or_else(|| l.url.clone());
+            // where the link led to may have expired since: the link itself is then asked again
+            let fallback_url = Some(link.clone()).filter(|k| *k != l.url);
+            if let Some(target) = &l.target { hd_engine::take_over_state(target, &self.data.join("state")); }
             let resumable = l.target.as_deref().map(state_of).filter(|s| s.exists());
             match (l.status.as_str(), resumable) {
                 ("paused", None) if l.target.is_none() => {
-                    let download = Download::paused(Request { url: l.url, dir: l.dir.clone(), name: l.name, sha256: l.sha256, connections: self.options.connections(), ..Default::default() });
+                    let download = Download::paused(Request { url: l.url, dir: l.dir.clone(), name: l.name, sha256: l.sha256, connections: self.options.connections(), fallback_url, ..Default::default() });
                     download.set_limit(l.limit);
                     download.share_limit(self.bandwidth.clone());
-                    self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download, dir: l.dir });
+                    self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download, dir: l.dir, link });
                 }
                 ("paused" | "active", Some(state)) => {
-                    if let Ok(d) = Download::paused_from(&state, Request { dir: l.dir.clone(), name: l.name, sha256: l.sha256, connections: self.options.connections(), ..Default::default() }) {
+                    if let Ok(d) = Download::paused_from(&state, Request { dir: l.dir.clone(), name: l.name, sha256: l.sha256, connections: self.options.connections(), fallback_url, ..Default::default() }) {
                         d.set_limit(l.limit);
                         d.share_limit(self.bandwidth.clone());
-                        self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download: d, dir: l.dir });
+                        self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download: d, dir: l.dir, link });
                     }
                 }
                 ("complete", _) => self.ended.lock().unwrap().push(EndedJob { name: l.name, sha256: l.sha256, limit: l.limit,
-                    gid: l.gid, url: l.url, dir: l.dir, target: l.target.clone(), phase: Phase::Done(l.target.unwrap_or_default()) }),
+                    gid: l.gid, url: l.url, link, dir: l.dir, target: l.target.clone(), phase: Phase::Done(l.target.unwrap_or_default()) }),
                 ("removed", _) => {}
                 _ => self.ended.lock().unwrap().push(EndedJob {
                     name: l.name, sha256: l.sha256, limit: l.limit,
                     gid: l.gid,
                     url: l.url,
+                    link,
                     dir: l.dir,
                     target: l.target,
                     phase: Phase::Failed(l.error.unwrap_or_else(|| "the download was not finished".into())),
@@ -203,7 +221,7 @@ impl Hub {
             };
             list.push(Listed {
                 name: j.download.requested_name().map(str::to_owned), sha256: j.download.expected_sha256().map(str::to_owned),
-                limit: j.download.limit(), gid: j.gid, url: j.download.url(), dir: j.dir.clone(), target: j.download.target(), status: status.into(), error
+                limit: j.download.limit(), gid: j.gid, url: j.download.url(), link: j.link.clone(), original_url: None, dir: j.dir.clone(), target: j.download.target(), status: status.into(), error
             });
         }
         for e in self.ended.lock().unwrap().iter() {
@@ -213,7 +231,7 @@ impl Hub {
                 _ => ("removed", None),
             };
             list.push(Listed { name: e.name.clone(), sha256: e.sha256.clone(), limit: e.limit,
-                gid: e.gid, url: e.url.clone(), dir: e.dir.clone(), target: e.target.clone(), status: status.into(), error });
+                gid: e.gid, url: e.url.clone(), link: e.link.clone(), original_url: None, dir: e.dir.clone(), target: e.target.clone(), status: status.into(), error });
         }
         if let Ok(bytes) = serde_json::to_vec_pretty(&list) {
             // The timer asks every five seconds, also while nothing is being downloaded: the same list was written over the file
@@ -229,18 +247,90 @@ impl Hub {
         }
     }
 
+    /// The unfinished download that `req` asks for once more: the same link, into the same folder, under the same name. One that
+    /// failed in an earlier run becomes a download again.
+    fn asked_before(&self, req: &Request) -> Option<(u64, Download)> {
+        let same = |link: &str, dir: &Path, name: Option<&str>, sha256: Option<&str>| {
+            hd_engine::same_link(link, &req.url) && same_folder(dir, &req.dir) && name == req.name.as_deref()
+                && (req.sha256.is_none() || sha256 == req.sha256.as_deref())
+        };
+        let listed = self.http.lock().unwrap().iter()
+            .find(|j| same(&j.link, &j.dir, j.download.requested_name(), j.download.expected_sha256())
+                && !matches!(j.download.phase(), Phase::Done(_) | Phase::Cancelled))
+            .map(|j| (j.gid, j.download.clone()));
+        if listed.is_some() {
+            return listed;
+        }
+        let failed = self.ended.lock().unwrap().iter()
+            .find(|e| matches!(e.phase, Phase::Failed(_)) && same(&e.link, &e.dir, e.name.as_deref(), e.sha256.as_deref())).map(|e| e.gid)?;
+        self.retry_http(failed).map(|d| (failed, d))
+    }
+
+    /// Adds a download, or goes on with the one that is there: a link clicked twice was fetched twice, side by side.
     pub fn add_http(&self, req: Request, paused: bool, force: bool, rate: u32, from_sheet: bool) -> u64 {
+        if let Some((gid, download)) = self.asked_before(&req) {
+            download.ask_again(&req);
+            if !paused && download.can_resume() { self.enqueue(gid, force); }
+            self.save();
+            return gid;
+        }
+        let link = req.url.clone();
         let gid = self.next.fetch_add(1, Ordering::SeqCst);
         let dir = req.dir.clone();
         let added = Some(hd_torrent::history::now_unix());
         let download = Download::paused(req);
         download.share_limit(self.bandwidth.clone());
         download.set_limit(rate);
-        self.http.lock().unwrap().push(HttpJob { gid, added, download, dir });
+        self.http.lock().unwrap().push(HttpJob { gid, added, download, dir, link });
         self.note_start(gid, from_sheet);
         if !paused { self.enqueue(gid, force); }
         self.save();
         gid
+    }
+
+    /// A download added paused so that the user can say where it goes. One that is there already in part just goes on.
+    pub fn ask_where(&self, gid: u64) {
+        let Some(job) = self.http(gid) else { return };
+        if job.is_new() {
+            self.asking.lock().unwrap().insert(gid);
+        } else if job.can_resume() {
+            self.enqueue(gid, false);
+        }
+    }
+
+    pub fn is_asking(&self, gid: u64) -> bool { self.asking.lock().unwrap().contains(&gid) }
+
+    pub fn asked(&self, gid: u64) { self.asking.lock().unwrap().remove(&gid); }
+
+    /// Sends a download that has not started to another folder.
+    pub fn set_http_dir(&self, gid: u64, dir: PathBuf) -> bool {
+        let moved = {
+            let mut list = self.http.lock().unwrap();
+            let Some(job) = list.iter_mut().find(|j| j.gid == gid) else { return false };
+            if same_folder(&job.dir, &dir) { return true; }
+            let Some(download) = job.download.into_folder(dir.clone()) else { return false };
+            download.share_limit(self.bandwidth.clone());
+            (job.download, job.dir) = (download, dir);
+            true
+        };
+        self.save();
+        moved
+    }
+
+    /// Lets a download that has not started go on with the unfinished file of `target`. False when that is not possible.
+    pub fn go_on_with(&self, gid: u64, target: &std::path::Path) -> bool {
+        let taken = {
+            let mut list = self.http.lock().unwrap();
+            // (two downloads never write into one file)
+            if list.iter().any(|j| j.download.target().as_deref() == Some(target)) { return false; }
+            let Some(job) = list.iter_mut().find(|j| j.gid == gid) else { return false };
+            let (Some(download), Some(dir)) = (job.download.go_on_with(target), target.parent()) else { return false };
+            download.share_limit(self.bandwidth.clone());
+            (job.download, job.dir) = (download, dir.to_path_buf());
+            true
+        };
+        self.save();
+        taken
     }
 
     pub fn note_start(&self, gid: u64, from_sheet: bool) {
@@ -259,8 +349,9 @@ impl Hub {
     pub fn retry_http(&self, gid: u64) -> Option<Download> {
         let failed = self.ended.lock().unwrap().iter()
             .find(|e| e.gid == gid && matches!(e.phase, Phase::Failed(_))).cloned()?;
-        let req = Request { url: failed.url, dir: failed.dir.clone(), name: failed.name,
-            sha256: failed.sha256, connections: self.options.connections(), ..Default::default() };
+        let req = Request { url: failed.url.clone(), dir: failed.dir.clone(), name: failed.name,
+            sha256: failed.sha256, connections: self.options.connections(),
+            fallback_url: Some(failed.link.clone()).filter(|k| *k != failed.url), ..Default::default() };
         let download = failed.target.as_deref().map(state_of)
             .and_then(|state| Download::paused_from(&state, req.clone()).ok())
             .unwrap_or_else(|| Download::paused(req));
@@ -270,7 +361,7 @@ impl Hub {
         let mut ended = self.ended.lock().unwrap();
         let index = ended.iter().position(|e| e.gid == gid)?;
         ended.remove(index);
-        http.push(HttpJob { gid, added: None, download: download.clone(), dir: failed.dir });
+        http.push(HttpJob { gid, added: None, download: download.clone(), dir: failed.dir, link: failed.link });
         self.note_start(gid, true);
         Some(download)
     }
@@ -323,8 +414,12 @@ impl Hub {
             let _ = self.retry_http(gid);
         }
         let ok = {
-            let list = self.http.lock().unwrap();
-            list.iter().find(|j| j.gid == gid).is_some_and(|j| j.download.replace_url(url))
+            let mut list = self.http.lock().unwrap();
+            list.iter_mut().find(|j| j.gid == gid).is_some_and(|j| {
+                let ok = j.download.replace_url(url.clone());
+                if ok { j.link = url; }
+                ok
+            })
         };
         if ok {
             self.save();
@@ -341,6 +436,12 @@ pub fn default_data_dir() -> PathBuf {
 /// The user's Downloads folder.
 pub fn default_downloads() -> PathBuf {
     std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join("Downloads")
+}
+
+/// Windows' names are the same in capitals, and written with either slash.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let plain = |p: &Path| p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    plain(a) == plain(b)
 }
 
 pub fn ensure_dir(p: &Path) -> std::io::Result<()> {
