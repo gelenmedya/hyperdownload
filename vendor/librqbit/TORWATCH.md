@@ -28,3 +28,6 @@ already; storage/filesystem/ (fs.rs, opened_file.rs) reopens the file, and opens
 
 hyperdownload patch (file priorities): `ManagedTorrent::set_first_files` puts files before the others in the order pieces are
 picked (`first_files` in the shared state, `file_order` in torrent_state/live/mod.rs). The selection does not change.
+
+hyperdownload patch (trackers): `Session::reannounce` and `Session::add_trackers`; `ManagedTorrentShared::trackers` is behind a lock,
+a new announce ends the one before it (`peer_adder` in the live state), and a restored torrent gets its added trackers back.

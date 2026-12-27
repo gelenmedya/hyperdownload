@@ -1086,9 +1086,19 @@ impl Engine {
     }
 
     pub fn trackers(&self, id: usize) -> anyhow::Result<Vec<String>> {
-        let mut urls: Vec<_> = self.handle(id)?.shared().trackers.iter().map(ToString::to_string).collect();
+        let mut urls: Vec<_> = self.handle(id)?.shared().trackers.read().iter().map(ToString::to_string).collect();
         urls.sort_unstable();
         Ok(urls)
+    }
+
+    /// Asks the trackers for peers now.
+    pub fn reannounce(&self, id: usize) -> anyhow::Result<()> {
+        self.session.reannounce(&self.handle(id)?)
+    }
+
+    /// Adds trackers to a torrent (not to a private one). Returns how many were new.
+    pub async fn add_trackers(&self, id: usize, urls: &[String]) -> anyhow::Result<usize> {
+        self.session.add_trackers(&self.handle(id)?, urls).await
     }
 
     pub fn list(&self) -> Vec<TorrentView> {

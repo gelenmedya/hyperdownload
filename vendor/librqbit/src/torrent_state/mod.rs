@@ -183,7 +183,8 @@ pub struct ManagedTorrentShared {
     pub id: TorrentId,
     pub info_hash: Id20,
     pub(crate) spawner: BlockingSpawner,
-    pub trackers: HashSet<url::Url>,
+    /// (hyperdownload patch: trackers can be added while the torrent is there)
+    pub trackers: RwLock<HashSet<url::Url>>,
     /// hyperdownload patch: the files to get before the others, through pause and resume.
     pub(crate) first_files: RwLock<HashSet<usize>>,
     pub peer_id: Id20,
@@ -755,7 +756,12 @@ fn spawn_fatal_errors_receiver(
     );
 }
 
-fn spawn_peer_adder(live: &Arc<TorrentStateLive>, mut peer_rx: PeerStream) {
+pub(crate) fn spawn_peer_adder(live: &Arc<TorrentStateLive>, mut peer_rx: PeerStream) {
+    // hyperdownload patch: a new announce ends the one before it, with its trackers' timers
+    let replaced = CancellationToken::new();
+    if let Some(before) = live.peer_adder.lock().replace(replaced.clone()) {
+        before.cancel();
+    }
     live.spawn(
         debug_span!(parent: live.torrent().span.clone(), "external_peer_adder"),
         format!("[{}]external_peer_adder", live.shared.id),
@@ -769,7 +775,12 @@ fn spawn_peer_adder(live: &Arc<TorrentStateLive>, mut peer_rx: PeerStream) {
                 };
 
                 loop {
-                    match timeout(Duration::from_secs(5), peer_rx.next()).await {
+                    let next = tokio::select! {
+                        biased;
+                        _ = replaced.cancelled() => return Ok(()),
+                        next = timeout(Duration::from_secs(5), peer_rx.next()) => next,
+                    };
+                    match next {
                         Ok(Some(peer)) => {
                             trace!(?peer, "received peer");
                             let live = match live.upgrade() {

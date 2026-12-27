@@ -209,6 +209,7 @@ pub struct TorrentStateLive {
     down_speed_estimator: SpeedEstimator,
     up_speed_estimator: SpeedEstimator,
     cancellation_token: CancellationToken,
+    pub(crate) peer_adder: parking_lot::Mutex<Option<CancellationToken>>,
 
     session_stats: Arc<SessionStats>,
 
@@ -288,6 +289,7 @@ impl TorrentStateLive {
             down_speed_estimator,
             up_speed_estimator,
             cancellation_token,
+            peer_adder: Default::default(),
             have_broadcast_tx,
             session_stats,
             streams: paused.streams,

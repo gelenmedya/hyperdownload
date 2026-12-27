@@ -94,6 +94,8 @@ const METHODS: &[&str] = &[
     "hd.state",
     "hd.peers",
     "hd.trackers",
+    "hd.reannounce",
+    "hd.addTrackers",
     "hd.setFilePriorities",
     "hd.choices",
     "hd.claimChoice",
@@ -376,6 +378,17 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             Ok(json!("OK"))
         }
         // ---- HyperDownload's own
+        "hd.reannounce" | "hd.addTrackers" => {
+            let Named::Torrent(id) = hub::named(hub.canonical(param_gid(params, 0)?)) else { return Err(bad("Only a torrent has trackers.")) };
+            if method == "hd.reannounce" {
+                hub.torrent.reannounce(id).map_err(|e| bad(e.to_string()))?;
+                return Ok(json!("OK"));
+            }
+            let urls = params.get(1).and_then(Value::as_array).ok_or_else(|| bad("Expected a list of tracker addresses."))?
+                .iter().filter_map(Value::as_str).map(str::to_string).collect::<Vec<_>>();
+            let added = hub.torrent.add_trackers(id, &urls).await.map_err(|e| bad(e.to_string()))?;
+            Ok(json!({ "added": added }))
+        }
         "hd.setFilePriorities" => {
             // [[file, priority], …]: files count from 1; 0 is not downloaded, 1 normal, 2 before the others
             let pairs = params.get(1).and_then(Value::as_array).ok_or_else(|| bad("Expected a list of [file, priority]."))?;
