@@ -489,6 +489,56 @@ fn for_url(req: &Request, url: &str) -> Request {
     Request { url: url.to_string(), cookie: if same { req.cookie.clone() } else { None }, ..req.clone() }
 }
 
+/// Returns available bytes for the user on the volume holding `dir` (walks up to the nearest existing ancestor).
+#[cfg(windows)]
+fn free_space(dir: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetDiskFreeSpaceExW(
+            directory: *const u16,
+            free_bytes_available: *mut u64,
+            total_bytes: *mut u64,
+            total_free_bytes: *mut u64,
+        ) -> i32;
+    }
+    let existing = dir.ancestors().find(|p| p.exists())?;
+    let wide: Vec<u16> = existing.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut avail: u64 = 0;
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, std::ptr::null_mut(), std::ptr::null_mut()) };
+    (ok != 0).then_some(avail)
+}
+
+#[cfg(not(windows))]
+fn free_space(_dir: &Path) -> Option<u64> {
+    None
+}
+
+fn fmt_bytes(n: u64) -> String {
+    if n >= 1 << 30 {
+        format!("{:.2} GB", n as f64 / (1u64 << 30) as f64)
+    } else if n >= 1 << 20 {
+        format!("{:.1} MB", n as f64 / (1u64 << 20) as f64)
+    } else if n >= 1 << 10 {
+        format!("{} KB", n >> 10)
+    } else {
+        format!("{n} B")
+    }
+}
+
+/// Checks whether `free` bytes can cover the remaining `total - existing` bytes before creating/growing a `.hdpart` file.
+/// Unknown free space (`None`) never blocks a download.
+fn check_free_space(dir: &Path, total: u64, existing: u64, free: Option<u64>) -> Result<(), String> {
+    let needed = total.saturating_sub(existing);
+    if needed > 0
+        && let Some(avail) = free
+        && needed > avail
+    {
+        return Err(format!("not enough disk space on {} (need {}, {} available)", dir.display(), fmt_bytes(needed), fmt_bytes(avail)));
+    }
+    Ok(())
+}
+
 /// Returns the value of `key` in a URL query string without decoding it, so values like `resourcekey` stay intact.
 fn query_param<'a>(query: &'a str, key: &str) -> Option<&'a str> {
     query.split('&').find_map(|pair| {
@@ -655,6 +705,12 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
         shared.discard_part();
     }
     let target = if same { req.dir.join(&name) } else { names::free_path(&req.dir, &name, |p| p.exists() || part_of(p).exists()) };
+    if let Some(total) = probe.total {
+        let existing = if same { std::fs::metadata(part_of(&target)).map(|m| m.len()).unwrap_or(0) } else { 0 };
+        if let Err(msg) = check_free_space(&req.dir, total, existing, free_space(&req.dir)) {
+            return Phase::Failed(msg);
+        }
+    }
     let file = match OpenOptions::new().create(true).write(true).truncate(!same).open(part_of(&target)) {
         Ok(f) => Arc::new(f),
         Err(e) => return Phase::Failed(format!("{}: {e}", part_of(&target).display())),
@@ -1443,6 +1499,16 @@ mod gdrive_tests {
         assert!(matches!(err, Phase::Failed(ref msg) if msg.contains("404")), "{err:?}");
         drop(handle);
         assert_eq!(*seen.lock().unwrap(), vec!["/direct", "/orig"]);
+    }
+
+    #[test]
+    fn free_space_check_accounts_for_existing_partial_file() {
+        let dir = Path::new(r"C:\Downloads");
+        assert!(check_free_space(dir, 1000, 0, None).is_ok());
+        assert!(check_free_space(dir, 1000, 0, Some(1000)).is_ok());
+        assert!(check_free_space(dir, 1000, 600, Some(400)).is_ok());
+        let err = check_free_space(dir, 2 << 20, 512 << 10, Some(1 << 20)).unwrap_err();
+        assert!(err.contains("not enough disk space") && err.contains("1.5 MB") && err.contains("1.0 MB"), "{err}");
     }
 }
 
