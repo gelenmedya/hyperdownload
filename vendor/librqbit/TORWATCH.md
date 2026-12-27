@@ -31,3 +31,6 @@ picked (`first_files` in the shared state, `file_order` in torrent_state/live/mo
 
 hyperdownload patch (trackers): `Session::reannounce` and `Session::add_trackers`; `ManagedTorrentShared::trackers` is behind a lock,
 a new announce ends the one before it (`peer_adder` in the live state), and a restored torrent gets its added trackers back.
+
+hyperdownload patch (sequential): `ManagedTorrent::set_sequential` limits picking to the next missing pieces
+(`iter_next_queued_pieces` in chunk_tracker.rs). Picking no longer lists every queued piece for each request (piece_tracker.rs).

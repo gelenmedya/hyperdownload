@@ -235,6 +235,8 @@ pub struct Engine {
     uploads: crate::uploads::Uploads,
     /// Files to get before the others, by info hash (`priorities.json`; every value is 2, "high").
     priorities: Mutex<HashMap<String, HashMap<usize, u8>>>,
+    /// Torrents whose pieces come in order, by info hash (`sequential.json`).
+    sequential: Mutex<HashSet<String>>,
     /// `adopt_window`un ilk başarısız denemesi (zaman aşımı iletisi için).
     adopt_started: Mutex<HashMap<usize, std::time::Instant>>,
 }
@@ -412,6 +414,7 @@ impl Engine {
             user_paused: Mutex::new(load_json_set(&data_dir.join("paused.json"))),
             uploads: crate::uploads::Uploads::load(data_dir),
             priorities: Mutex::new(std::fs::read(data_dir.join("priorities.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()),
+            sequential: Mutex::new(load_json_set(&data_dir.join("sequential.json"))),
             adopt_started: Default::default(),
             held: Mutex::new(restored),
             window_errors: Default::default(),
@@ -419,7 +422,9 @@ impl Engine {
             settle_locks: Default::default(),
         });
         for h in engine.session.with_torrents(|it| it.map(|(_, h)| h.clone()).collect::<Vec<_>>()) {
-            h.set_first_files(engine.first_files(&h.info_hash().as_string()));
+            let hash = h.info_hash().as_string();
+            h.set_first_files(engine.first_files(&hash));
+            h.set_sequential(engine.is_sequential(&hash));
         }
         if window_mode {
             engine.spawn_window_maintainer();
@@ -988,6 +993,28 @@ impl Engine {
         });
     }
 
+    pub fn is_sequential(&self, hash: &str) -> bool {
+        self.sequential.lock().unwrap().contains(hash)
+    }
+
+    /// Whether a torrent's pieces come strictly in order (to watch or read a file while it downloads). Slower with few full seeds.
+    pub fn set_sequential(&self, id: usize, on: bool) -> anyhow::Result<()> {
+        let handle = self.handle(id)?;
+        self.note_sequential(&handle.info_hash().as_string(), on);
+        handle.set_sequential(on);
+        Ok(())
+    }
+
+    fn note_sequential(&self, hash: &str, on: bool) {
+        let mut all = self.sequential.lock().unwrap();
+        if !(if on { all.insert(hash.to_string()) } else { all.remove(hash) }) { return; }
+        let written = serde_json::to_vec(&*all).map_err(std::io::Error::from)
+            .and_then(|b| crate::history::write_atomic(&self.data_dir.join("sequential.json"), &b));
+        if let Err(e) = written {
+            tracing::warn!("sequential.json could not be written: {e}");
+        }
+    }
+
     fn first_files(&self, hash: &str) -> HashSet<usize> {
         self.priorities.lock().unwrap().get(hash).into_iter().flatten().filter(|(_, p)| **p == 2).map(|(file, _)| *file).collect()
     }
@@ -1415,6 +1442,7 @@ impl Engine {
             .await?;
         self.uploads.forget(&view.info_hash);
         self.change_priorities(&view.info_hash, |files| files.clear());
+        self.note_sequential(&view.info_hash, false);
         self.times.lock().unwrap().remove(&id);
 
         let mut leftover = Vec::new();

@@ -252,6 +252,9 @@ impl TorrentStateLive {
         // TODO: make it configurable
         let file_priorities = file_order(&paused.metadata.file_infos, &paused.shared.first_files.read());
 
+        let mut pieces = PieceTracker::new(paused.chunk_tracker);
+        pieces.sequential = paused.shared.sequential.load(Ordering::Relaxed);
+
         let (have_broadcast_tx, _) = tokio::sync::broadcast::channel(128);
 
         let (ratelimit_upload_tx, ratelimit_upload_rx) = tokio::sync::mpsc::unbounded_channel::<(
@@ -269,7 +272,7 @@ impl TorrentStateLive {
                 live_outgoing_peers: Default::default(),
             },
             _locked: RwLock::new(TorrentStateLocked {
-                pieces: Some(PieceTracker::new(paused.chunk_tracker)),
+                pieces: Some(pieces),
                 file_priorities,
                 fatal_errors_tx: Some(fatal_errors_tx),
                 unflushed_bitv_bytes: 0,
@@ -803,10 +806,17 @@ impl TorrentStateLive {
         Err(res)
     }
 
-    /// hyperdownload patch: takes over the shared `first_files`.
-    pub(crate) fn reorder_files(&self) {
+    /// hyperdownload patch: takes over the shared `first_files` and `sequential`.
+    pub(crate) fn take_order(&self) {
         let order = file_order(&self.metadata.file_infos, &self.shared.first_files.read());
-        self.lock_write("reorder_files").file_priorities = order;
+        let mut g = self.lock_write("take_order");
+        g.file_priorities = order;
+        if let Some(pieces) = &mut g.pieces {
+            pieces.sequential = self.shared.sequential.load(Ordering::Relaxed);
+        }
+        drop(g);
+        // a peer that had nothing to give may have now
+        self.new_pieces_notify.notify_waiters();
     }
 
     pub(crate) fn update_only_files(&self, only_files: &HashSet<usize>) -> anyhow::Result<()> {
@@ -912,8 +922,13 @@ impl TorrentStateLive {
 
             disconnect_full_peers = !self.has_active_streams_unfinished_files(locked);
         }
+        let sequential = locked.pieces.as_ref().is_some_and(|p| p.sequential);
         // prevent deadlocks, and don't hold the state while files are opened.
         drop(g);
+        if sequential {
+            // the pieces that may be picked have moved on
+            self.new_pieces_notify.notify_waiters();
+        }
         if disconnect_full_peers {
             // There is not point being connected to peers that have all the torrent, when
             // we don't need anything from them, and they don't need anything from us.
