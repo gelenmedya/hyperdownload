@@ -135,7 +135,14 @@ fn add_options(options: &Value) -> AddOptions {
         paused: flag(options, "pause"),
         preview: flag(options, "hd-preview"),
         ask: flag(options, "hd-ask"),
+        files: chosen_files(options),
     }
+}
+
+/// aria2's "select-file": "1,3". It counts files from 1.
+fn chosen_files(options: &Value) -> Option<Vec<usize>> {
+    let list = opt_str(options, "select-file")?;
+    Some(list.split(',').filter_map(|n| n.trim().parse::<usize>().ok()?.checked_sub(1)).collect())
 }
 
 fn destination(hub: &Hub, options: &Value) -> AddOptions {
@@ -335,9 +342,7 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
                 (None, Named::Adding(key)) => hub.seeding.note_pending(key, seed),
                 _ => {}
             }
-            if let (Named::Torrent(id), Some(sel)) = (hub::named(gid), opt_str(options, "select-file")) {
-                // aria2 counts files from 1
-                let files: Vec<usize> = sel.split(',').filter_map(|n| n.trim().parse::<usize>().ok()).filter(|n| *n > 0).map(|n| n - 1).collect();
+            if let (Named::Torrent(id), Some(files)) = (hub::named(gid), chosen_files(options)) {
                 hub.torrent.select_files(id, &files, true).await.map_err(|e| bad(e.to_string()))?;
             }
             Ok(json!("OK"))

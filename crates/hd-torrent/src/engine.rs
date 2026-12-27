@@ -116,6 +116,8 @@ pub struct AddOptions {
     /// A preview always waits, even for one file. It is private until Download.
     pub preview: bool,
     pub ask: bool,
+    /// The files to download, already chosen: nothing is asked or suggested. A preview still asks.
+    pub files: Option<Vec<usize>>,
 }
 
 impl Pending {
@@ -754,7 +756,11 @@ impl Engine {
         let options = || self.pending.lock().unwrap().iter().find(|p| p.key == key)
             .map(|p| p.options.clone()).context("Addition cancelled.");
         let initial = options()?;
-        let only_files = if initial.preview || initial.ask || (!initial.use_suggested && s.ask_files && files.len() > 1 && (s.ask_all_files || media::needs_choice(&files))) {
+        let named: Option<Vec<usize>> = initial.files.as_ref().map(|f| f.iter().copied().filter(|&i| i < files.len()).collect());
+        let only_files = if let Some(chosen) = named.filter(|_| !initial.preview) {
+            anyhow::ensure!(!chosen.is_empty(), "None of the chosen files are in this torrent.");
+            (chosen.len() < files.len()).then_some(chosen)
+        } else if initial.preview || initial.ask || (!initial.use_suggested && s.ask_files && files.len() > 1 && (s.ask_all_files || media::needs_choice(&files))) {
             let chosen = self.ask_choice(key, &files, suggested).await?;
             (chosen.len() < files.len()).then_some(chosen)
         } else {
