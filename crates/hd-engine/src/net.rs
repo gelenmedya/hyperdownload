@@ -176,7 +176,11 @@ pub(crate) fn total_of_content_range(v: &str) -> Option<u64> {
 }
 
 pub(crate) fn probe(agent: &ureq::Agent, req: &Request) -> Result<Probe, Fail> {
-    let resp = get(agent, &req.url, req, Some((0, None)), None)?;
+    let mut resp = get(agent, &req.url, req, Some((0, None)), None)?;
+    // (an empty file has no first byte: many servers refuse the range for it, and it could not be downloaded)
+    if resp.status().as_u16() == 416 {
+        resp = get(agent, &req.url, req, None, None)?;
+    }
     let status = resp.status().as_u16();
     if status == 429 {
         return Err(Fail::Again("HTTP 429".into()));

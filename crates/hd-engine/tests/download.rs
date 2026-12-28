@@ -510,6 +510,17 @@ fn a_link_that_only_leads_in_a_circle_is_an_error_at_once() {
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
 }
 
+#[test]
+fn an_empty_file_arrives_as_an_empty_file() {
+    let (at, _) = scripted(|head, _| match head.to_ascii_lowercase().contains("range:") {
+        true => plain("416 Range Not Satisfiable", "Content-Range: bytes */0\r\n", b""),
+        false => plain("200 OK", "", b""),
+    });
+    let p = done_path(&Download::start(Request { url: format!("{at}/none.txt"), dir: folder("empty"), ..Default::default() }));
+    assert_eq!((p.file_name().unwrap().to_str(), std::fs::metadata(&p).unwrap().len()), (Some("none.txt"), 0));
+    assert!(!part_of(&p).exists());
+}
+
 /// The session ended while the download was paused: the page that asks to sign in was saved as "s (1).bin", and called complete.
 #[test]
 fn a_page_in_the_place_of_a_file_that_was_started_is_not_saved_as_it() {
