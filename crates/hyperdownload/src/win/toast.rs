@@ -86,7 +86,7 @@ pub fn window(args: &[&str]) -> std::io::Result<()> {
 pub fn activate(action: &str) {
     if perform(action).is_none() {
         // A cleared or moved download should still leave the user somewhere useful.
-        if let Err(e) = window(&[]) { crate::console::fail(false, &format!("Could not open hyperdownload. {e}")); }
+        if let Err(e) = window(&[]) { crate::console::fail(false, &hd_i18n::tr_format!("Could not open hyperdownload. {e}", e = e)); }
     }
 }
 
@@ -117,7 +117,7 @@ fn perform(action: &str) -> Option<()> {
                 Command::new("explorer.exe").arg("/select,").arg(path).spawn().ok()?;
                 return Some(());
             }
-            if row["hdKind"] == "http" && hd_torrent::folders::by_kind(&path.to_string_lossy()) == Some("Videos")
+            if row["hdKind"] == "http" && hd_torrent::folders::by_kind(&path.to_string_lossy()) == Some(hd_i18n::tr("Videos"))
                 && let Some(rf) = host::places().rustyfiles
                 && host::call(port, &token, "aria2.getGlobalOption", vec![]).ok()?["hd-directlook"] == "true"
                 && Command::new(rf.with_file_name("directlook.exe")).arg("--look").arg(&path).spawn().is_ok() {

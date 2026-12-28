@@ -1,5 +1,11 @@
 "use strict";
 
+// The engine supplies the OS display language, independently of WebView preferences.
+const UI_LANGUAGE = window.HD_I18N?.language || "en";
+const tr = message => window.HD_I18N?.messages[message] || message;
+const tf = (message, values) => tr(message).replace(/\{(\w+)\}/g, (match, key) => String(values[key] ?? match));
+document.documentElement.lang = UI_LANGUAGE;
+
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -11,7 +17,7 @@ const gid = query.get("gid");
 const fileNumber = Number(query.get("file"));
 const native = command => window.ipc?.postMessage(command);
 const mediaUrl = path => path + (path.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(token);
-let STATE, player, language = "en";
+let STATE, player, language = UI_LANGUAGE;
 let pendingSubtitle = Number(query.get("subtitle"));
 let writes = Promise.resolve();
 
@@ -24,7 +30,7 @@ async function api(path, {body, timeout = 6000, raw = false} = {}) {
     init.body = raw ? body : JSON.stringify(body);
   }
   const response = await fetch(path, init);
-  if (!response.ok) throw new Error(response.status === 404 ? "The file is no longer available." : "The engine did not respond. Try again.");
+  if (!response.ok) throw new Error(response.status === 404 ? tr("The file is no longer available.") : tr("The engine did not respond. Try again."));
   if (response.status === 204) return null;
   return response.headers.get("Content-Type")?.includes("application/json") ? response.json() : response.text();
 }
@@ -34,7 +40,7 @@ const storage = {
   set(key, value) {
     STATE.preferences[key] = value;
     writes = writes.then(() => api("/player/preferences", {body: {key, value}}))
-      .catch(() => toast({title: "Could not save preferences", id: "prefs"}));
+      .catch(() => toast({title: tr("Could not save preferences"), id: "prefs"}));
   }
 };
 
@@ -47,10 +53,10 @@ async function updateLook() {
     }
     const html = document.documentElement;
     html.dataset.theme = look.theme;
-    html.toggleAttribute("data-static", look.animations === false || look.animations === "off");
+    html.toggleAttribute("data-static", look.animations === false || look.animations === tr("off"));
     html.style.fontSize = clamp(Number(look.text_percent) || 100, 75, 200) + "%";
     html.style.fontFamily = look.font || "";
-    language = look.language || "en";
+    language = UI_LANGUAGE;
     for (const key of ["window","card","border","hover","pressed","text","text_secondary","accent","accent_text","danger","divider"]) {
       const color = look.colors[key] || (key === "accent" && look.accent);
       html.style.setProperty("--" + key, /^#[a-f0-9]{6}([a-f0-9]{2})?$/i.test(color) ? color : "");
@@ -89,24 +95,24 @@ function hydrateIcons(root = document) {
   }
 }
 
-const nf1 = new Intl.NumberFormat("en", { maximumFractionDigits: 1, minimumFractionDigits: 1 });
-const nf0 = new Intl.NumberFormat("en", { maximumFractionDigits: 0 });
+const nf1 = new Intl.NumberFormat(UI_LANGUAGE, { maximumFractionDigits: 1, minimumFractionDigits: 1 });
+const nf0 = new Intl.NumberFormat(UI_LANGUAGE, { maximumFractionDigits: 0 });
 function fmtBytes(b) {
-  if (!b || b < 1) return "0 B";
-  const u = ["B", "KB", "MB", "GB", "TB"];
+  if (!b || b < 1) return tr("0 B");
+  const u = [tr("B"), tr("KB"), tr("MB"), tr("GB"), tr("TB")];
   const i = Math.min(u.length - 1, Math.floor(Math.log(b) / Math.log(1024)));
   const v = b / 1024 ** i;
   return `${i >= 2 ? nf1.format(v) : nf0.format(v)} ${u[i]}`;
 }
-const fmtSpeed = (mbps) => `${fmtBytes((mbps || 0) * 1048576)}/s`;
+const fmtSpeed = (mbps) => `${fmtBytes((mbps || 0) * 1048576)}/${tr("s")}`;
 function fmtDur(s) {
   if (s == null || !isFinite(s)) return "–";
   s = Math.max(0, Math.round(s));
-  if (s < 60) return `${s} s`;
+  if (s < 60) return `${s} ${tr("s")}`;
   const m = Math.round(s / 60);
-  if (m < 60) return `${m} min`;
+  if (m < 60) return `${m} ${tr("min")}`;
   const h = Math.floor(m / 60);
-  return `${h} h${m % 60 ? ` ${m % 60} min` : ""}`;
+  return `${h} ${tr("h")}${m % 60 ? ` ${m % 60} ${tr("min")}` : ""}`;
 }
 function fmtClock(t) {
   if (!isFinite(t) || t < 0) t = 0;
@@ -188,7 +194,7 @@ function isAtmos(a) {
 }
 function codecLabel(a) {
   if (!a) return "";
-  const ch = a.channels ? (a.channels > 2 ? `${a.channels - 1}.1` : a.channels === 2 ? "Stereo" : "Mono") : "";
+  const ch = a.channels ? (a.channels > 2 ? `${a.channels - 1}.1` : a.channels === 2 ? tr("Stereo") : tr("Mono")) : "";
   const atmos = isAtmos(a) ? " Atmos" : "";
   return `${CODEC_NAMES[a.codec] || String(a.codec || "").toUpperCase()}${atmos}${ch ? ` ${ch}` : ""}`;
 }
@@ -205,10 +211,10 @@ function renderTags() {
   const v = probe?.video;
   const a = player.audioTrack();
   const base = {1:"HDR10", 2:"SDR", 4:"HLG"};
-  const tags = ["Original stream", v && [v.codec?.toUpperCase(), v.height && v.height + "p"].filter(Boolean).join(" · "),
-    v?.dv_profile && "Dolby Vision P" + v.dv_profile + " · " + (base[v.dv_compat] || "No base layer"),
-    v?.hdr, (v?.bits === 10 || /10le|p010|10be/.test(v?.pix_fmt)) && "10-bit",
-    a && [codecLabel(a), a.lang, mode === "compat" ? "Rust · 24-bit PCM" : "Browser"].filter(Boolean).join(" · ")];
+  const tags = [tr("Original stream"), v && [v.codec?.toUpperCase(), v.height && v.height + "p"].filter(Boolean).join(" · "),
+    v?.dv_profile && "Dolby Vision P" + v.dv_profile + " · " + (base[v.dv_compat] || tr("No base layer")),
+    v?.hdr, (v?.bits === 10 || /10le|p010|10be/.test(v?.pix_fmt)) && tr("10-bit"),
+    a && [codecLabel(a), a.lang, mode === "compat" ? tr("Rust · 24-bit PCM") : tr("Browser")].filter(Boolean).join(" · ")];
   $("#tags").innerHTML = tags.filter(Boolean).map(t => "<span>" + esc(t) + "</span>").join("");
 }
 
@@ -223,11 +229,11 @@ function seriesKey(file, torrent) {
 }
 
 function lang(name) {
-  const words = String(name || "").toLowerCase().split(/[^a-züç]+/);
+  const words = String(name || "").toLowerCase().split(/[^a-zа-яёüç]+/u);
   for (const [code, aliases] of Object.entries({
     tr:["tur","turk","türkçe","turkce","turkish"], en:["eng","english"], fr:["fra","fre","french"],
     de:["deu","ger","german"], es:["spa","spanish"], it:["ita","italian"], ja:["jpn","japanese"],
-    pt:["por","portuguese"], ru:["rus","russian"], ko:["kor","korean"], zh:["chi","zho","chinese"], ar:["ara","arabic"]
+    pt:["por","portuguese"], ru:["rus","russian","русский","русские"], ko:["kor","korean"], zh:["chi","zho","chinese"], ar:["ara","arabic"]
   })) {
     if (words.includes(code) || aliases.some(a => words.includes(a))) return code;
   }
@@ -256,20 +262,20 @@ class Player {
       <div id="tags"></div>
       <video preload="metadata" playsinline></video>
       <div class="subs-layer"><span hidden></span></div>
-      <div class="buffering" hidden>${icon("loader", "ico spin")}<span role="status"></span><button data-c="force" class="primary">Play now</button></div>
+      <div class="buffering" hidden>${icon("loader", "ico spin")}<span role="status"></span><button data-c="force" class="primary">${tr("Play now")}</button></div>
       <div class="controls" data-glass="thick">
-        <div class="seek" data-seek tabindex="0" role="slider" aria-label="Seek" aria-valuemin="0" aria-valuemax="100"><div class="rail"><div class="have" data-have></div><div class="played" data-played></div></div><span class="knob" data-knob></span><span class="tip" data-tip></span></div>
+        <div class="seek" data-seek tabindex="0" role="slider" aria-label="${tr("Seek")}" aria-valuemin="0" aria-valuemax="100"><div class="rail"><div class="have" data-have></div><div class="played" data-played></div></div><span class="knob" data-knob></span><span class="tip" data-tip></span></div>
         <div class="crow">
-          <button class="cbtn" data-c="play" aria-label="Play (Space)">${icon("play", "ico-sm")}</button>
+          <button class="cbtn" data-c="play" aria-label="${tr("Play (Space)")}">${icon("play", "ico-sm")}</button>
           <span class="time" data-time>0:00 / 0:00</span>
           <span class="cspace"></span>
           <div class="volbox">
-            <button class="cbtn" data-c="mute" aria-label="Mute (M)">${icon("volume", "ico-sm")}</button>
-            <input class="vol" type="range" min="0" max="1" step="0.02" aria-label="Volume" data-vol>
+            <button class="cbtn" data-c="mute" aria-label="${tr("Mute (M)")}">${icon("volume", "ico-sm")}</button>
+            <input class="vol" type="range" min="0" max="1" step="0.02" aria-label="${tr("Volume")}" data-vol>
           </div>
-          <button class="cbtn" data-c="subs" data-menu-anchor aria-label="Subtitles (C)">${icon("captions", "ico-sm")}</button>
-          <button class="cbtn" data-c="more" data-menu-anchor aria-label="Audio and playback options">${icon("settings", "ico-sm")}</button>
-          <button class="cbtn" data-c="fs" aria-label="Full screen (F)">${icon("maximize", "ico-sm")}</button>
+          <button class="cbtn" data-c="subs" data-menu-anchor aria-label="${tr("Subtitles (C)")}">${icon("captions", "ico-sm")}</button>
+          <button class="cbtn" data-c="more" data-menu-anchor aria-label="${tr("Audio and playback options")}">${icon("settings", "ico-sm")}</button>
+          <button class="cbtn" data-c="fs" aria-label="${tr("Full screen (F)")}">${icon("maximize", "ico-sm")}</button>
         </div>
       </div>`;
     this.video = $("video", root);
@@ -329,10 +335,10 @@ class Player {
       this.pollAtmos(this.file);
     }).catch(() => {
       this.probeFailed = true;
-      if (this.video.error) this.unsupported("This format could not be read.");
+      if (this.video.error) this.unsupported(tr("This format could not be read."));
     });
     const at = STATE.position || 0;
-    if (at > 0) toast({title: "Resuming at " + fmtClock(at), action: {label: "Start over", onClick: () => this.seek(0)}, timeout: 6000});
+    if (at > 0) toast({title: tr("Resuming at ") + fmtClock(at), action: {label: tr("Start over"), onClick: () => this.seek(0)}, timeout: 6000});
     this.seek(at, true);
     this.positionTimer = setInterval(() => { if (!this.video.paused) this.save(); }, 5000);
   }
@@ -343,7 +349,7 @@ class Player {
     const body = {file: this.file, secs: this.video.ended || d - t < 90 ? 0 : t, duration_secs: d || null,
       audio_track: this.audioTrack()?.id ?? null, subtitle_track: this.subFile != null && this.subFile >= 0 ? this.subFile : null};
     this.saving = Promise.resolve(this.saving).then(() => api(this.base + "/position", {body}))
-      .catch(() => toast({title:"Could not save position", id:"position"}));
+      .catch(() => toast({title:tr("Could not save position"), id:"position"}));
     return this.saving;
   }
 
@@ -367,33 +373,33 @@ class Player {
     this.video.pause();
     this.gate(false);
     const alt = this.torrent.files.find(f => f.idx !== this.file && f.kind === "video" && /\.(mp4|m4v|mkv|webm|mov)$/i.test(f.name));
-    this.showMsg("Can’t play this file here", reason + " Try another player to keep the original quality.", alt, hevc);
+    this.showMsg(tr("Can’t play this file here"), reason + tr(" Try another player to keep the original quality."), alt, hevc);
   }
 
   checkCompat() {
     const p = this.probe, v = p.video?.codec, a = this.audioTrack();
     if (this.item.kind === "video" && !/matroska|webm|mp4|mov/i.test(p.container || "")) {
-      return this.unsupported("Unsupported container " + String(p.container || "").toUpperCase() + ".");
+      return this.unsupported(tr("Unsupported container ") + String(p.container || "").toUpperCase() + ".");
     }
     if (v && !videoSupported(v)) {
-      return this.unsupported(v === "hevc" ? "HEVC needs the Windows HEVC Video Extensions." :
-        "Unsupported video codec " + v.toUpperCase() + ".", v === "hevc");
+      return this.unsupported(v === "hevc" ? tr("HEVC needs the Windows HEVC Video Extensions.") :
+        tr("Unsupported video codec ") + v.toUpperCase() + ".", v === "hevc");
     }
     if (p.video?.dv_profile === 5) {
-      this.showMsg("Dolby Vision profile 5", "There’s no HDR10 base layer. Colors may look wrong here. Try mpv.");
+      this.showMsg(tr("Dolby Vision profile 5"), tr("There’s no HDR10 base layer. Colors may look wrong here. Try mpv."));
     }
     if (a && !audioSupported(a.codec) && this.mode !== "compat") {
       if (this.rustCan(a)) {
-        toast({title: codecLabel(a) + " · Rust decoder", desc: "Original video with 24-bit PCM audio."});
+        toast({title: codecLabel(a) + tr(" · Rust decoder"), desc: tr("Original video with 24-bit PCM audio.")});
         this.setMode("compat");
-      } else toast({kind:"warning", title:"Unsupported audio", desc:"Try an external player for " + codecLabel(a) + "."});
+      } else toast({kind:"warning", title:tr("Unsupported audio"), desc:tr("Try an external player for ") + codecLabel(a) + "."});
     }
   }
 
   setMode(mode) {
     const track = this.audioTrack();
     if (mode === "compat" && !this.rustCan(track)) {
-      return toast({ kind: "warning", title: "The Rust decoder can’t play this track", desc: track ? codecLabel(track) : "" });
+      return toast({ kind: "warning", title: tr("The Rust decoder can’t play this track"), desc: track ? codecLabel(track) : "" });
     }
     if (mode === "compat" && !this.video.paused) this.gate(true);
     this.mode = mode;
@@ -461,7 +467,7 @@ class Player {
       rep = await api(this.base + "/buffer/" + this.file + "?" + q);
     } catch {
       if (gen === this.generation) {
-        $("#speed").textContent = "Engine offline";
+        $("#speed").textContent = tr("Engine offline");
         this.offline = true;
         this.renderBuffering();
       }
@@ -474,7 +480,7 @@ class Player {
     this.offline = false;
     this.lastRep = rep;
     const downloaded = rep.complete && rep.map?.every(n => n === 255);
-    $("#speed").textContent = downloaded ? "Downloaded" : "↓ " + fmtSpeed(rep.rate / 1048576);
+    $("#speed").textContent = downloaded ? tr("Downloaded") : "↓ " + fmtSpeed(rep.rate / 1048576);
     this.renderHave(rep.map);
     if (this.gating) {
       const audioReady = this.mode !== "compat" || this.aud.readyState >= 2 || this.aud.error;
@@ -490,7 +496,7 @@ class Player {
   release() {
     this.gate(false);
     if (this.wantPlay) this.video.play().catch(e => {
-      if (e.name !== "AbortError" && !this.video.error) toast({title:"Press Space to start playback."});
+      if (e.name !== "AbortError" && !this.video.error) toast({title:tr("Press Space to start playback.")});
     });
   }
 
@@ -506,15 +512,17 @@ class Player {
     const el = this.bufEl;
     if (!this.gating) { el.hidden = true; return; }
     const r = this.lastRep;
-    let text = "Buffering…";
+    let text = tr("Buffering…");
     if (r) {
       const percent = r.ready ? 100 : Math.floor(pct(r.ahead_secs, Math.max(0.1, r.need_secs)));
-      text = "Buffering " + percent + "%";
+      text = tr("Buffering ") + percent + "%";
       if (r.eta_secs > 2) text += " · ~" + fmtDur(r.eta_secs);
-      text += " · " + fmtSpeed(r.rate / 1048576) + " · " + r.peers + (r.peers === 1 ? " peer" : " peers");
-      if (r.ratio < 1 && !r.complete) text += "\nDownloading slower than the video’s bit rate. Buffer enlarged.";
+      text += " · " + fmtSpeed(r.rate / 1048576) + " · " + (UI_LANGUAGE === "ru"
+        ? tf("Peers: {count}", {count: r.peers})
+        : r.peers + (r.peers === 1 ? " peer" : " peers"));
+      if (r.ratio < 1 && !r.complete) text += tr("\nDownloading slower than the video’s bit rate. Buffer enlarged.");
     }
-    $("span", el).textContent = this.offline ? "Engine unavailable. Retrying…" : text;
+    $("span", el).textContent = this.offline ? tr("Engine unavailable. Retrying…") : text;
     el.hidden = false;
   }
 
@@ -550,8 +558,8 @@ class Player {
     const playing = !this.video.paused || (this.gating && this.wantPlay);
     const b = $('[data-c="play"]', this.root);
     b.innerHTML = icon(playing ? "pause" : "play", "ico-sm");
-    b.title = playing ? "Pause (Space)" : "Play (Space)";
-    b.setAttribute("aria-label", playing ? "Pause (Space)" : "Play (Space)");
+    b.title = playing ? tr("Pause (Space)") : tr("Play (Space)");
+    b.setAttribute("aria-label", playing ? tr("Pause (Space)") : tr("Play (Space)"));
   }
 
   frame = () => {
@@ -597,7 +605,7 @@ class Player {
     if (idx == null) {
       this.cues = [];
       this.subFile = null;
-      if (remember) storage.set(key, "off");
+      if (remember) storage.set(key, tr("off"));
       return;
     }
     const sub = this.subtitles().find(f => f.idx === idx);
@@ -607,15 +615,15 @@ class Player {
       if (request !== this.subRequest) return;
       this.useCues(text, idx);
       if (remember) storage.set(key, lang(sub.path));
-      toast({title: "Subtitles loaded", desc: sub.name, id: "sub", timeout: 2000});
+      toast({title: tr("Subtitles loaded"), desc: sub.name, id: "sub", timeout: 2000});
     } catch {
-      if (request === this.subRequest) toast({kind:"error", title:"Could not load subtitles", desc:sub.name});
+      if (request === this.subRequest) toast({kind:"error", title:tr("Could not load subtitles"), desc:sub.name});
     }
   }
 
   useCues(text, idx) {
     const cues = parseVtt(text);
-    if (!cues.length) throw new Error("No subtitles");
+    if (!cues.length) throw new Error(tr("No subtitles"));
     this.cues = cues;
     this.subFile = idx;
     this.subEl._t = null;
@@ -630,16 +638,16 @@ class Player {
       if (request !== this.subRequest) return;
       this.useCues(text, -1);
       this.localSubName = file.name;
-      toast({kind:"success", title:"Subtitles loaded", desc:file.name, timeout:2500});
+      toast({kind:"success", title:tr("Subtitles loaded"), desc:file.name, timeout:2500});
     } catch {
-      toast({kind:"error", title:"Could not read subtitles", desc:"Choose an SRT, VTT, ASS or SSA file up to 20 MB."});
+      toast({kind:"error", title:tr("Could not read subtitles"), desc:tr("Choose an SRT, VTT, ASS or SSA file up to 20 MB.")});
     }
   }
 
   autoSubtitle() {
     if (pendingSubtitle > 0) return this.setSubtitleFile(pendingSubtitle - 1);
     const preferred = storage.get("subtitle:" + this.series);
-    if (preferred === "off") return;
+    if (preferred === tr("off")) return;
     const ep = episode(this.item.name);
     const subs = this.subtitles().filter(f => !ep || !episode(f.path) || episode(f.path) === ep);
     subs.sort((a, b) => Number(!!episode(b.path)) - Number(!!episode(a.path)));
@@ -653,18 +661,18 @@ class Player {
     const subs = (this.torrent?.files || []).filter((f) => f.kind === "subtitle");
     const scale = storage.get("sub-scale", 1);
     openMenu(anchor, [
-      { label: "Subtitles", heading: true },
-      { label: "Off", checked: !this.cues.length, onSelect: () => this.setSubtitleFile(null) },
+      { label: tr("Subtitles"), heading: true },
+      { label: tr("Off"), checked: !this.cues.length, onSelect: () => this.setSubtitleFile(null) },
       ...subs.map((f) => ({ label: f.name, checked: this.subFile === f.idx, onSelect: () => this.setSubtitleFile(f.idx) })),
       ...(this.subFile === -1 ? [{ label: this.localSubName, checked: true }] : []),
-      { label: "Load from computer…", icon: "upload", onSelect: () => $("#sub-input").click() },
+      { label: tr("Load from computer…"), icon: "upload", onSelect: () => $("#sub-input").click() },
       "-",
-      { label: `Delay ${this.subDelay > 0 ? "+" : ""}${this.subDelay.toFixed(2)} s`, heading: true },
-      { label: "Show 0.25 s earlier", icon: "back10", keepOpen: true, onSelect: () => { this.subDelay -= 0.25; this.subsMenu(anchor); } },
-      { label: "Show 0.25 s later", icon: "fwd10", keepOpen: true, onSelect: () => { this.subDelay += 0.25; this.subsMenu(anchor); } },
+      { label: tf("Delay {value} s", {value: (this.subDelay > 0 ? "+" : "") + this.subDelay.toLocaleString(UI_LANGUAGE, {minimumFractionDigits: 2, maximumFractionDigits: 2})}), heading: true },
+      { label: tr("Show 0.25 s earlier"), icon: "back10", keepOpen: true, onSelect: () => { this.subDelay -= 0.25; this.subsMenu(anchor); } },
+      { label: tr("Show 0.25 s later"), icon: "fwd10", keepOpen: true, onSelect: () => { this.subDelay += 0.25; this.subsMenu(anchor); } },
       "-",
-      { label: "Size", heading: true },
-      ...[[0.8, "Small"], [1, "Medium"], [1.3, "Large"]].map(([v, l]) => ({ label: l, checked: scale === v, onSelect: () => { storage.set("sub-scale", v); this.root.style.setProperty("--sub-scale", v); } })),
+      { label: tr("Size"), heading: true },
+      ...[[0.8, tr("Small")], [1, tr("Medium")], [1.3, tr("Large")]].map(([v, l]) => ({ label: l, checked: scale === v, onSelect: () => { storage.set("sub-scale", v); this.root.style.setProperty("--sub-scale", v); } })),
     ], { up: true });
   }
 
@@ -673,35 +681,35 @@ class Player {
     const ps = STATE?.players || [];
     const cur = this.audioTrack();
     openMenu(anchor, [
-      { label: "Audio track", heading: true },
+      { label: tr("Audio track"), heading: true },
       ...(tracks.length ? tracks.map((a, i) => ({
-        label: [a.lang?.toUpperCase(), a.title, codecLabel(a)].filter(Boolean).join(" · ") || `Track ${i + 1}`,
-        sub: audioSupported(a.codec) ? "" : this.rustCan(a) ? "Rust" : "External",
+        label: [a.lang?.toUpperCase(), a.title, codecLabel(a)].filter(Boolean).join(" · ") || tf("Track {index}", {index: i + 1}),
+        sub: audioSupported(a.codec) ? "" : this.rustCan(a) ? "Rust" : tr("External"),
         checked: this.audio === i,
         onSelect: () => this.selectAudio(i),
-      })) : [{ label: this.probeFailed ? "Track information unavailable" : this.probe ? "No audio tracks" : "Reading tracks…", disabled: true }]),
+      })) : [{ label: this.probeFailed ? tr("Track information unavailable") : this.probe ? tr("No audio tracks") : tr("Reading tracks…"), disabled: true }]),
       "-",
-      { label: "Audio engine", heading: true },
-      { label: "Browser (default track)", checked: this.mode === "direct", disabled: cur && (!audioSupported(cur.codec) || this.audio !== Math.max(0, tracks.findIndex(a => a.default))), onSelect: () => this.setMode("direct") },
-      { label: "Rust decoder (24-bit PCM)", checked: this.mode === "compat", disabled: !this.rustCan(cur), onSelect: () => this.setMode("compat") },
+      { label: tr("Audio engine"), heading: true },
+      { label: tr("Browser (default track)"), checked: this.mode === "direct", disabled: cur && (!audioSupported(cur.codec) || this.audio !== Math.max(0, tracks.findIndex(a => a.default))), onSelect: () => this.setMode("direct") },
+      { label: tr("Rust decoder (24-bit PCM)"), checked: this.mode === "compat", disabled: !this.rustCan(cur), onSelect: () => this.setMode("compat") },
       "-",
-      { label: "Open in", heading: true },
-      ...(ps.length ? ps.map((p) => ({ label: p.name, icon: "external", onSelect: () => this.openExternal(p.id) })) : [{ label: "No external players found", disabled: true }]),
-      { label: "Audio passthrough to receiver (mpv)", checked: STATE.passthrough, onSelect: async () => {
+      { label: tr("Open in"), heading: true },
+      ...(ps.length ? ps.map((p) => ({ label: p.name, icon: "external", onSelect: () => this.openExternal(p.id) })) : [{ label: tr("No external players found"), disabled: true }]),
+      { label: tr("Audio passthrough to receiver (mpv)"), checked: STATE.passthrough, onSelect: async () => {
         try {
           const result = await api("/player/passthrough", {body: !STATE.passthrough});
           STATE.passthrough = result.passthrough;
-        } catch { toast({title:"Could not change audio passthrough"}); }
+        } catch { toast({title:tr("Could not change audio passthrough")}); }
       }},
       "-",
-      { label: "Copy stream link", onSelect: async () => {
+      { label: tr("Copy stream link"), onSelect: async () => {
         try {
           await navigator.clipboard.writeText(STATE.link);
-          toast({title:"Stream link copied", desc:"Use it on this PC while the engine is running."});
-        } catch { toast({title:"Could not copy the stream link"}); }
+          toast({title:tr("Stream link copied"), desc:tr("Use it on this PC while the engine is running.")});
+        } catch { toast({title:tr("Could not copy the stream link")}); }
       }},
-      { label: "Show in folder", onSelect: () => api("/player/" + this.tid + "/open-folder/" + this.file, {body:{}})
-        .catch(() => toast({title:"Could not open the download folder"})) },
+      { label: tr("Show in folder"), onSelect: () => api("/player/" + this.tid + "/open-folder/" + this.file, {body:{}})
+        .catch(() => toast({title:tr("Could not open the download folder")})) },
     ], { up: true });
   }
 
@@ -711,7 +719,7 @@ class Player {
     const def = Math.max(0, tracks.findIndex((x) => x.default));
     const browserOk = i === def && audioSupported(a.codec);
     if (!browserOk && !this.rustCan(a)) {
-      return toast({ kind: "warning", title: "This track needs an external player", desc: `${codecLabel(a)}` });
+      return toast({ kind: "warning", title: tr("This track needs an external player"), desc: `${codecLabel(a)}` });
     }
     if (remember && a.lang) storage.set("audio:" + this.series, lang(a.lang));
     this.audio = i;
@@ -726,8 +734,8 @@ class Player {
       this.wantPlay = false;
       this.video.pause();
       this.gate(false);
-      toast({title:"External player opened", timeout:2500});
-    } catch { toast({kind:"error", title:"Could not open the external player"}); }
+      toast({title:tr("External player opened"), timeout:2500});
+    } catch { toast({kind:"error", title:tr("Could not open the external player")}); }
   }
 
   toggleFullscreen() {
@@ -748,10 +756,10 @@ class Player {
       b.onclick = action;
       box.appendChild(b);
     };
-    if (hevc) add("Get HEVC extensions", () => native("store"));
-    if (alt) add("Try " + alt.name, () => native("watch:" + (alt.idx + 1)));
-    for (const p of STATE.players) add("Open in " + p.name, () => this.openExternal(p.id));
-    add("Dismiss", () => this.hideMsg());
+    if (hevc) add(tr("Get HEVC extensions"), () => native("store"));
+    if (alt) add(tr("Try ") + alt.name, () => native("watch:" + (alt.idx + 1)));
+    for (const p of STATE.players) add(tr("Open in ") + p.name, () => this.openExternal(p.id));
+    add(tr("Dismiss"), () => this.hideMsg());
     this.root.appendChild(box);
   }
 
@@ -802,10 +810,10 @@ class Player {
     v.addEventListener("error", () => {
       native("paused");
       this.aud.pause();
-      if (!this.probe || !this.probe.video || videoSupported(this.probe.video.codec)) this.unsupported("The video stream could not be opened.");
+      if (!this.probe || !this.probe.video || videoSupported(this.probe.video.codec)) this.unsupported(tr("The video stream could not be opened."));
     });
     this.aud.addEventListener("error", () => {
-      if (this.mode === "compat" && this.aud.getAttribute("src")) toast({kind:"error", title:"Could not decode audio", desc:"Try an external player."});
+      if (this.mode === "compat" && this.aud.getAttribute("src")) toast({kind:"error", title:tr("Could not decode audio"), desc:tr("Try an external player.")});
     });
     root.style.setProperty("--sub-scale", storage.get("sub-scale", 1));
 
@@ -903,7 +911,7 @@ document.addEventListener("keydown", e => {
       const i = subs.findIndex((f) => f.idx === player.subFile);
       const next = subs[i + 1];
       player.setSubtitleFile(next ? next.idx : null);
-      if (!next) toast({title:"Subtitles off", id:"sub", timeout:1800});
+      if (!next) toast({title:tr("Subtitles off"), id:"sub", timeout:1800});
     },
   };
   if (Object.hasOwn(map, k)) { e.preventDefault(); map[k](); }
@@ -918,7 +926,7 @@ function setupWindow() {
   $("header").onmousedown = e => {
     if (e.button === 0 && !e.target.closest("button")) native(e.detail === 2 ? "max" : "drag");
   };
-  for (const dir of ["n","s","e","w","ne","nw","se","sw"]) {
+  for (const dir of ["n",tr("s"),"e","w","ne","nw","se","sw"]) {
     const edge = document.createElement("div");
     edge.className = "edge " + dir;
     edge.style.cursor = dir + "-resize";
@@ -954,7 +962,7 @@ window.finish = async () => {
 
 async function openPlayer() {
   const status = $("#status");
-  status.textContent = "Opening video…";
+  status.textContent = tr("Opening video…");
   try {
     STATE = await api("/player/session/" + encodeURIComponent(gid) + "/" + fileNumber, {body:{}, timeout:90000});
     if (STATE.player && STATE.player !== "built-in") {
@@ -965,7 +973,7 @@ async function openPlayer() {
         native("close");
         return;
       } catch {
-        toast({title:"Preferred player unavailable", desc:"Using the built-in player."});
+        toast({title:tr("Preferred player unavailable"), desc:tr("Using the built-in player.")});
       }
     }
     status.hidden = true;
@@ -973,9 +981,9 @@ async function openPlayer() {
     player.load();
   } catch (e) {
     status.hidden = false;
-    status.textContent = e instanceof TypeError ? "Engine unavailable. Check the download and try again." : e.message;
+    status.textContent = e instanceof TypeError ? tr("Engine unavailable. Check the download and try again.") : e.message;
     const retry = document.createElement("button");
-    retry.textContent = "Retry";
+    retry.textContent = tr("Retry");
     retry.className = "primary";
     retry.onclick = openPlayer;
     status.appendChild(retry);

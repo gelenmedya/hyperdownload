@@ -13,8 +13,8 @@ pub enum Tab { Overview, Files, Peers, Trackers, Connections }
 impl Tab {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Overview => "Overview", Self::Files => "Files", Self::Peers => "Peers",
-            Self::Trackers => "Trackers", Self::Connections => "Connections",
+            Self::Overview => hd_i18n::tr("Overview"), Self::Files => hd_i18n::tr("Files"), Self::Peers => hd_i18n::tr("Peers"),
+            Self::Trackers => hd_i18n::tr("Trackers"), Self::Connections => hd_i18n::tr("Connections"),
         }
     }
 
@@ -87,16 +87,16 @@ fn rate(previous: Option<u64>, current: u64, elapsed: Duration) -> Option<u64> {
 }
 
 pub fn speed(value: Option<u64>) -> String {
-    value.map_or_else(|| "—".into(), |n| format!("{}/s", bytes(n)))
+    value.map_or_else(|| "—".into(), |n| hd_i18n::tr_format!("{}/s", bytes(n)))
 }
 
 pub fn age(seconds: u64) -> String {
     match seconds {
-        0..=59 => "Just now".into(),
-        60..=3599 => format!("{} min ago", seconds / 60),
-        3600..=86399 => format!("{} h ago", seconds / 3600),
-        86400..=172799 => "1 day ago".into(),
-        _ => format!("{} days ago", seconds / 86400),
+        0..=59 => hd_i18n::tr("Just now").into(),
+        60..=3599 => hd_i18n::tr_format!("{} min ago", seconds / 60),
+        3600..=86399 => hd_i18n::tr_format!("{} h ago", seconds / 3600),
+        86400..=172799 => hd_i18n::tr("1 day ago").into(),
+        _ => hd_i18n::tr_format!("{} days ago", seconds / 86400),
     }
 }
 
@@ -117,19 +117,19 @@ impl Connections {
             let Some(len) = end.checked_sub(start).filter(|n| *n > 0) else { continue };
             // For streams of unknown length the engine's end is the current write position.
             if row.total == 0 && segments.len() == 1 {
-                self.lines.push(("Open-ended stream".into(),
+                self.lines.push((hd_i18n::tr("Open-ended stream").into(),
                     format!("{} · {} · {}", row.state.label(), bytes(done), speed(Some(row.speed))), 0.));
                 continue;
             }
             let fraction = (done as f32 / len as f32).min(1.);
-            let state = if done >= len { "Finished" } else if row.state == Filter::Paused { "Paused" }
-                else if active { "Downloading" } else { "Waiting" };
+            let state = if done >= len { hd_i18n::tr("Finished") } else if row.state == Filter::Paused { hd_i18n::tr("Paused") }
+                else if active { hd_i18n::tr("Downloading") } else { hd_i18n::tr("Waiting") };
             // Splits and merges change both endpoints. Never attribute old bytes to a new range.
             self.ranges.insert((start, end), done);
             let bps = if active && done < len && row.state == Filter::Downloading {
                 rate(previous.get(&(start, end)).copied(), done, elapsed)
             } else { Some(0) };
-            self.lines.push((format!("Bytes {start}–{}", end - 1),
+            self.lines.push((hd_i18n::tr_format!("Bytes {start}–{}", end - 1, start = start),
                 format!("{state} · {:.0}% · {}", fraction * 100., speed(bps)), fraction));
         }
     }
@@ -187,16 +187,16 @@ mod tests {
         let now = Instant::now();
         let mut c = Connections::default();
         c.record(r, now);
-        assert_eq!(c.lines[0].0, "Bytes 0–99");
-        assert!(c.lines[1].1.starts_with("Finished"));
+        assert_eq!(c.lines[0].0, if hd_i18n::language() == hd_i18n::Language::Russian { "Байты 0–99" } else { "Bytes 0–99" });
+        assert!(c.lines[1].1.starts_with(if hd_i18n::language() == hd_i18n::Language::Russian { "Завершено" } else { "Finished" }));
         r.bar = Bar::Segments(vec![(0,100,60,true), (100,150,20,true)]);
         c.record(r, now + Duration::from_millis(500));
-        assert_eq!(c.lines[0].1, "Downloading · 60% · 100 B/s");
+        assert_eq!(c.lines[0].1, if hd_i18n::language() == hd_i18n::Language::Russian { "Загрузка · 60% · 100 Б/с" } else { "Downloading · 60% · 100 B/s" });
         assert!(c.lines[1].1.ends_with('—'));
         r.total = 0;
         r.bar = Bar::Segments(vec![(0,60,60,true)]);
         c.record(r, now + Duration::from_secs(1));
-        assert_eq!(c.lines[0].1, "Downloading · 60 B · 0 B/s");
+        assert_eq!(c.lines[0].1, if hd_i18n::language() == hd_i18n::Language::Russian { "Загрузка · 60 Б · 0 Б/с" } else { "Downloading · 60 B · 0 B/s" });
     }
 
     #[test]
@@ -209,8 +209,8 @@ mod tests {
         let mut peers = Peers::default();
         peers.record(vec![sample("a", 40), sample("b", 50)], now);
         peers.record(vec![sample("b", 100), sample("a", 1)], now + Duration::from_secs(1));
-        assert_eq!(peers.rows[0].rates, "↓ 50 B/s   ↑ 0 B/s");
-        assert_eq!(peers.rows[1].rates, "↓ —   ↑ 0 B/s");
+        assert_eq!(peers.rows[0].rates, if hd_i18n::language() == hd_i18n::Language::Russian { "↓ 50 Б/с   ↑ 0 Б/с" } else { "↓ 50 B/s   ↑ 0 B/s" });
+        assert_eq!(peers.rows[1].rates, if hd_i18n::language() == hd_i18n::Language::Russian { "↓ —   ↑ 0 Б/с" } else { "↓ —   ↑ 0 B/s" });
     }
 
     #[test]

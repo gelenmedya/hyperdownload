@@ -128,7 +128,7 @@ impl Downloads {
 
     fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let result = cx.prompt_for_paths(PathPromptOptions {
-            files: false, directories: true, multiple: false, prompt: Some("Select download folder".into()),
+            files: false, directories: true, multiple: false, prompt: Some(hd_i18n::tr("Select download folder").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = result.await;
@@ -139,7 +139,7 @@ impl Downloads {
                     }
                 }
                 Ok(Ok(None)) => {}
-                _ => { v.error = Some("Could not open the folder picker.".into()); cx.notify(); }
+                _ => { v.error = Some(hd_i18n::tr("Could not open the folder picker.").into()); cx.notify(); }
             });
         }).detach();
     }
@@ -153,7 +153,7 @@ impl Downloads {
             let _ = this.update(cx, |v, cx| {
                 v.busy = false;
                 v.settings.registered = status.is_ok_and(|s| s.success());
-                if !v.settings.registered { v.error = Some("Could not register hyperdownload with Windows.".into()); }
+                if !v.settings.registered { v.error = Some(hd_i18n::tr("Could not register hyperdownload with Windows.").into()); }
                 cx.notify();
             });
         }).detach();
@@ -161,6 +161,7 @@ impl Downloads {
     }
 
     fn settings_action(&mut self, (action, label, hint): Row, window: &mut Window, cx: &mut Context<Self>) {
+        let (label, hint) = (hd_i18n::tr(label), hd_i18n::tr(hint));
         if self.busy || self.dialog.is_some() { return; }
         match action {
             Edit(key) => self.edit_setting(key, label, hint, window, cx),
@@ -170,9 +171,9 @@ impl Downloads {
             Browser => {
                 let exe = self.places.rustyfiles.clone();
                 self.run_change(move |_| {
-                    let exe = exe.ok_or("Open Settings → Add-ons in rustyfiles to manage the extension.")?;
+                    let exe = exe.ok_or(hd_i18n::tr("Open Settings → Add-ons in rustyfiles to manage the extension."))?;
                     Command::new(exe).arg("--settings=addons").spawn().map(|_| ())
-                        .map_err(|e| format!("Could not open rustyfiles. {e}"))
+                        .map_err(|e| hd_i18n::tr_format!("Could not open rustyfiles. {e}", e = e))
                 }, cx);
             }
             Repository => cx.open_url("https://github.com/gelenmedya/hyperdownload"),
@@ -185,14 +186,14 @@ impl Downloads {
     fn player_choices(&self, index: usize, cx: &Context<Self>) -> Div {
         let p = self.look.palette;
         let current = self.state.options["hd-player"].as_str().unwrap_or("built-in");
-        let mut players = vec![("built-in", "Built in")];
+        let mut players = vec![("built-in", hd_i18n::tr("Built in"))];
         players.extend(self.state.players.as_array().into_iter().flatten()
             .filter_map(|v| Some((v["id"].as_str()?, v["name"].as_str()?))));
         let mut choices = h_flex().flex_wrap().gap(space::XS);
         for (i, (id, name)) in players.iter().copied().enumerate() {
             let selected = id == current;
             let value = id.to_owned();
-            choices = choices.child(button(("player", i), format!("Play in {name}"), p)
+            choices = choices.child(button(("player", i), hd_i18n::tr_format!("Play in {name}", name = name), p)
                 .when(i == 0, |d| d.track_focus(&self.settings.controls[index]))
                 .aria_selected(selected).px(space::SM).h(rems(2.))
                 .when(selected, |d| d.bg(p.selection).text_color(p.accent)
@@ -202,14 +203,15 @@ impl Downloads {
                 })));
         }
         let note = if !players.iter().any(|(id, _)| *id == current) {
-            "Preferred player unavailable. Watch will use the built-in player."
-        } else if players.len() == 1 { "No external players found." } else { "" };
+            hd_i18n::tr("Preferred player unavailable. Watch will use the built-in player.")
+        } else if players.len() == 1 { hd_i18n::tr("No external players found.") } else { "" };
         v_flex().gap(space::XS).child(choices)
             .when(!note.is_empty(), |d| d.child(ty::CAPTION.apply(div()).text_color(p.secondary).child(note)))
     }
 
     fn setting(&self, index: usize, row: Row, compact: bool, cx: &Context<Self>) -> Div {
         let (action, label, hint) = row;
+        let (label, hint) = (hd_i18n::tr(label), hd_i18n::tr(hint));
         let p = self.look.palette;
         let base = div().w_full().max_w(rems(42.)).flex_none();
         if let Heading(symbol) = action {
@@ -223,36 +225,36 @@ impl Downloads {
         let mut description = hint.to_owned();
         let mut value = String::new();
         let word = match action {
-            Folder => { value = options["dir"].as_str().unwrap_or("Downloads").to_owned(); "Choose" }
+            Folder => { value = options["dir"].as_str().unwrap_or(hd_i18n::tr("Downloads")).to_owned(); hd_i18n::tr("Choose") }
             Edit(key) => {
                 let text = options[key].as_str().unwrap_or_default();
                 value = match (key, text) {
-                    ("split", "0") => "Automatic".into(),
-                    ("seed-time", "") => "Unlimited".into(),
-                    ("seed-time", "0") => "Off".into(),
-                    ("seed-time", _) => format!("{text} min"),
-                    ("seed-ratio", "0" | "0.0") => "Unlimited".into(),
+                    ("split", "0") => hd_i18n::tr("Automatic").into(),
+                    ("seed-time", "") => hd_i18n::tr("Unlimited").into(),
+                    ("seed-time", "0") => hd_i18n::tr("Off").into(),
+                    ("seed-time", _) => hd_i18n::tr_format!("{text} min", text = text),
+                    ("seed-ratio", "0" | "0.0") => hd_i18n::tr("Unlimited").into(),
                     ("hd-subtitle-language", _) => text.to_ascii_uppercase(),
                     _ => text.to_owned(),
                 };
-                "Edit"
+                hd_i18n::tr("Edit")
             }
             Limits => {
-                let count = if state.concurrent == 0 { "Unlimited downloads".to_owned() }
-                    else { format!("{} at once", state.concurrent) };
+                let count = if state.concurrent == 0 { hd_i18n::tr("Unlimited downloads").to_owned() }
+                    else { hd_i18n::tr_format!("{} at once", state.concurrent) };
                 value = format!("{} · {count}", self.speed_summary());
-                "Edit"
+                hd_i18n::tr("Edit")
             }
             Register => {
-                if self.settings.registered { description = "Registered. Choose hyperdownload in Windows Default apps.".into(); }
-                "Register"
+                if self.settings.registered { description = hd_i18n::tr("Registered. Choose hyperdownload in Windows Default apps.").into(); }
+                hd_i18n::tr("Register")
             }
-            Browser => { description = state.browser.clone(); "Add-ons" }
+            Browser => { description = state.browser.clone(); hd_i18n::tr("Add-ons") }
             Repository => {
-                description = format!("Window {} · Engine {} · Updates through rustyfiles", env!("CARGO_PKG_VERSION"), state.version);
-                "Repository"
+                description = hd_i18n::tr_format!("Window {} · Engine {} · Updates through rustyfiles", env!("CARGO_PKG_VERSION"), state.version);
+                hd_i18n::tr("Repository")
             }
-            Licence | TorrentLicence => "Licence",
+            Licence | TorrentLicence => hd_i18n::tr("Licence"),
             _ => "",
         };
         let mut text = v_flex().min_w_0().gap(space::XXS)
@@ -277,7 +279,7 @@ impl Downloads {
                 v.save_setting(key, (!on).to_string(), cx);
             })).w(rems(4.)).border(px(2.)).when(!on, |d| d.bg(p.content).border_color(p.border))
                 .focus_visible(|s| s.border_color(p.accent))
-                .when(!self.busy, |d| d.cursor_pointer()).child(if on { "On" } else { "Off" })
+                .when(!self.busy, |d| d.cursor_pointer()).child(if on { hd_i18n::tr("On") } else { hd_i18n::tr("Off") })
         } else {
             button(("setting", index), format!("{word} · {label}"), p).px(space::SM)
                 .bg(p.content).aria_disabled(self.busy).child(word)
@@ -295,8 +297,9 @@ impl Downloads {
         let mut links = v_flex().id("sections").flex_1().min_h_0().overflow_y_scroll()
             .track_scroll(&self.settings.sections).p(space::SM).gap(space::XXS);
         for (index, &(action, label, _)) in ROWS.iter().enumerate() {
+            let label = hd_i18n::tr(label);
             let Heading(symbol) = action else { continue };
-            links = links.child(button(("jump", index), format!("Go to {label}"), p)
+            links = links.child(button(("jump", index), hd_i18n::tr_format!("Go to {label}", label = label), p)
                 .track_focus(&self.settings.controls[index]).w_full().h(rems(2.125))
                 .px(space::SM).gap(space::SM).justify_start()
                 .child(Icon::new(symbol).size(icon::MD).text_color(p.secondary)).child(label)
@@ -314,8 +317,8 @@ impl Downloads {
         let page = v_flex().flex_1().min_h_0().relative().bg(p.content)
             .child(h_flex().flex_none().px(pad).h(rems(3.25)).gap(space::MD)
                 .border_b(BORDER).border_color(p.divider)
-                .child(ty::TITLE.apply(div()).child("Settings"))
-                .when(self.busy, |d| d.child(ty::CAPTION.apply(div()).text_color(p.secondary).child("Updating…"))))
+                .child(ty::TITLE.apply(div()).child(hd_i18n::tr("Settings")))
+                .when(self.busy, |d| d.child(ty::CAPTION.apply(div()).text_color(p.secondary).child(hd_i18n::tr("Updating…")))))
             .children(self.error_banner(cx));
         if self.loading || self.offline.is_some() { return page.child(self.empty(cx)); }
         let rows = v_flex().id("settings").flex_1().min_h_0().overflow_y_scroll()

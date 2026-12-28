@@ -2,6 +2,9 @@
 
 <h1 align="center">hyperdownload</h1>
 
+The desktop interface automatically follows the system display language (Russian or English).
+See [localization](docs/localization.md) for platform behavior and translation guidance.
+
 <p align="center">
   <b>The download manager of <a href="https://github.com/gelenmedya/rustyfiles">rustyfiles</a>.</b><br>
   Many connections per file, pause and resume, torrents and magnet links, and videos you can watch before they finish.<br>

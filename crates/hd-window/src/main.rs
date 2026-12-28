@@ -126,24 +126,24 @@ fn main() {
     let args = std::env::args_os().skip(1).map(|s| s.to_string_lossy().into_owned());
     let (request, fallback) = match launch::parse(args) {
         Ok(args) => args,
-        Err(e) => return launch_error(&format!("Could not open the player. {e}")),
+        Err(e) => return launch_error(&hd_i18n::tr_format!("Could not open the player. {e}", e = e)),
     };
     let page = match request {
         #[cfg(windows)]
         Request::Watch(watch) => return player::run(places, watch, fallback),
         #[cfg(not(windows))]
-        Request::Watch(_) => return launch_error("Playback requires Windows."),
+        Request::Watch(_) => return launch_error(hd_i18n::tr("Playback requires Windows.")),
         Request::Show(page) => Some(page),
         Request::Choose(gid) => {
             if let Err(error) = add::deliver(&places.data, add::Inbox::Choose { gid }) {
-                return launch_error(&format!("Could not open the file list. {error}"));
+                return launch_error(&hd_i18n::tr_format!("Could not open the file list. {error}", error = error));
             }
             None
         }
         Request::Add(mut items) => {
             if items.is_empty() { items.push(String::new()); }
             if let Err(error) = add::deliver(&places.data, add::Inbox::Add(items)) {
-                return launch_error(&format!("Could not open the Add sheet. {error}"));
+                return launch_error(&hd_i18n::tr_format!("Could not open the Add sheet. {error}", error = error));
             }
             None
         }
@@ -151,7 +151,7 @@ fn main() {
     #[cfg(windows)]
     if already_open("window", "hyperdownload") {
         if let Some(page) = page && let Err(error) = add::deliver(&places.data, add::Inbox::Show(page)) {
-            launch_error(&format!("Could not switch pages. {error}"));
+            launch_error(&hd_i18n::tr_format!("Could not switch pages. {error}", error = error));
         }
         return;
     }

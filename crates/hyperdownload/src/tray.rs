@@ -11,7 +11,9 @@ use windows::Win32::UI::Shell::{
     NIN_SELECT, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::w;
+use windows::core::{w, PCWSTR};
+
+fn wide(text: &str) -> Vec<u16> { text.encode_utf16().chain(Some(0)).collect() }
 
 use crate::{hub::Hub, rpc, win::toast};
 
@@ -79,7 +81,7 @@ fn start(hub: Arc<Hub>) -> tokio::sync::mpsc::UnboundedSender<i32> {
                     let args: &[&str] = if id == 2 { &["--add"] } else { &[] };
                     let _ = tokio::task::spawn_blocking(move || {
                         if let Err(e) = toast::window(args) {
-                            crate::console::fail(false, &format!("Could not open hyperdownload. {e}"));
+                            crate::console::fail(false, &hd_i18n::tr_format!("Could not open hyperdownload. {e}", e = e));
                         }
                     });
                 }
@@ -111,7 +113,7 @@ fn start(hub: Arc<Hub>) -> tokio::sync::mpsc::UnboundedSender<i32> {
 
 fn confirm_quit() -> bool {
     unsafe {
-        MessageBoxW(None, w!("Downloads are still running. Pause them and quit hyperdownload?"),
+        MessageBoxW(None, PCWSTR(wide(hd_i18n::tr("Downloads are still running. Pause them and quit hyperdownload?")).as_ptr()),
             w!("hyperdownload"), MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION | MB_SETFOREGROUND) == IDYES
     }
 }
@@ -186,8 +188,8 @@ fn refresh(hwnd: HWND) {
     data.hIcon = icon;
     let mut text = String::from("hyperdownload");
     if let Some(p) = s.percent { text.push_str(&format!(" · {p}%")); }
-    if s.paused { text.push_str(" · Paused"); }
-    if s.slow { text.push_str(" · Slow mode"); }
+    if s.paused { text.push_str(hd_i18n::tr(" · Paused")); }
+    if s.slow { text.push_str(hd_i18n::tr(" · Slow mode")); }
     for (unit, c) in data.szTip.iter_mut().zip(text.encode_utf16()) { *unit = c; }
     unsafe {
         if !VISIBLE.get() || !Shell_NotifyIconW(NIM_MODIFY, &data).as_bool() {
@@ -207,17 +209,17 @@ fn menu(hwnd: HWND) {
     let Some(s) = *CURRENT.lock().unwrap() else { return };
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
-        let _ = AppendMenuW(menu, MF_STRING, 1, w!("Open hyperdownload"));
-        let _ = AppendMenuW(menu, MF_STRING, 2, w!("Add from clipboard"));
+        let _ = AppendMenuW(menu, MF_STRING, 1, PCWSTR(wide(hd_i18n::tr("Open hyperdownload")).as_ptr()));
+        let _ = AppendMenuW(menu, MF_STRING, 2, PCWSTR(wide(hd_i18n::tr("Add from clipboard")).as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         if s.paused {
-            let _ = AppendMenuW(menu, MF_STRING, 4, w!("Resume all"));
+            let _ = AppendMenuW(menu, MF_STRING, 4, PCWSTR(wide(hd_i18n::tr("Resume all")).as_ptr()));
         } else {
-            let _ = AppendMenuW(menu, if s.busy { MF_STRING } else { MF_GRAYED }, 3, w!("Pause all"));
+            let _ = AppendMenuW(menu, if s.busy { MF_STRING } else { MF_GRAYED }, 3, PCWSTR(wide(hd_i18n::tr("Pause all")).as_ptr()));
         }
-        let _ = AppendMenuW(menu, if s.slow { MF_CHECKED } else { MF_STRING }, 5, w!("Slow mode"));
+        let _ = AppendMenuW(menu, if s.slow { MF_CHECKED } else { MF_STRING }, 5, PCWSTR(wide(hd_i18n::tr("Slow mode")).as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(menu, MF_STRING, 6, w!("Quit"));
+        let _ = AppendMenuW(menu, MF_STRING, 6, PCWSTR(wide(hd_i18n::tr("Quit")).as_ptr()));
         let mut point = POINT::default();
         let _ = GetCursorPos(&mut point);
         let _ = SetForegroundWindow(hwnd);

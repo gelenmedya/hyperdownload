@@ -39,7 +39,7 @@ pub fn rate(value: &Value) -> Result<u32, String> {
     };
     // The torrent quota clock has nanosecond resolution.
     number.parse::<u32>().ok().and_then(|n| n.checked_mul(unit)).filter(|&n| n <= 1_000_000_000)
-        .ok_or_else(|| "Enter a rate from 0 to 1,000,000,000 bytes per second.".into())
+        .ok_or_else(|| hd_i18n::tr("Enter a rate from 0 to 1,000,000,000 bytes per second.").into())
 }
 
 pub fn job_rate(options: &Value) -> Result<Option<u32>, String> {
@@ -155,7 +155,7 @@ impl Options {
         let mut next = values.clone();
         for (key, _) in SWITCHES {
             if let Some(value) = changes.get(key) {
-                next[key] = json!(boolean(value).ok_or_else(|| format!("{key} must be true or false"))?);
+                next[key] = json!(boolean(value).ok_or_else(|| hd_i18n::tr_format!("{key} must be true or false", key = key))?);
             }
         }
         for (key, _) in RATES {
@@ -163,12 +163,12 @@ impl Options {
         }
         if let Some(value) = changes.get(COUNT) {
             let count = value.as_u64().or_else(|| value.as_str()?.parse().ok()).filter(|&n| n <= 10)
-                .ok_or("Choose 1–10 downloads or 0 for unlimited.")?;
+                .ok_or(hd_i18n::tr("Choose 1–10 downloads or 0 for unlimited."))?;
             next[COUNT] = json!(count);
         }
         if let Some(value) = changes.get("dir") {
-            let dir = value.as_str().ok_or("Choose a download folder.")?;
-            if !Path::new(dir).is_absolute() || dir.contains('\0') { return Err("Choose an absolute download folder.".into()); }
+            let dir = value.as_str().ok_or(hd_i18n::tr("Choose a download folder."))?;
+            if !Path::new(dir).is_absolute() || dir.contains('\0') { return Err(hd_i18n::tr("Choose an absolute download folder.").into()); }
             next["dir"] = json!(dir);
         }
         for (key, value, low, high) in [
@@ -177,20 +177,20 @@ impl Options {
         ] {
             if let Some(value) = value {
                 let n = value.as_u64().or_else(|| value.as_str()?.parse().ok()).filter(|n| (low..=high).contains(n))
-                    .ok_or_else(|| format!("{key} needs a number from {low} to {high}."))?;
+                    .ok_or_else(|| hd_i18n::tr_format!("{key} needs a number from {low} to {high}.", key = key, low = low, high = high))?;
                 next[key] = json!(n);
             }
         }
         if let Some(value) = changes.get("hd-player") {
             match value.as_str() {
                 Some("built-in" | "mpv" | "vlc" | "mpc-hc" | "mpc-be" | "potplayer") => next["hd-player"] = value.clone(),
-                _ => return Err("Choose a supported player.".into()),
+                _ => return Err(hd_i18n::tr("Choose a supported player.").into()),
             }
         }
         if let Some(value) = changes.get("hd-subtitle-language") {
             let code = value.as_str().unwrap_or_default().trim();
             if !(2..=3).contains(&code.len()) || !code.bytes().all(|b| b.is_ascii_alphabetic()) {
-                return Err("Enter a two or three letter language code.".into());
+                return Err(hd_i18n::tr("Enter a two or three letter language code.").into());
             }
             next["hd-subtitle-language"] = json!(code.to_ascii_lowercase());
         }

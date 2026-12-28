@@ -12,8 +12,8 @@ use crate::view::{button, glyph};
 
 fn playback(file: &File, main: Option<usize>) -> Option<(&'static str, usize, Option<usize>)> {
     match file.kind.as_str() {
-        "video" | "audio" => Some(("Play", file.index, None)),
-        "subtitle" => Some(("Use as subtitles", main?, Some(file.index))),
+        "video" | "audio" => Some((hd_i18n::tr("Play"), file.index, None)),
+        "subtitle" => Some((hd_i18n::tr("Use as subtitles"), main?, Some(file.index))),
         _ => None,
     }
 }
@@ -28,7 +28,7 @@ impl Downloads {
         let gid = pane.gid.clone();
         let focus = pane.focus.clone();
         pane.launching = true;
-        pane.message = Some("Opening player…".into());
+        pane.message = Some(hd_i18n::tr("Opening player…").into());
         cx.spawn(async move |this, cx| {
             let result = cx.background_spawn(async move { client.watch(&gid, index, subtitle) }).await;
             let _ = this.update(cx, |v, cx| {
@@ -51,7 +51,7 @@ impl Downloads {
         let main = self.state.rows.iter().find(|r| r.gid == pane.gid).and_then(|r| r.main_file);
         let p = self.look.palette;
         let state = n.check();
-        let status = match state { Check::All => "Included", Check::Some => "Partly included", Check::None => "Skipped" };
+        let status = match state { Check::All => hd_i18n::tr("Included"), Check::Some => hd_i18n::tr("Partly included"), Check::None => hd_i18n::tr("Skipped") };
         let full = file.map_or_else(|| n.label.clone(), |f| f.path.clone());
         let fraction = file.map_or(0., |f| f.done as f32 / n.bytes.max(1) as f32).min(1.);
         let detail = if n.folder { format!("{status} · {}", bytes(n.bytes)) }
@@ -123,11 +123,11 @@ impl Downloads {
     pub(super) fn files(&self, pane: &Pane, window: &Window, cx: &Context<Self>) -> Div {
         let p = self.look.palette;
         let Some(tree) = &pane.tree else {
-            return div().track_focus(&pane.focus).p(space::MD).text_color(p.secondary).child("Loading files…");
+            return div().track_focus(&pane.focus).p(space::MD).text_color(p.secondary).child(hd_i18n::tr("Loading files…"));
         };
         let mut picks = ty::CAPTION.apply(h_flex()).px(space::XS).gap(space::XXS).flex_none().flex_wrap();
-        for (label, pick) in [("Suggested", Pick::Suggested), ("Only videos", Pick::Videos),
-            ("All", Pick::All), ("None", Pick::None)] {
+        for (label, pick) in [(hd_i18n::tr("Suggested"), Pick::Suggested), (hd_i18n::tr("Only videos"), Pick::Videos),
+            (hd_i18n::tr("All"), Pick::All), (hd_i18n::tr("None"), Pick::None)] {
             picks = picks.child(button(label, label, p).px(space::XS).h(rems(1.75)).child(label)
                 .on_click(cx.listener(move |v, _, _, cx| {
                     if let Some(pane) = &mut v.pane && !pane.saving && let Some(t) = &mut pane.tree {
@@ -144,11 +144,11 @@ impl Downloads {
         let enabled = !pane.saving && tree.selected > 0 && tree.changed();
         let tight = f32::from(window.viewport_size().height) < self.look.rem * 16.;
         let summary = if tight && let Some(msg) = &pane.message { msg.clone() }
-            else if tree.selected == 0 { "Choose at least one file".into() }
+            else if tree.selected == 0 { hd_i18n::tr("Choose at least one file").into() }
             else { format!("{} of {} files · {}", tree.selected, tree.len(), bytes(tree.bytes)) };
         let tall = f32::from(window.viewport_size().height) > self.look.rem * 19.;
         v_flex().min_h_0().flex_1().child(picks)
-            .child(v_flex().id("detail-files").role(Role::List).aria_label("Files · Space to include or skip · Enter to play")
+            .child(v_flex().id("detail-files").role(Role::List).aria_label(hd_i18n::tr("Files · Space to include or skip · Enter to play"))
                 .track_focus(&pane.focus).relative().flex_1().min_h_0().overflow_hidden()
                 .child(list).child(Scrollbar::list("file-scroll", &pane.file_scroll, ScrollbarMode::Hover)))
             .child(ty::CAPTION.apply(h_flex()).flex_none().border_t(BORDER).border_color(p.divider)
@@ -157,12 +157,12 @@ impl Downloads {
                     .child(div().id("file-summary").truncate().child(summary.clone())
                         .tooltip(move |_, cx| tooltip::text(summary.clone(), cx)))
                     .when(tall, |d| d.children(self.state.disk.clone().map(|disk| div().truncate().child(disk)))))
-                .child(button("apply-files", "Apply selection · Ctrl+Enter", p).px(space::SM).h(rems(1.875))
+                .child(button("apply-files", hd_i18n::tr("Apply selection · Ctrl+Enter"), p).px(space::SM).h(rems(1.875))
                     .aria_disabled(!enabled)
                     .when_else(enabled, |d| d.bg(p.accent).text_color(p.accent_text)
                         .focus_visible(|s| s.border_color(p.text)).hover(|s| s.bg(p.accent.opacity(0.9))),
                         |d| d.text_color(p.secondary).cursor_default())
-                    .child(if pane.saving { "Saving…" } else { "Apply" })
+                    .child(if pane.saving { hd_i18n::tr("Saving…") } else { hd_i18n::tr("Apply") })
                     .on_click(cx.listener(|v, _, _, cx| v.apply_files(cx)))))
     }
 }
@@ -179,9 +179,9 @@ mod tests {
             {"index":"2","path":"a.srt","kind":"subtitle","length":"1"},
             {"index":"3","path":"b.mp3","kind":"audio","length":"4"}
         ]})).unwrap();
-        assert_eq!(playback(t.file(0).unwrap(), Some(1)), Some(("Use as subtitles", 1, Some(2))));
+        assert_eq!(playback(t.file(0).unwrap(), Some(1)), Some((if hd_i18n::language() == hd_i18n::Language::Russian { "Использовать как субтитры" } else { "Use as subtitles" }, 1, Some(2))));
         assert_eq!(playback(t.file(0).unwrap(), None), None);
-        assert_eq!(playback(t.file(1).unwrap(), Some(1)), Some(("Play", 3, None)));
-        assert_eq!(playback(t.file(2).unwrap(), Some(1)), Some(("Play", 1, None)));
+        assert_eq!(playback(t.file(1).unwrap(), Some(1)), Some((if hd_i18n::language() == hd_i18n::Language::Russian { "Воспроизвести" } else { "Play" }, 3, None)));
+        assert_eq!(playback(t.file(2).unwrap(), Some(1)), Some((if hd_i18n::language() == hd_i18n::Language::Russian { "Воспроизвести" } else { "Play" }, 1, None)));
     }
 }

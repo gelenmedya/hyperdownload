@@ -115,7 +115,7 @@ impl Downloads {
                     if v.dialog.is_none() && v.sheet.is_none() && !v.loading && v.offline.is_none()
                         && let Some(gid) = choices.pop_front() {
                         let name = v.state.rows.iter().find(|r| r.gid == gid).map(|r| r.name.clone())
-                            .unwrap_or_else(|| "Torrent".to_owned());
+                            .unwrap_or_else(|| hd_i18n::tr("Torrent").to_owned());
                         v.show_sheet(name, Some(gid), window, cx);
                     }
                 }).is_err() { break; }

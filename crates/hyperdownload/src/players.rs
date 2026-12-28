@@ -92,7 +92,7 @@ pub fn launch_player(
     let p = players()
         .iter()
         .find(|p| p.id == player_id)
-        .ok_or_else(|| anyhow::anyhow!("Player not found"))?;
+        .ok_or_else(|| anyhow::anyhow!(hd_i18n::tr("Player not found")))?;
     command(p, url, title, sub_url, passthrough).spawn()?;
     Ok(())
 }
