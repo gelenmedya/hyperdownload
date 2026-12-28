@@ -616,6 +616,29 @@ fn an_address_that_expired_is_asked_of_the_link_again() {
     assert!(seen.lock().unwrap().len() < 10);
 }
 
+/// Two that started at the same moment took the same free name: one file for both, and one of them wrong.
+#[test]
+fn downloads_that_start_together_never_share_a_file() {
+    let (at, _) = scripted(|head, _| {
+        let n: usize = head[5..].split(' ').next().unwrap().parse().unwrap();
+        plain("200 OK", "Content-Disposition: attachment; filename=\"same.bin\"\r\n", &vec![n as u8; 40_000 + n])
+    });
+    let dir = folder("together");
+    let all: Vec<_> = (0..200).map(|n| (n, Download::paused(Request { url: format!("{at}/{n}"), dir: dir.clone(), ..Default::default() }))).collect();
+    for group in all.chunks(20) {
+        group.iter().for_each(|(_, d)| d.resume());
+        group.iter().for_each(|(_, d)| { d.wait(); });
+    }
+    let mut paths: Vec<_> = all.iter().map(|(n, d)| {
+        let p = done_path(d);
+        assert!(std::fs::read(&p).unwrap() == vec![*n as u8; 40_000 + n], "{}", p.display());
+        p
+    }).collect();
+    paths.sort();
+    paths.dedup();
+    assert_eq!((paths.len(), std::fs::read_dir(&dir).unwrap().count()), (200, 200));
+}
+
 #[test]
 fn whoever_keeps_the_list_hears_when_a_download_has_its_file() {
     let s = serve(4 * MB, steady());
