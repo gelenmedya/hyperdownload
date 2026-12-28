@@ -415,6 +415,47 @@ fn a_file_changed_on_the_server_meanwhile_starts_again() {
     assert!(!part_of(&target).exists() && !state_of(&target).exists(), "the old unfinished file is gone");
 }
 
+/// A download of `name` paused with `at_least` bytes of it here.
+fn paused_part_way(s: &Server, dir: &std::path::Path, name: &str, at_least: usize) -> Download {
+    let d = Download::start(Request { url: url(s, name), dir: dir.to_path_buf(), connections: 2, ..Default::default() });
+    let started = Instant::now();
+    while d.status().done < at_least as u64 {
+        assert!(started.elapsed() < Duration::from_secs(20), "no progress");
+        thread::sleep(Duration::from_millis(20));
+    }
+    d.pause();
+    assert_eq!(d.wait().phase, Phase::Paused);
+    d
+}
+
+/// A steady server whose file can be fetched in ranges.
+fn steady() -> Rules {
+    Rules { ranges: true, etag: Mutex::new(Some("\"v1\"".into())), rate: 4 * MB as u64, ..Default::default() }
+}
+
+/// What was fetched is gone while the state still speaks of it: it ended as complete, with zeros where that had been.
+#[test]
+fn an_unfinished_file_that_is_gone_or_cut_short_is_fetched_from_the_start() {
+    let s = serve(6 * MB, steady());
+    for (case, restarted) in [("gone", false), ("gone-restart", true), ("short", false), ("short-restart", true)] {
+        let dir = folder(&format!("part-{case}"));
+        let mut d = paused_part_way(&s, &dir, "g.bin", 2 * MB);
+        let target = dir.join("g.bin");
+        if case.starts_with("gone") {
+            std::fs::remove_file(part_of(&target)).unwrap();
+        } else {
+            std::fs::OpenOptions::new().write(true).open(part_of(&target)).unwrap().set_len(1000).unwrap();
+        }
+        if restarted {
+            d = Download::paused_from(&state_of(&target), Request::default()).unwrap();
+        }
+        d.resume();
+        assert_eq!(done_path(&d), target, "{case}: it keeps its name");
+        assert!(std::fs::read(&target).unwrap() == *s.body, "{case}: the whole file");
+        assert!(!part_of(&target).exists() && !state_of(&target).exists(), "{case}");
+    }
+}
+
 #[test]
 fn a_download_without_ranges_leaves_no_unfinished_file_and_touches_no_other() {
     let s = serve(4 * MB, Rules { rate: 2 * MB as u64, ..Default::default() });
