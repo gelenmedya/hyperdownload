@@ -174,6 +174,10 @@ const GIVE_UP_AFTER: Duration = Duration::from_secs(20);
 /// ... and for this long when part of the file is here already: the address is good, so it is the network that is away (a router that
 /// starts again, a laptop between two networks).
 const RECONNECT_FOR: Duration = Duration::from_secs(10 * 60);
+/// ... and after this many tries in this time when the server answers and refuses. (Not at the first one: some refuse a connection
+/// that comes too soon after another, and one of several servers behind an address may be the odd one out.)
+const REFUSED_TRIES: u32 = 4;
+const REFUSED_FOR: Duration = Duration::from_secs(5);
 /// An answer that ended with less than this counts as a try that brought nothing: it is waited before the next. Without that a server
 /// that closes right after its answer's head was asked again thousands of times a second.
 const LITTLE: u64 = 64 * 1024;
@@ -1271,15 +1275,19 @@ fn finish(shared: &Shared, file: Arc<File>, target: &Path) -> Phase {
 }
 
 /// Whether a connection's failure ends the download: it tried often enough, and no other connection got anything for long either.
-fn gives_up(tries: u32, since_progress: Duration, has_part: bool) -> bool {
-    tries >= MAX_FRUITLESS && since_progress >= if has_part { RECONNECT_FOR } else { GIVE_UP_AFTER }
+/// A server that `answered` is not away: one that keeps refusing said "Reconnecting" for ten minutes before its error was shown.
+fn gives_up(tries: u32, since_progress: Duration, has_part: bool, answered: bool) -> bool {
+    match answered {
+        true => tries >= REFUSED_TRIES && since_progress >= REFUSED_FOR,
+        false => tries >= MAX_FRUITLESS && since_progress >= if has_part { RECONNECT_FOR } else { GIVE_UP_AFTER },
+    }
 }
 
 /// Writes down a try that brought nothing; true when the download is given up with it.
-fn failed_try(b: &mut Book, error: String, tries: u32) -> bool {
+fn failed_try(b: &mut Book, error: String, tries: u32, answered: bool) -> bool {
     b.last_error = Some(error);
     b.trying_again = true;
-    b.gave_up |= gives_up(tries, b.progress_at.elapsed(), b.done() > 0);
+    b.gave_up |= gives_up(tries, b.progress_at.elapsed(), b.done() > 0, answered);
     b.gave_up
 }
 
@@ -1369,7 +1377,7 @@ fn work(shared: &Arc<Shared>, run: u64, file: &File, agent: &ureq::Agent, initia
                         } else {
                             tries += 1;
                             b.gave_up |= matches!(f, Fail::Refused(_)) && !throttle;
-                            (false, failed_try(&mut b, f.to_string(), tries))
+                            (false, failed_try(&mut b, f.to_string(), tries, matches!(f, Fail::Refused(_) | Fail::Useless(_))))
                         }
                     };
                     release();
@@ -1455,7 +1463,7 @@ fn work(shared: &Arc<Shared>, run: u64, file: &File, agent: &ureq::Agent, initia
             Some(e) if got < LITTLE => {
                 tries += 1;
                 let Some(mut b) = shared.book_of(run) else { return };
-                Some(failed_try(&mut b, e, tries))
+                Some(failed_try(&mut b, e, tries, false))
             }
             Some(e) => {
                 tries = 0;

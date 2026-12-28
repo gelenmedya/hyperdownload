@@ -533,6 +533,43 @@ fn a_folder_deleted_while_paused_is_made_again() {
     assert!(std::fs::read(dir.join("d.bin")).unwrap() == *s.body);
 }
 
+/// The range of `body` that `head` asks for, cut off after `send` bytes (a lost connection).
+fn ranged(head: &str, body: &[u8], etag: &str, send: usize) -> Vec<u8> {
+    let head = head.to_ascii_lowercase();
+    let range = head.lines().find_map(|l| l.strip_prefix("range: bytes=")).unwrap_or("0-");
+    let (from, to) = range.trim().split_once('-').unwrap();
+    let from: usize = from.parse().unwrap();
+    let to = to.parse::<usize>().map_or(body.len(), |t| t + 1).min(body.len());
+    let mut a = format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{}/{}\r\nContent-Length: {}\r\nETag: {etag}\r\nConnection: close\r\n\r\n", to - 1, body.len(), to - from).into_bytes();
+    a.extend_from_slice(&body[from..to.min(from + send)]);
+    a
+}
+
+/// The server answers and refuses in the middle of a download: "Reconnecting" was shown for ten minutes before the error was.
+#[test]
+fn a_refusal_in_the_middle_is_shown_soon_and_keeps_what_came() {
+    let file = Arc::new(body(8 * MB));
+    for (case, says) in [("403", "403"), ("410", "410"), ("200", "may have changed")] {
+        let refusing = Arc::new(AtomicBool::new(true));
+        let (no, whole) = (refusing.clone(), file.clone());
+        let (at, _) = scripted(move |head, n| match case {
+            _ if n < 3 || !no.load(Ordering::SeqCst) => ranged(head, &whole, "\"v1\"", 512 * 1024),
+            "403" => plain("403 Forbidden", "", b""),
+            "410" => plain("410 Gone", "", b""),
+            _ => plain("200 OK", "", b"another file"),
+        });
+        let started = Instant::now();
+        let d = Download::start(Request { url: format!("{at}/f.bin"), dir: folder(&format!("refused-{case}")), connections: 2, ..Default::default() });
+        let st = d.wait();
+        assert!(matches!(st.phase, Phase::Failed(ref e) if e.contains(says)), "{case}: {:?}", st.phase);
+        assert!(started.elapsed() < Duration::from_secs(15), "{case}: {:?}", started.elapsed());
+        assert!(st.done >= 512 * 1024, "{case}: what came stays");
+        refusing.store(false, Ordering::SeqCst);
+        d.resume();
+        assert!(std::fs::read(done_path(&d)).unwrap() == *file, "{case}");
+    }
+}
+
 /// The session ended while the download was paused: the page that asks to sign in was saved as "s (1).bin", and called complete.
 #[test]
 fn a_page_in_the_place_of_a_file_that_was_started_is_not_saved_as_it() {
