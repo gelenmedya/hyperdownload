@@ -287,13 +287,16 @@ impl Hub {
         self.ended.lock().unwrap().clone()
     }
 
-    /// Forgets a download that has ended (aria2's removeDownloadResult). False when it is still going.
+    /// Forgets a download that has ended (aria2's removeDownloadResult). False when it is still going. A failed one takes its
+    /// unfinished file with it: nothing listed it any more, and it stayed on the disk for good.
     pub fn forget(&self, gid: u64) -> bool {
         let mut http = self.http.lock().unwrap();
         if let Some(i) = http.iter().position(|j| j.gid == gid) {
             if matches!(http[i].download.status().phase, Phase::Done(_) | Phase::Failed(_) | Phase::Cancelled) {
-                http.remove(i);
+                let job = http.remove(i);
                 drop(http);
+                // (does nothing to a finished one)
+                job.download.cancel();
                 self.save();
                 return true;
             }
@@ -301,11 +304,16 @@ impl Hub {
         }
         drop(http);
         let mut ended = self.ended.lock().unwrap();
-        let before = ended.len();
-        ended.retain(|e| e.gid != gid);
-        let gone = ended.len() != before;
+        let found = ended.iter().position(|e| e.gid == gid).map(|i| ended.remove(i));
         drop(ended);
-        if gone {
+        let gone = found.is_some();
+        if let Some(e) = found {
+            // (not one that a download which started since has under the same name)
+            if let (Phase::Failed(_), Some(target)) = (&e.phase, &e.target)
+                && !self.http.lock().unwrap().iter().any(|j| j.download.target().as_ref() == Some(target))
+            {
+                hd_engine::discard_unfinished(target, &e.url);
+            }
             self.save();
         }
         gone
@@ -344,7 +352,7 @@ pub fn ensure_dir(p: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::needs_writing;
+    use super::*;
 
     /// The list is written when it changed, and the first time; the same list is not written again.
     #[test]
@@ -352,5 +360,29 @@ mod tests {
         assert!(needs_writing(b"", b"[]"), "the first save of a run");
         assert!(!needs_writing(b"[]", b"[]"));
         assert!(needs_writing(b"[]", b"[{}]"));
+    }
+
+    /// A failed download of an earlier run is only listed: taken off the list, its unfinished files stayed on the disk for good.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_download_takes_its_unfinished_files_along_and_no_others() {
+        use hd_torrent::engine::{EngineConfig, StorageMode};
+        let tmp = tempfile::tempdir().unwrap();
+        let (data, down) = (tmp.path().to_path_buf(), tmp.path().join("down"));
+        std::fs::create_dir_all(&down).unwrap();
+        let engine = Engine::start(EngineConfig { data_dir: data.join("torrent"), default_download_dir: down.clone(), storage: StorageMode::Disk, listen_port: 0,
+            enable_dht: false, enable_lpd: false, enable_listen: false, enable_upnp: false }, Arc::new(|_| {})).await.unwrap();
+        let target = down.join("f.bin");
+        let link = "http://a.example/f";
+        // (the address the link led to had expired: the list names the link again)
+        for (url, from, goes) in [(link, None, true), ("http://cdn.example/f?old", Some(link), true), ("http://b.example/f", None, false)] {
+            std::fs::write(hd_engine::part_of(&target), b"x").unwrap();
+            std::fs::write(state_of(&target), serde_json::json!({ "url": url, "link": from, "name": "f.bin", "total": 1, "pieces": [{ "start": 0, "end": 1, "done": 0 }] }).to_string()).unwrap();
+            std::fs::write(data.join("jobs.json"), serde_json::json!([{ "gid": 3, "url": link, "dir": down, "target": target, "status": "error", "error": "no" }]).to_string()).unwrap();
+            let hub = Hub::new("t".into(), data.clone(), down.clone(), engine.clone());
+            assert!(hub.forget(3));
+            assert_eq!(hd_engine::part_of(&target).exists(), !goes, "{url}");
+            assert_eq!(state_of(&target).exists(), !goes, "{url}");
+        }
+        engine.shutdown().await;
     }
 }
