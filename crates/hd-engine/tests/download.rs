@@ -570,6 +570,52 @@ fn a_refusal_in_the_middle_is_shown_soon_and_keeps_what_came() {
     }
 }
 
+/// A link that leads to an address which works for some answers only, as sites do that sign their addresses.
+#[test]
+fn an_address_that_expired_is_asked_of_the_link_again() {
+    let file = Arc::new(body(8 * MB));
+    // (`uses`: how many answers an address gives before it expires)
+    let site = |uses: usize| {
+        let (whole, given, used) = (file.clone(), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let now = given.clone();
+        let (at, seen) = scripted(move |head, _| {
+            if head.starts_with("GET /link") {
+                used.store(0, Ordering::SeqCst);
+                let n = given.fetch_add(1, Ordering::SeqCst) + 1;
+                return plain("302 Found", &format!("Location: /f.bin?key={n}\r\n"), b"");
+            }
+            let good = head.contains(&format!("?key={} ", given.load(Ordering::SeqCst))) && used.fetch_add(1, Ordering::SeqCst) < uses;
+            if good { ranged(head, &whole, "\"v1\"", MB) } else { plain("403 Forbidden", "", b"") }
+        });
+        (at, now, seen)
+    };
+    // while it runs: each address is good for 1 MB or so, three answers of it
+    let (at, given, _) = site(3);
+    let d = Download::start(Request { url: format!("{at}/link"), dir: folder("expires-running"), connections: 1, ..Default::default() });
+    assert!(std::fs::read(done_path(&d)).unwrap() == *file);
+    assert!(given.load(Ordering::SeqCst) > 1);
+    // while it is paused
+    let (at, given, _) = site(1000);
+    let d = Download::paused(Request { url: format!("{at}/link"), dir: folder("expires-paused"), connections: 1, ..Default::default() });
+    d.set_limit(2 * MB as u32);
+    d.resume();
+    while d.status().done < MB as u64 {
+        thread::sleep(Duration::from_millis(20));
+    }
+    d.pause();
+    let kept = d.wait().done;
+    given.fetch_add(1, Ordering::SeqCst);
+    d.set_limit(0);
+    d.resume();
+    assert!(std::fs::read(done_path(&d)).unwrap() == *file);
+    assert!(kept >= MB as u64);
+    // an address that never works is not asked for without end
+    let (at, _, seen) = site(0);
+    let d = Download::start(Request { url: format!("{at}/link"), dir: folder("expires-always"), connections: 1, ..Default::default() });
+    assert!(matches!(d.wait().phase, Phase::Failed(ref e) if e.contains("403")), "{:?}", d.phase());
+    assert!(seen.lock().unwrap().len() < 10);
+}
+
 /// The session ended while the download was paused: the page that asks to sign in was saved as "s (1).bin", and called complete.
 #[test]
 fn a_page_in_the_place_of_a_file_that_was_started_is_not_saved_as_it() {
