@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/hd-engine", "crates/hd-torrent", "crates/hyperdownload", "crates/hd-window"]
+members = ["crates/hd-i18n", "crates/hd-engine", "crates/hd-torrent", "crates/hyperdownload", "crates/hd-window"]
 
 [workspace.package]
 version = "0.3.1"
@@ -9,6 +9,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+hd-i18n = { path = "crates/hd-i18n" }
 hd-engine = { path = "crates/hd-engine" }
 hd-torrent = { path = "crates/hd-torrent" }
 # no gzip: a download is asked for in byte ranges, and a compressed answer would break them

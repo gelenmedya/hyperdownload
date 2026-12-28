@@ -107,14 +107,14 @@ fn single(kind: Kind, row: &Value) -> String {
         first["path"].as_str().and_then(|s| s.rsplit(['/', '\\']).next()),
         first["uris"][0]["uri"].as_str().and_then(|s| s.split(['?', '#']).next()?.split_once("://")?.1
             .split_once('/')?.1.rsplit('/').next())]
-        .into_iter().flatten().find(|s| !s.is_empty()).unwrap_or("Download");
+        .into_iter().flatten().find(|s| !s.is_empty()).unwrap_or(hd_i18n::context("noun", "Download"));
     let bytes = row["totalLength"].as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
     let mut size = String::new();
     let mut value = bytes as f64;
-    for unit in ["B", "KB", "MB", "GB", "TB", "PB", "EB"] {
+    for unit in [hd_i18n::tr("B"), hd_i18n::tr("KB"), hd_i18n::tr("MB"), hd_i18n::tr("GB"), hd_i18n::tr("TB"), hd_i18n::tr("PB"), hd_i18n::tr("EB")] {
         if value < 1024. {
             if bytes > 0 {
-                size = if unit == "B" { format!(" · {bytes} B") } else { format!(" · {value:.1} {unit}") };
+                size = if unit == hd_i18n::tr("B") { hd_i18n::tr_format!(" · {bytes} B", bytes = bytes) } else { hd_i18n::decimal(format!(" · {value:.1} {unit}")) };
             }
             break;
         }
@@ -129,26 +129,26 @@ fn single(kind: Kind, row: &Value) -> String {
     let mut detail = "";
     let title = match kind {
         Kind::Choice => {
-            button("Open hyperdownload", "choose");
-            format!("Choose files for {name}")
+            button(hd_i18n::tr("Open hyperdownload"), "choose");
+            hd_i18n::tr_format!("Choose files for {name}", name = name)
         }
         Kind::Started => {
-            if video(row).is_some() { button("Watch", "watch"); }
-            button("Open hyperdownload", "window");
-            format!("Downloading {name}{size}")
+            if video(row).is_some() { button(hd_i18n::tr("Watch"), "watch"); }
+            button(hd_i18n::tr("Open hyperdownload"), "window");
+            hd_i18n::tr_format!("Downloading {name}{size}", name = name, size = size)
         }
         Kind::Finished => {
             if target(row).is_some() {
-                button("Open", "open");
-                button("Show in folder", "show");
+                button(hd_i18n::tr("Open"), "open");
+                button(hd_i18n::tr("Show in folder"), "show");
             }
-            if video(row).is_some() { button("Watch", "watch"); }
-            format!("{name} finished{size}")
+            if video(row).is_some() { button(hd_i18n::tr("Watch"), "watch"); }
+            hd_i18n::tr_format!("{name} finished{size}", name = name, size = size)
         }
         Kind::Failed => {
-            button("Retry", "retry");
+            button(hd_i18n::tr("Retry"), "retry");
             detail = row["errorMessage"].as_str().unwrap_or_default();
-            format!("{name} failed")
+            hd_i18n::tr_format!("{name} failed", name = name)
         }
     };
     xml(&title, detail, &buttons)
@@ -188,12 +188,12 @@ impl Batch {
             }).collect();
         }
         let verb = match kind {
-            Kind::Started => "started", Kind::Finished => "finished", Kind::Failed => "failed",
-            Kind::Choice => "waiting for file selection",
+            Kind::Started => hd_i18n::tr("started"), Kind::Finished => hd_i18n::tr("finished"), Kind::Failed => hd_i18n::tr("failed"),
+            Kind::Choice => hd_i18n::tr("waiting for file selection"),
         };
         vec![Toast {
             group: self.group.clone(), tag: "summary".into(),
-            body: xml(&format!("{} downloads {verb}", self.count), "", ""),
+            body: xml(&hd_i18n::tr_format!("{} downloads {verb}", self.count, verb = verb), "", ""),
             replace_group: before > 0 && before < 5, quiet: before >= 5,
         }]
     }
@@ -297,12 +297,12 @@ mod tests {
     fn start_names_the_video_and_only_offers_a_selected_main_file() {
         let mut row = film();
         let body = single(Kind::Started, &row);
-        assert!(body.contains("Downloading Film &amp; &lt;friends&gt; · 4.2 GB"));
-        assert!(body.contains("Open hyperdownload"));
+        assert!(body.contains(if hd_i18n::language() == hd_i18n::Language::Russian { "Загрузка: Film &amp; &lt;friends&gt; · 4,2 ГБ" } else { "Downloading Film &amp; &lt;friends&gt; · 4.2 GB" }));
+        assert!(body.contains(if hd_i18n::language() == hd_i18n::Language::Russian { "Открыть hyperdownload" } else { "Open hyperdownload" }));
         assert!(body.contains("arguments=\"watch:7470000000000001:"));
         assert_eq!(body.matches("<action ").count(), 2);
         row["files"][1]["selected"] = json!("false");
-        assert!(!single(Kind::Started, &row).contains("Watch"));
+        assert!(!single(Kind::Started, &row).contains(if hd_i18n::language() == hd_i18n::Language::Russian { "Смотреть" } else { "Watch" }));
         assert!(!single(Kind::Finished, &row).contains("<action "));
     }
 
@@ -310,7 +310,7 @@ mod tests {
     fn finished_actions_refer_to_a_file_or_the_torrent_folder() {
         let mut row = film();
         let body = single(Kind::Finished, &row);
-        for label in ["Open", "Show in folder", "Watch"] {
+        for label in [if hd_i18n::language() == hd_i18n::Language::Russian { "Открыть" } else { "Open" }, if hd_i18n::language() == hd_i18n::Language::Russian { "Показать в папке" } else { "Show in folder" }, if hd_i18n::language() == hd_i18n::Language::Russian { "Смотреть" } else { "Watch" }] {
             assert!(body.contains(&format!("content=\"{label}\"")));
         }
         assert_eq!(body.matches("<action ").count(), 3);
@@ -330,7 +330,7 @@ mod tests {
         let end = single(Kind::Finished, &row);
         assert_eq!(start.matches("<action ").count(), 1);
         assert_eq!(end.matches("<action ").count(), 2);
-        assert!(!end.contains("Watch") && !end.contains("secret") && !end.contains("Movies"));
+        assert!(!end.contains(if hd_i18n::language() == hd_i18n::Language::Russian { "Смотреть" } else { "Watch" }) && !end.contains("secret") && !end.contains("Movies"));
         let id = identity(&row);
         row["files"][0]["path"] = json!("another.mp4");
         assert_ne!(identity(&row), id);
@@ -340,7 +340,7 @@ mod tests {
     fn a_waiting_torrent_opens_the_chooser_without_suggesting_playback() {
         let row = json!({"gid":"6164000000000001", "bittorrent":{"info":{"name":"Album"}}});
         let body = single(Kind::Choice, &row);
-        assert!(body.contains("Choose files for Album") && body.contains("choose:6164000000000001:"));
+        assert!(body.contains(if hd_i18n::language() == hd_i18n::Language::Russian { "Выберите файлы: Album" } else { "Choose files for Album" }) && body.contains("choose:6164000000000001:"));
         assert_eq!(body.matches("<action ").count(), 1);
         assert!(!enabled(&json!({"hd-notify-started":"false"}), Kind::Choice, true));
     }
@@ -351,7 +351,7 @@ mod tests {
         row["errorMessage"] = json!("Missing \"a&b\"\u{1}");
         let body = single(Kind::Failed, &row);
         assert!(body.contains("Missing &quot;a&amp;b&quot;</text>"));
-        assert!(body.contains("content=\"Retry\""));
+        assert!(body.contains(if hd_i18n::language() == hd_i18n::Language::Russian { "content=\"Повторить\"" } else { "content=\"Retry\"" }));
         assert_eq!(body.matches("<action ").count(), 1);
     }
 
@@ -363,16 +363,16 @@ mod tests {
         let five = batch.push(now + Duration::from_secs(59), Kind::Finished, &[film()]);
         assert_eq!(five.len(), 1);
         assert!(five[0].replace_group && four.iter().all(|t| t.group == five[0].group));
-        assert!(five[0].body.contains("5 downloads finished"));
+        assert!(five[0].body.contains(if hd_i18n::language() == hd_i18n::Language::Russian { "Загрузок: 5 · завершены" } else { "5 downloads finished" }));
         assert!(!five[0].body.contains("<action "));
         let six = batch.push(now + Duration::from_secs(59), Kind::Finished, &[film()]);
         assert_eq!(six[0].tag, five[0].tag);
-        assert!(six[0].quiet && six[0].body.contains("6 downloads finished"));
+        assert!(six[0].quiet && six[0].body.contains(if hd_i18n::language() == hd_i18n::Language::Russian { "Загрузок: 6 · завершены" } else { "6 downloads finished" }));
         let next = batch.push(now + Duration::from_secs(60), Kind::Finished, &[film()]);
-        assert!(!next[0].quiet && next[0].body.contains("Watch"));
+        assert!(!next[0].quiet && next[0].body.contains(if hd_i18n::language() == hd_i18n::Language::Russian { "Смотреть" } else { "Watch" }));
         let burst = Batch::new(now).push(now, Kind::Finished, &vec![film(); 5]);
         assert_eq!(burst.len(), 1);
-        assert!(burst[0].body.contains("5 downloads finished"));
+        assert!(burst[0].body.contains(if hd_i18n::language() == hd_i18n::Language::Russian { "Загрузок: 5 · завершены" } else { "5 downloads finished" }));
     }
 
     #[test]

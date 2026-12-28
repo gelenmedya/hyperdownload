@@ -10,6 +10,7 @@ name = "hyperdownload-window"
 path = "src/main.rs"
 
 [dependencies]
+hd-i18n.workspace = true
 gpui = { version = "=0.3.0", default-features = false }
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["image", "wayland", "x11"] }
 rf-ui = { git = "https://github.com/gelenmedya/rustyfiles", rev = "988f388da64e3e588fbe7f3f10ea89c4135817a3" }

@@ -25,7 +25,7 @@ enum Start { Now, Queue, Paused }
 
 impl Start {
     fn label(self) -> &'static str {
-        match self { Self::Now => "Start now", Self::Queue => "Add to queue", Self::Paused => "Add paused" }
+        match self { Self::Now => hd_i18n::tr("Start now"), Self::Queue => hd_i18n::tr("Add to queue"), Self::Paused => hd_i18n::tr("Add paused") }
     }
 }
 
@@ -110,13 +110,13 @@ impl Sheet {
     fn new(owner: WeakEntity<Downloads>, text: String, existing: Option<String>, dir: String, limited: bool,
         window: &mut Window, cx: &mut Context<Self>) -> Self {
         let links = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).rows(3).placeholder("Paste links, one per line");
+            let mut input = InputState::new(window, cx).rows(3).placeholder(hd_i18n::tr("Paste links, one per line"));
             input.set_context_menu_enabled(false);
             input.set_value(text, window, cx);
             input
         });
         let folder = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("Download folder");
+            let mut input = InputState::new(window, cx).placeholder(hd_i18n::tr("Download folder"));
             input.set_context_menu_enabled(false);
             input.set_value(dir, window, cx);
             input
@@ -325,7 +325,7 @@ impl Sheet {
     fn browse(&self, files: bool, item: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
         let result = cx.prompt_for_paths(PathPromptOptions {
             files, directories: !files, multiple: files,
-            prompt: Some(if files { "Open torrent files" } else { "Select folder" }.into()),
+            prompt: Some(if files { hd_i18n::tr("Open torrent files") } else { hd_i18n::tr("Select folder") }.into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = result.await else { return };
@@ -423,7 +423,7 @@ impl Sheet {
                     let text = s.entries.iter().map(|e| e.line.source.as_str()).collect::<Vec<_>>().join("\n");
                     s.links.update(cx, |field, cx| field.set_value(text, window, cx));
                     s.parse(cx);
-                    s.message = Some("Review the remaining downloads and retry.".into());
+                    s.message = Some(hd_i18n::tr("Review the remaining downloads and retry.").into());
                     s.first.focus(window, cx);
                     cx.notify();
                 }

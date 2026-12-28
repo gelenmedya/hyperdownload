@@ -1,0 +1,112 @@
+{
+  "extDescription": {
+    "message": "Передаёт загрузки браузера в hyperdownload — менеджер загрузок rustyfiles: несколько соединений, пауза и возобновление.",
+    "description": "Extension description shown in the browser and add-on stores."
+  },
+  "takeOverDownloads": {
+    "message": "Перехватывать загрузки",
+    "description": "Popup checkbox label to enable or disable automatic download takeover."
+  },
+  "leaveSmallerThanMb": {
+    "message": "Оставлять браузеру файлы меньше (МБ)",
+    "description": "Popup label for the minimum file size threshold in megabytes."
+  },
+  "excludedSitesLabel": {
+    "message": "Сайты, загрузки с которых остаются в браузере (по одному в строке)",
+    "description": "Popup label above the excluded hostnames textarea."
+  },
+  "altClickHint": {
+    "message": "Удерживайте Alt при нажатии на ссылку, чтобы скачать файл в браузере.",
+    "description": "Popup hint explaining the Alt-click bypass."
+  },
+  "lastDownloadsHeading": {
+    "message": "Последние загрузки",
+    "description": "Popup heading above the recent download decisions log."
+  },
+  "nothingYet": {
+    "message": "Загрузок пока нет.",
+    "description": "Placeholder text shown when the recent downloads log is empty."
+  },
+  "stateConnected": {
+    "message": "Подключено · hyperdownload",
+    "description": "Connection status when hyperdownload responds without a version string."
+  },
+  "stateConnectedVersion": {
+    "message": "Подключено · hyperdownload $VERSION$",
+    "description": "Connection status when hyperdownload responds with its version.",
+    "placeholders": {
+      "version": {
+        "content": "$1",
+        "example": "0.2.1"
+      }
+    }
+  },
+  "stateNotConnected": {
+    "message": "Нет подключения: установите hyperdownload в rustyfiles (Настройки › Дополнения)",
+    "description": "Connection status when the native host cannot be reached."
+  },
+  "contextMenuDownload": {
+    "message": "Скачать с помощью hyperdownload",
+    "description": "Right-click context menu item on links, images, video, and audio."
+  },
+  "fallbackDownloadName": {
+    "message": "загрузка",
+    "description": "Fallback label in the log when neither filename nor hostname is known."
+  },
+  "errorNoAnswer": {
+    "message": "нет ответа",
+    "description": "Error shown when the native messaging host closes without replying."
+  },
+  "logTaken": {
+    "message": "передано в hyperdownload",
+    "description": "Log entry status when an automatic download was handed to hyperdownload."
+  },
+  "logTakenFromMenu": {
+    "message": "передано в hyperdownload (через меню)",
+    "description": "Log entry status when a download was sent via the right-click menu."
+  },
+  "logNotTakenFromMenu": {
+    "message": "не удалось передать через меню: $ERROR$",
+    "description": "Log entry status when sending from the right-click menu failed.",
+    "placeholders": {
+      "error": {
+        "content": "$1",
+        "example": "not running"
+      }
+    }
+  },
+  "logAlreadyDownloading": {
+    "message": "уже загружается (повторное нажатие на ссылку)",
+    "description": "Log entry status when a duplicate click on the same link is ignored."
+  },
+  "logLeftToBrowser": {
+    "message": "оставлено браузеру: $REASON$",
+    "description": "Log entry status when a download was left to the browser.",
+    "placeholders": {
+      "reason": {
+        "content": "$1",
+        "example": "small file"
+      }
+    }
+  },
+  "reasonAltHeld": {
+    "message": "нажата клавиша Alt",
+    "description": "Reason a download stayed in the browser because Alt was held."
+  },
+  "reasonSaveAs": {
+    "message": "выбрано «Сохранить как»",
+    "description": "Reason a download stayed in the browser because the user used Save as."
+  },
+  "reasonExcludedSite": {
+    "message": "сайт оставлен браузеру",
+    "description": "Reason a download stayed in the browser because its site is excluded."
+  },
+  "reasonFormPost": {
+    "message": "ответ на отправку формы",
+    "description": "Reason a download stayed in the browser because it responded to a POST form."
+  },
+  "reasonSmallFile": {
+    "message": "маленький файл",
+    "description": "Reason a download stayed in the browser because it is below the minimum size."
+  }
+}

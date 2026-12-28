@@ -201,6 +201,8 @@ async function runTaps(name, answer, expect, gap = 0) {
   results.push(await runTaps("a repeated tap is not sent again", () => ({ ok: true }), (got) => got.states.join() === "cancelled,cancelled" && got.adds === 1));
   results.push(await runTaps("a failed tap can be tried again", (n) => (n === 1 ? { ok: false, error: "not running" } : { ok: true }), (got) => got.states.join() === "in_progress,cancelled" && got.adds === 2, 100));
   results.push(checkLocales());
+  results.push(await run("Russian locale marks taken downloads", { holdDelay: 1, item: big, locale: "ru" }, { state: "cancelled", said: "передано в hyperdownload", taken: true }));
+  results.push(await run("Russian locale formats browser fallback reasons", { holdDelay: 1, item: small, locale: "ru" }, { state: "in_progress", said: "оставлено браузеру: маленький файл", taken: false }));
   results.push(await run("Korean locale marks taken downloads", { holdDelay: 1, item: big, locale: "ko" }, { state: "cancelled", said: "hyperdownload로 받음", taken: true }));
   results.push(await run("Korean locale formats browser fallback reasons", { holdDelay: 1, item: small, locale: "ko" }, { state: "in_progress", said: "브라우저에 맡김: 작은 파일", taken: false }));
   let failed = results.filter((r) => !r).length;

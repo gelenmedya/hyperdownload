@@ -95,7 +95,7 @@ pub fn startup(on: bool) -> Result<(), String> {
         set_startup(&Layout::real(), &exe, on)
     }
     #[cfg(not(windows))]
-    { let _ = on; Err("Start with Windows is only available on Windows.".into()) }
+    { let _ = on; Err(hd_i18n::tr("Start with Windows is only available on Windows.").into()) }
 }
 
 #[cfg(windows)]
@@ -122,11 +122,11 @@ fn set_startup(layout: &Layout, exe: &Path, on: bool) -> Result<(), String> {
     let command = startup_command(exe);
     if on {
         CURRENT_USER.create(path).and_then(|k| k.set_string("hyperdownload", &command))
-            .map_err(|e| format!("Could not enable Start with Windows. {e}"))?;
+            .map_err(|e| hd_i18n::tr_format!("Could not enable Start with Windows. {e}", e = e))?;
     } else if CURRENT_USER.open(&path).and_then(|k| k.get_string("hyperdownload"))
         .is_ok_and(|s| s.eq_ignore_ascii_case(&command)) {
         CURRENT_USER.options().read().write().open(&path).and_then(|k| k.remove_value("hyperdownload"))
-            .map_err(|e| format!("Could not disable Start with Windows. {e}"))?;
+            .map_err(|e| hd_i18n::tr_format!("Could not disable Start with Windows. {e}", e = e))?;
     }
     Ok(())
 }
@@ -176,7 +176,7 @@ pub fn register_in(layout: &Layout, exe: &Path, dir: &Path, magnet_taken: bool) 
     set(format!(r"{app}\shell\open\command"), "", &command)?;
     set(format!(r"{app}\SupportedTypes"), ".torrent", "")?;
     let torrent = format!(r"{classes}\{TORRENT_PROGID}");
-    set(torrent.clone(), "", "BitTorrent file")?;
+    set(torrent.clone(), "", hd_i18n::tr("BitTorrent file"))?;
     set(format!(r"{torrent}\DefaultIcon"), "", &icon)?;
     set(format!(r"{torrent}\shell\open\command"), "", &command)?;
     // (only added to the list: the type's own default, `.torrent`'s unnamed value, is not touched)
@@ -184,13 +184,13 @@ pub fn register_in(layout: &Layout, exe: &Path, dir: &Path, magnet_taken: bool) 
 
     // magnet: a ProgID that Settings > Default apps can offer, and the protocol itself only when nobody has it
     let magnet = format!(r"{classes}\{MAGNET_PROGID}");
-    set(magnet.clone(), "", "Magnet link")?;
+    set(magnet.clone(), "", hd_i18n::tr("Magnet link"))?;
     set(magnet.clone(), "URL Protocol", "")?;
     set(format!(r"{magnet}\DefaultIcon"), "", &icon)?;
     set(format!(r"{magnet}\shell\open\command"), "", &command)?;
     let caps = format!(r"{software}\HyperDownload\Capabilities");
     set(caps.clone(), "ApplicationName", "hyperdownload")?;
-    set(caps.clone(), "ApplicationDescription", "The download manager of rustyfiles")?;
+    set(caps.clone(), "ApplicationDescription", hd_i18n::tr("The download manager of rustyfiles"))?;
     set(format!(r"{caps}\FileAssociations"), ".torrent", TORRENT_PROGID)?;
     set(format!(r"{caps}\UrlAssociations"), "magnet", MAGNET_PROGID)?;
     let apps = CURRENT_USER.create(format!(r"{software}\RegisteredApplications")).map_err(err)?;

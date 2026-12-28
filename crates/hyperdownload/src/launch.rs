@@ -101,7 +101,7 @@ pub fn run(args: &[String], has_console: bool) -> i32 {
         Ok(true) => return 0,
         Ok(false) => {}
         Err(e) => {
-            crate::console::fail(has_console, &format!("Could not open the Add sheet. {e}"));
+            crate::console::fail(has_console, &hd_i18n::tr_format!("Could not open the Add sheet. {e}", e = e));
             return 1;
         }
     }
@@ -125,7 +125,7 @@ pub fn run(args: &[String], has_console: bool) -> i32 {
                 }
             }
             Err(e) => {
-                crate::console::fail(has_console, &format!("Not added: {e}"));
+                crate::console::fail(has_console, &hd_i18n::tr_format!("Not added: {e}", e = e));
                 code = 1;
             }
         }

@@ -19,6 +19,7 @@ pub fn routes(hub: Arc<Hub>) -> Router {
         .route("/player/", get(index))
         .route("/player/app.css", get(|| async { asset("text/css", include_str!("../../hd-window/player-web/app.css")) }))
         .route("/player/app.js", get(|| async { asset("text/javascript", include_str!("../../hd-window/player-web/app.js")) }))
+        .route("/player/i18n.js", get(player_i18n))
         .route("/player/look", get(look))
         .route("/player/preferences", post(preference))
         .route("/player/passthrough", post(passthrough))
@@ -39,13 +40,24 @@ fn asset(mime: &'static str, body: &'static str) -> impl IntoResponse {
 }
 
 async fn index(State(hub): State<Arc<Hub>>) -> impl IntoResponse {
-    let page = include_str!("../../hd-window/player-web/index.html").replace("__TOKEN__", &hub.token);
+    let mut page = include_str!("../../hd-window/player-web/index.html")
+        .replace("__TOKEN__", &hub.token).replace("__LANG__", hd_i18n::language().tag());
+    for label in ["Back to downloads", "Minimize", "Maximize or restore", "Close", "Media player", "Opening video…"] {
+        page = page.replace(label, hd_i18n::tr(label));
+    }
     ([
         ("content-type", "text/html; charset=utf-8"),
         ("cache-control", "no-store"),
         ("referrer-policy", "strict-origin"),
         ("content-security-policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'; form-action 'none'"),
     ], page)
+}
+
+async fn player_i18n() -> impl IntoResponse {
+    let messages: Value = serde_json::from_str(hd_i18n::catalog(hd_i18n::language())).expect("compiled translations");
+    let payload = json!({"language": hd_i18n::language().tag(), "messages": messages});
+    ([(header::CONTENT_TYPE, "text/javascript; charset=utf-8"), (header::CACHE_CONTROL, "no-store")],
+        format!("window.HD_I18N = {payload};"))
 }
 
 async fn look() -> R<impl IntoResponse> {

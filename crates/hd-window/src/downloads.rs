@@ -63,7 +63,7 @@ impl Downloads {
         let focus = cx.focus_handle().tab_stop(true);
         focus.focus(window, cx);
         let search = cx.new(|cx| {
-            let mut field = InputState::new(window, cx).placeholder("Search downloads");
+            let mut field = InputState::new(window, cx).placeholder(hd_i18n::tr("Search downloads"));
             field.set_context_menu_enabled(false);
             field
         });
@@ -331,18 +331,18 @@ impl Downloads {
             Remove::Finished => r.state == Filter::Finished,
         }).collect();
         if rows.is_empty() { return; }
-        let subject = if rows.len() == 1 { rows[0].name.clone() } else { format!("{} downloads", rows.len()) };
-        let mut explanation = "Completed files stay on disk.".to_string();
-        if rows.iter().any(|r| r.state == Filter::Seeding) { explanation.push_str(" Sharing will stop."); }
+        let subject = if rows.len() == 1 { rows[0].name.clone() } else { hd_i18n::tr_format!("{} downloads", rows.len()) };
+        let mut explanation = hd_i18n::tr("Completed files stay on disk.").to_string();
+        if rows.iter().any(|r| r.state == Filter::Seeding) { explanation.push_str(hd_i18n::tr(" Sharing will stop.")); }
         if rows.iter().any(|r| !r.torrent && !matches!(r.state, Filter::Finished | Filter::Failed)) {
-            explanation.push_str(" Unfinished HTTP files will be discarded.");
+            explanation.push_str(hd_i18n::tr(" Unfinished HTTP files will be discarded."));
         }
         let form = Confirmation {
             focus: cx.focus_handle().tab_stop(true), owner: cx.weak_entity(), subject, explanation,
             jobs: rows.iter().map(|r| (r.remove(), r.gid.clone())).collect(),
         };
         let owner = cx.weak_entity();
-        self.dialog = Some(Dialog::open(form, "Remove from list?", "Cancel", "Remove", ScrollbarMode::Hover,
+        self.dialog = Some(Dialog::open(form, hd_i18n::tr("Remove from list?"), hd_i18n::tr("Cancel"), hd_i18n::tr("Remove"), ScrollbarMode::Hover,
             window, cx, move |cx| {
                 let _ = owner.update(cx, |v, cx| { v.dialog = None; cx.notify(); });
             }));
@@ -523,6 +523,6 @@ impl Form for Confirmation {
     }
 
     fn submit(&self, cx: &mut App) -> std::result::Result<(), &'static str> {
-        self.owner.update(cx, |v, cx| v.change(self.jobs.clone(), cx)).map_err(|_| "The window closed.")
+        self.owner.update(cx, |v, cx| v.change(self.jobs.clone(), cx)).map_err(|_| hd_i18n::tr("The window closed."))
     }
 }

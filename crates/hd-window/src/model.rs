@@ -18,15 +18,23 @@ pub const KINDS: [Filter; 6] = [Videos, Music, Archives, Programs, Documents, Ot
 impl Filter {
     pub fn label(self) -> &'static str {
         match self {
-            All => "All", Downloading => "Downloading", Queued => "Queued", Paused => "Paused",
-            Seeding => "Seeding", Finished => "Finished", Failed => "Failed", Videos => "Videos",
-            Music => "Music", Archives => "Archives", Programs => "Programs", Documents => "Documents",
-            Other => "Other",
+            All => hd_i18n::tr("All"), Downloading => hd_i18n::tr("Downloading"), Queued => hd_i18n::tr("Queued"), Paused => hd_i18n::tr("Paused"),
+            Seeding => hd_i18n::tr("Seeding"), Finished => hd_i18n::tr("Finished"), Failed => hd_i18n::tr("Failed"), Videos => hd_i18n::tr("Videos"),
+            Music => hd_i18n::tr("Music"), Archives => hd_i18n::tr("Archives"), Programs => hd_i18n::tr("Programs"), Documents => hd_i18n::tr("Documents"),
+            Other => hd_i18n::tr("Other"),
         }
     }
 
     pub fn kind(name: &str) -> Self {
-        folders::by_kind(name).and_then(|label| KINDS.into_iter().find(|k| k.label() == label)).unwrap_or(Other)
+        // Folder names are persisted English identifiers, independent of translated UI labels.
+        match folders::by_kind(name) {
+            Some("Videos") => Videos,
+            Some("Music") => Music,
+            Some("Archives") => Archives,
+            Some("Programs") => Programs,
+            Some("Documents") => Documents,
+            _ => Other,
+        }
     }
 }
 
@@ -39,8 +47,8 @@ pub enum Sort {
 impl Sort {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Default => "Default", Self::Name => "Name", Self::Size => "Size",
-            Self::Progress => "Progress", Self::Speed => "Speed",
+            Self::Default => hd_i18n::tr("Default"), Self::Name => hd_i18n::tr("Name"), Self::Size => hd_i18n::tr("Size"),
+            Self::Progress => hd_i18n::tr("Progress"), Self::Speed => hd_i18n::tr("Speed"),
         }
     }
 }
@@ -87,9 +95,9 @@ pub struct Row {
 
 pub fn bytes(n: u64) -> String {
     let mut value = n as f64;
-    for unit in ["B", "KB", "MB", "GB", "TB", "PB", "EB"] {
+    for unit in [hd_i18n::tr("B"), hd_i18n::tr("KB"), hd_i18n::tr("MB"), hd_i18n::tr("GB"), hd_i18n::tr("TB"), hd_i18n::tr("PB"), hd_i18n::tr("EB")] {
         if value < 1024.0 {
-            return if unit == "B" { format!("{n} B") } else { format!("{value:.1} {unit}") };
+            return if unit == hd_i18n::tr("B") { hd_i18n::tr_format!("{n} B", n = n) } else { hd_i18n::decimal(format!("{value:.1} {unit}")) };
         }
         value /= 1024.;
     }
@@ -137,7 +145,7 @@ impl Row {
             leaf(path)
         };
         let name = v["hdTitle"].as_str().filter(|s| !s.is_empty()).unwrap_or(raw);
-        let name = if name.is_empty() { if torrent { "Torrent" } else { "Download" } } else { name };
+        let name = if name.is_empty() { if torrent { hd_i18n::tr("Torrent") } else { hd_i18n::context("noun", "Download") } } else { name };
         let folder = v["dir"].as_str().unwrap_or_default().to_owned();
         let search = format!("{name}\n{raw}\n{host}\n{folder}").to_lowercase();
         let kind = if torrent && num(&v["hdMainFile"]) > 0 { Videos } else { Filter::kind(raw) };
@@ -181,49 +189,54 @@ impl Row {
 
     pub fn caption(&self) -> String {
         match self.state {
-            Failed if self.error.is_empty() => return "Failed".into(),
-            Failed => return format!("Failed · {}", self.error),
-            Seeding => return format!("Seeding · {} · ratio {:.2} · {} sent", bytes(self.total),
+            Failed if self.error.is_empty() => return hd_i18n::tr("Failed").into(),
+            Failed => return hd_i18n::tr_format!("Failed · {}", self.error),
+            Seeding => return hd_i18n::tr_format!("Seeding · {} · ratio {:.2} · {} sent", bytes(self.total),
                 self.uploaded as f64 / self.done.max(1) as f64, bytes(self.uploaded)),
             Finished => {
-                let mut parts = vec![if self.deleted { "Deleted" } else { "Finished" }.to_string()];
+                let mut parts = vec![if self.deleted { hd_i18n::tr("Deleted") } else { hd_i18n::tr("Finished") }.to_string()];
                 if self.total > 0 { parts.push(bytes(self.total)); }
                 if !self.folder.is_empty() { parts.push(leaf(&self.folder).to_string()); }
                 return parts.join(" · ");
             }
-            _ if self.bar == Bar::Searching => return "Looking for peers…".into(),
-            _ if self.choice => return "Choose files".into(),
+            _ if self.bar == Bar::Searching => return hd_i18n::tr("Looking for peers…").into(),
+            _ if self.choice => return hd_i18n::tr("Choose files").into(),
             _ => {}
         }
         let mut parts = vec![self.state.label().to_owned()];
-        if let Some(i) = self.position { parts[0] = format!("Queued · #{}", i + 1); }
-        if self.limit > 0 { parts.push(format!("Limit {}/s", bytes(self.limit))); }
+        if let Some(i) = self.position { parts[0] = hd_i18n::tr_format!("Queued · #{}", i + 1); }
+        if self.limit > 0 { parts.push(hd_i18n::tr_format!("Limit {}/s", bytes(self.limit))); }
         if self.total > 0 {
             parts.push(format!("{:.0}% · {} / {}", self.fraction() * 100., bytes(self.done), bytes(self.total)));
         } else if self.done > 0 {
             parts.push(bytes(self.done));
         }
         if self.state == Downloading {
-            parts.push(format!("{}/s", bytes(self.speed)));
+            parts.push(hd_i18n::tr_format!("{}/s", bytes(self.speed)));
             if let Some(t) = self.eta {
                 parts.push(match t {
-                    0..=59 => format!("{t} s left"),
-                    60..=3599 => format!("{} min left", t / 60),
-                    _ => format!("{} h {} min left", t / 3600, t / 60 % 60),
+                    0..=59 => hd_i18n::tr_format!("{t} s left", t = t),
+                    60..=3599 => hd_i18n::tr_format!("{} min left", t / 60),
+                    _ => hd_i18n::tr_format!("{} h {} min left", t / 3600, t / 60 % 60),
                 });
             }
             let unit = if self.torrent { "peer" } else { "connection" };
-            parts.push(format!("{} {unit}{}", self.links, if self.links == 1 { "" } else { "s" }));
+            if hd_i18n::language() == hd_i18n::Language::Russian {
+                parts.push(if self.torrent { hd_i18n::tr_format!("Peers: {}", self.links) }
+                    else { hd_i18n::tr_format!("Connections: {}", self.links) });
+            } else {
+                parts.push(format!("{} {unit}{}", self.links, if self.links == 1 { "" } else { "s" }));
+            }
         }
         parts.join(" · ")
     }
 
     pub fn toggle(&self) -> Option<(&'static str, &'static str)> {
         match self.state {
-            Downloading if self.bar != Bar::Searching => Some(("Pause", "aria2.pause")),
-            Seeding => Some(("Stop sharing", "aria2.pause")),
-            Paused => Some(("Resume", "aria2.unpause")),
-            Queued if self.position.is_some() => Some(("Start now", "aria2.forceStart")),
+            Downloading if self.bar != Bar::Searching => Some((hd_i18n::tr("Pause"), "aria2.pause")),
+            Seeding => Some((hd_i18n::tr("Stop sharing"), "aria2.pause")),
+            Paused => Some((hd_i18n::tr("Resume"), "aria2.unpause")),
+            Queued if self.position.is_some() => Some((hd_i18n::tr("Start now"), "aria2.forceStart")),
             _ => None,
         }
     }
@@ -260,14 +273,14 @@ pub struct Snapshot {
 
 impl Snapshot {
     pub fn parse(v: &Value) -> Result<Self, String> {
-        let downloads = v["downloads"].as_array().ok_or("The engine returned no download list.")?;
+        let downloads = v["downloads"].as_array().ok_or(hd_i18n::tr("The engine returned no download list."))?;
         let disk = v["disk"]["free"].as_u64().map(|free| {
-            format!("{} {} free", v["disk"]["drive"].as_str().unwrap_or_default(), bytes(free))
+            hd_i18n::tr_format!("{} {} free", v["disk"]["drive"].as_str().unwrap_or_default(), bytes(free))
         });
         Ok(Self {
             options: v["options"].clone(),
             players: v["players"].clone(),
-            version: v["version"].as_str().unwrap_or("Unknown").to_owned(),
+            version: v["version"].as_str().unwrap_or(hd_i18n::tr("Unknown")).to_owned(),
             browser: String::new(),
             slow: v["options"]["hd-slow-mode"] == "true",
             concurrent: num(&v["options"]["max-concurrent-downloads"]),
@@ -314,6 +327,15 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn file_kind_filters_do_not_depend_on_translated_labels() {
+        for (name, kind) in [("movie.mkv", Videos), ("song.mp3", Music),
+            ("backup.zip", Archives), ("setup.exe", Programs), ("guide.pdf", Documents),
+            ("unknown.bin", Other)] {
+            assert_eq!(Filter::kind(name), kind);
+        }
+    }
+
+    #[test]
     fn queue_order_is_independent_of_name_and_metadata() {
         let state = Snapshot::parse(&json!({"options":{"hd-slow-mode":"true","max-concurrent-downloads":"1"},
             "downloads":[
@@ -351,7 +373,7 @@ mod tests {
             "hdKind":"http", "hdSegments":[[0,500,300,true],[500,1000,100,false]]
         })).unwrap();
         assert_eq!(r.name, "ubuntu.iso");
-        assert_eq!(r.caption(), "Downloading · 40% · 400 B / 1000 B · 100 B/s · 6 s left · 8 connections");
+        assert_eq!(r.caption(), if hd_i18n::language() == hd_i18n::Language::Russian { "Загрузка · 40% · 400 Б / 1000 Б · 100 Б/с · Осталось 6 с · Соединений: 8" } else { "Downloading · 40% · 400 B / 1000 B · 100 B/s · 6 s left · 8 connections" });
         assert_eq!(r.bar, Bar::Segments(vec![(0,500,300,true), (500,1000,100,false)]));
         assert_eq!(r.toggle().unwrap().1, "aria2.pause");
         let t = Row::parse(&json!({
@@ -361,7 +383,7 @@ mod tests {
         assert_eq!(t.name, "Film (2026)");
         assert_eq!(t.raw, "Film.2026.1080p");
         assert_eq!(t.eta, Some(40));
-        assert_eq!(t.caption(), "Paused");
+        assert_eq!(t.caption(), if hd_i18n::language() == hd_i18n::Language::Russian { "Приостановлено" } else { "Paused" });
         assert_eq!(t.bar, Bar::Map("904".into()));
         assert_eq!(t.toggle().unwrap().1, "aria2.unpause");
     }
@@ -371,19 +393,19 @@ mod tests {
         let mut v = json!({"gid":"x", "status":"waiting", "totalLength":"0", "hdKind":"torrent", "hdChoice":false});
         let r = Row::parse(&v).unwrap();
         assert_eq!(r.bar, Bar::Searching);
-        assert_eq!(r.caption(), "Looking for peers…");
+        assert_eq!(r.caption(), if hd_i18n::language() == hd_i18n::Language::Russian { "Поиск пиров…" } else { "Looking for peers…" });
         assert!(r.toggle().is_none());
         v["hdChoice"] = json!(true);
-        assert_eq!(Row::parse(&v).unwrap().caption(), "Choose files");
+        assert_eq!(Row::parse(&v).unwrap().caption(), if hd_i18n::language() == hd_i18n::Language::Russian { "Выбрать файлы" } else { "Choose files" });
         v["hdChoice"] = json!(false);
         v["hdKind"] = json!("http");
-        assert_eq!(Row::parse(&v).unwrap().caption(), "Queued");
+        assert_eq!(Row::parse(&v).unwrap().caption(), if hd_i18n::language() == hd_i18n::Language::Russian { "В очереди" } else { "Queued" });
         v["hdKind"] = json!("torrent");
         v["status"] = json!("error");
         v["errorMessage"] = json!("no peers");
         let r = Row::parse(&v).unwrap();
         assert_eq!(r.bar, Bar::None);
-        assert_eq!(r.caption(), "Failed · no peers");
+        assert_eq!(r.caption(), if hd_i18n::language() == hd_i18n::Language::Russian { "Ошибка · no peers" } else { "Failed · no peers" });
     }
 
     #[test]
@@ -391,9 +413,9 @@ mod tests {
         let r = Row::parse(&json!({"gid":"x", "status":"active", "totalLength":"140",
             "completedLength":"140", "uploadLength":"70", "hdKind":"torrent", "hdSeeding":true})).unwrap();
         assert!(r.matches(Finished) && r.matches(Seeding) && !r.matches(Downloading));
-        assert_eq!(r.caption(), "Seeding · 140 B · ratio 0.50 · 70 B sent");
+        assert_eq!(r.caption(), if hd_i18n::language() == hd_i18n::Language::Russian { "Раздача · 140 Б · рейтинг 0.50 · отправлено 70 Б" } else { "Seeding · 140 B · ratio 0.50 · 70 B sent" });
         assert_eq!(r.bar, Bar::None);
-        assert_eq!(r.toggle().unwrap().0, "Stop sharing");
+        assert_eq!(r.toggle().unwrap().0, if hd_i18n::language() == hd_i18n::Language::Russian { "Остановить раздачу" } else { "Stop sharing" });
         assert_eq!(r.remove(), "aria2.remove");
     }
 
@@ -405,7 +427,7 @@ mod tests {
             {"gid":"b", "status":"removed"}, {"gid":"c", "status":"active"}
         ], "stat":{"downloadSpeed":"20"}, "disk":{"drive":"C:", "free":1024}})).unwrap();
         assert_eq!(s.down, 20);
-        assert_eq!(s.disk.as_deref(), Some("C: 1.0 KB free"));
+        assert_eq!(s.disk.as_deref(), Some(if hd_i18n::language() == hd_i18n::Language::Russian { "C: Свободно: 1,0 КБ" } else { "C: 1.0 KB free" }));
         assert_eq!(s.visible(All, "", Sort::Default), vec![1, 0]);
         for term in ["GUIDE", "Books", "Example"] {
             assert_eq!(s.visible(Documents, term, Sort::Default), vec![0]);

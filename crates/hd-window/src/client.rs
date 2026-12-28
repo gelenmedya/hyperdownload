@@ -43,10 +43,10 @@ impl Places {
             match cmd.creation_flags(DETACHED_PROCESS | BREAKAWAY).spawn() {
                 Ok(_) => return Ok(()),
                 Err(e) if e.raw_os_error() == Some(5) => { cmd.creation_flags(DETACHED_PROCESS); }
-                Err(e) => return Err(format!("Could not start hyperdownload.exe. {e}")),
+                Err(e) => return Err(hd_i18n::tr_format!("Could not start hyperdownload.exe. {e}", e = e)),
             }
         }
-        cmd.spawn().map(|_| ()).map_err(|e| format!("Could not start hyperdownload.exe. {e}"))
+        cmd.spawn().map(|_| ()).map_err(|e| hd_i18n::tr_format!("Could not start hyperdownload.exe. {e}", e = e))
     }
 
     pub fn connect(&self) -> Result<(Client, Snapshot), String> {
@@ -73,7 +73,7 @@ impl Places {
                 started = true;
             }
             if Instant::now() >= until {
-                return Err("The engine did not respond within 15 seconds.".into());
+                return Err(hd_i18n::tr("The engine did not respond within 15 seconds.").into());
             }
             std::thread::sleep(Duration::from_millis(150));
         }
@@ -123,13 +123,13 @@ impl Client {
         let request = json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params});
         let body = self.agent.post(&format!("http://127.0.0.1:{}/jsonrpc", self.endpoint.port))
             .header("Content-Type", "application/json").send(request.to_string())
-            .map_err(|e| format!("Could not reach the engine. {e}"))?
+            .map_err(|e| hd_i18n::tr_format!("Could not reach the engine. {e}", e = e))?
             .into_body().with_config().limit(64 * 1024 * 1024).read_to_string().map_err(|e| e.to_string())?;
         let mut reply: Value = serde_json::from_str(&body).map_err(|e| e.to_string())?;
         if let Some(message) = reply["error"]["message"].as_str() {
             return Err(message.to_owned());
         }
-        reply.get_mut("result").map(Value::take).ok_or_else(|| "Invalid engine response.".into())
+        reply.get_mut("result").map(Value::take).ok_or_else(|| hd_i18n::tr("Invalid engine response.").into())
     }
 
     pub fn snapshot(&self) -> Result<Snapshot, String> {
@@ -158,12 +158,12 @@ impl Client {
         // Older installations treat any launch as a request to focus the list.
         let version = self.rpc("aria2.getVersion", vec![])?;
         if !has_player(&version) {
-            return Err("Playback isn’t available in this version.".into());
+            return Err(hd_i18n::tr("Playback isn’t available in this version.").into());
         }
         let mut player = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
         player.arg("--watch").arg(gid).arg(file.to_string());
         if let Some(index) = subtitle { player.arg("--subtitle").arg(index.to_string()); }
-        player.spawn().map(|_| ()).map_err(|e| format!("Could not open the player. {e}"))
+        player.spawn().map(|_| ()).map_err(|e| hd_i18n::tr_format!("Could not open the player. {e}", e = e))
     }
 
     pub fn change(&self, jobs: Vec<(&'static str, String)>) -> Result<(), String> {
@@ -176,14 +176,14 @@ impl Client {
 
 fn browser_status(path: &Path) -> String {
     let Some(age) = path.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()) else {
-        return "No connection yet. Open the extension in your browser to check.".into();
+        return hd_i18n::tr("No connection yet. Open the extension in your browser to check.").into();
     };
     let version = std::fs::read_to_string(path).unwrap_or_default();
     let contact = match age.as_secs() {
-        0..60 => "Connected in the last minute".to_owned(),
-        n @ 60..3600 => format!("Last connected {} min ago", n / 60),
-        n @ 3600..86400 => format!("Last connected {} h ago", n / 3600),
-        n => format!("Last connected {} d ago", n / 86400),
+        0..60 => hd_i18n::tr("Connected in the last minute").to_owned(),
+        n @ 60..3600 => hd_i18n::tr_format!("Last connected {} min ago", n / 60),
+        n @ 3600..86400 => hd_i18n::tr_format!("Last connected {} h ago", n / 3600),
+        n => hd_i18n::tr_format!("Last connected {} d ago", n / 86400),
     };
     if version.is_empty() { contact } else { format!("{contact} · v{version}") }
 }
@@ -198,9 +198,9 @@ mod tests {
         std::fs::write(&path, "0.2.2").unwrap();
         assert!(browser_status(&path).ends_with("v0.2.2"));
         std::fs::write(&path, "").unwrap();
-        assert!(browser_status(&path).starts_with("Connected"));
+        assert!(browser_status(&path).starts_with(if hd_i18n::language() == hd_i18n::Language::Russian { "Подключение" } else { "Connected" }));
         std::fs::remove_file(&path).unwrap();
-        assert!(browser_status(&path).starts_with("No connection"));
+        assert!(browser_status(&path).starts_with(if hd_i18n::language() == hd_i18n::Language::Russian { "Подключения" } else { "No connection" }));
     }
 
     #[test]

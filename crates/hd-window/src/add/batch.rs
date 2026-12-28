@@ -19,7 +19,7 @@ impl Line {
     pub fn label(&self) -> String {
         match self.kind {
             Kind::Magnet => Url::parse(&self.source).ok().and_then(|u| u.query_pairs()
-                .find(|(k, _)| k == "dn").map(|(_, v)| v.into_owned())).unwrap_or_else(|| "Magnet link".into()),
+                .find(|(k, _)| k == "dn").map(|(_, v)| v.into_owned())).unwrap_or_else(|| hd_i18n::tr("Magnet link").into()),
             Kind::Http | Kind::TorrentUrl => Url::parse(&self.source).map(|u|
                 format!("{}{}", u.host_str().unwrap_or_default(), u.path())).unwrap_or_default(),
             _ => self.source.clone(),

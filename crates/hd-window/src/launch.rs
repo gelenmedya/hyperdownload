@@ -31,14 +31,14 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<(Request, String)
             "--settings" => request = Request::Show(Page::Settings),
             "--choose" => {
                 let gid = args.next().filter(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-                    .ok_or("Missing download ID.")?;
+                    .ok_or(hd_i18n::tr("Missing download ID."))?;
                 request = Request::Choose(gid);
             }
             // Everything after --add belongs to the sheet, even a line that looks like a flag.
             "--add" => return Ok((Request::Add(args.collect()), theme)),
             "--watch" => {
-                let gid = args.next().filter(|s| !s.is_empty()).ok_or("Missing download ID.")?;
-                let file = args.next().and_then(index).ok_or("Missing file number.")?;
+                let gid = args.next().filter(|s| !s.is_empty()).ok_or(hd_i18n::tr("Missing download ID."))?;
+                let file = args.next().and_then(index).ok_or(hd_i18n::tr("Missing file number."))?;
                 request = Request::Watch(Watch { gid, file, subtitle: None });
             }
             "--subtitle" => subtitle = args.next().and_then(index),

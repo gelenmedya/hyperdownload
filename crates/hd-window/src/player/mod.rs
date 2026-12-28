@@ -33,15 +33,15 @@ fn resolve(places: &Places, watch: Watch) -> Result<Option<Launch>, String> {
     let row = loop {
         let row = client.rpc("aria2.tellStatus", vec![json!(gid)])?;
         if row["status"] != "waiting" { break row; }
-        if start.elapsed() > Duration::from_secs(30) { return Err("The file list is still pending. Try Watch again.".into()); }
+        if start.elapsed() > Duration::from_secs(30) { return Err(hd_i18n::tr("The file list is still pending. Try Watch again.").into()); }
         std::thread::sleep(Duration::from_millis(250));
     };
     let hash = row["infoHash"].as_str().filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or("The torrent is unavailable.")?;
-    let gid = row["gid"].as_str().ok_or("Missing torrent ID.")?.to_owned();
+        .ok_or(hd_i18n::tr("The torrent is unavailable."))?;
+    let gid = row["gid"].as_str().ok_or(hd_i18n::tr("Missing torrent ID."))?.to_owned();
     let number = file.to_string();
     let name = row["files"].as_array().and_then(|a| a.iter().find(|f| f["index"] == number))
-        .and_then(|f| f["path"].as_str()).and_then(|s| s.rsplit(['/', '\\']).next()).ok_or("This file is unavailable.")?;
+        .and_then(|f| f["path"].as_str()).and_then(|s| s.rsplit(['/', '\\']).next()).ok_or(hd_i18n::tr("This file is unavailable."))?;
     let title = format!("{name} · hyperdownload");
     let key = format!("player.{hash}.{file}");
     let inbox = places.data.join(format!("{key}.subtitle"));
@@ -54,7 +54,7 @@ fn resolve(places: &Places, watch: Watch) -> Result<Option<Launch>, String> {
 }
 
 fn error(message: &str) {
-    crate::launch_error(&format!("Could not open the player. {message}"));
+    crate::launch_error(&hd_i18n::tr_format!("Could not open the player. {message}", message = message));
 }
 
 fn awake(playing: bool) {
@@ -96,7 +96,7 @@ pub fn run(places: Places, watch: Watch, theme: String) {
         }
     });
     let window = match WindowBuilder::new().with_decorations(false).with_undecorated_shadow(true)
-        .with_title("hyperdownload · Player").with_visible(false)
+        .with_title(hd_i18n::tr("hyperdownload · Player")).with_visible(false)
         .with_inner_size(LogicalSize::new(1120., 700.)).with_min_inner_size(LogicalSize::new(520., 360.))
         .build(&events) {
         Ok(w) => w,
@@ -134,7 +134,7 @@ pub fn run(places: Places, watch: Watch, theme: String) {
                         window.set_focus();
                     }
                     Err(e) => {
-                        error(&format!("Check that the WebView2 Runtime is installed. {e}"));
+                        error(&hd_i18n::tr_format!("Check that the WebView2 Runtime is installed. {e}", e = e));
                         *flow = ControlFlow::Exit;
                     }
                 }

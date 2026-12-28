@@ -45,12 +45,12 @@ fn fetch(client: Client, gid: String, tab: Tab) -> Result<Response, String> {
     match tab {
         Tab::Files => {
             let status = client.rpc("aria2.tellStatus", args)?;
-            Tree::parse(&status).map(Response::Files).ok_or_else(|| "File information is unavailable.".into())
+            Tree::parse(&status).map(Response::Files).ok_or_else(|| hd_i18n::tr("File information is unavailable.").into())
         }
         Tab::Peers => serde_json::from_value(client.rpc("hd.peers", args)?)
-            .map(Response::Peers).map_err(|_| "Could not read the peer list.".into()),
+            .map(Response::Peers).map_err(|_| hd_i18n::tr("Could not read the peer list.").into()),
         Tab::Trackers => serde_json::from_value(client.rpc("hd.trackers", args)?)
-            .map(Response::Trackers).map_err(|_| "Could not read the tracker list.".into()),
+            .map(Response::Trackers).map_err(|_| hd_i18n::tr("Could not read the tracker list.").into()),
         _ => unreachable!(),
     }
 }
@@ -158,7 +158,7 @@ impl Downloads {
                     match result {
                         Ok(_) => {
                             if let Some(tree) = &mut p.tree { tree.applied(); }
-                            if p.tab == Tab::Files { p.message = Some("Selection updated".into()); }
+                            if p.tab == Tab::Files { p.message = Some(hd_i18n::tr("Selection updated").into()); }
                         }
                         Err(e) => p.error = Some(e),
                     }

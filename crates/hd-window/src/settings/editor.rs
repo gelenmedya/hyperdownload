@@ -19,14 +19,14 @@ struct Editor {
 fn validate(key: &str, value: &str) -> std::result::Result<(), &'static str> {
     match key {
         "listen-port" if !value.parse::<u16>().is_ok_and(|n| n > 0) =>
-            Err("Use a port from 1 to 65535."),
+            Err(hd_i18n::tr("Use a port from 1 to 65535.")),
         "split" if !value.parse::<u8>().is_ok_and(|n| n <= 16) =>
-            Err("Use 1–16 connections or 0 for automatic."),
+            Err(hd_i18n::tr("Use 1–16 connections or 0 for automatic.")),
         "seed-time" if value.is_empty() => Ok(()),
         "seed-ratio" | "seed-time" if !value.parse::<f64>().is_ok_and(|n| n.is_finite() && n >= 0.) =>
-            Err("Enter a number of 0 or more."),
+            Err(hd_i18n::tr("Enter a number of 0 or more.")),
         "hd-subtitle-language" if !(2..=3).contains(&value.len()) || !value.bytes().all(|b| b.is_ascii_alphabetic()) =>
-            Err("Use a two or three letter language code, such as tr or en."),
+            Err(hd_i18n::tr("Use a two or three letter language code, such as tr or en.")),
         _ => Ok(()),
     }
 }
@@ -58,7 +58,7 @@ impl Form for Editor {
     fn submit(&self, cx: &mut App) -> std::result::Result<(), &'static str> {
         let value = self.input.read(cx).value().trim().to_owned();
         validate(self.key, &value)?;
-        self.owner.update(cx, |v, cx| v.save_setting(self.key, value, cx)).map_err(|_| "The window closed.")
+        self.owner.update(cx, |v, cx| v.save_setting(self.key, value, cx)).map_err(|_| hd_i18n::tr("The window closed."))
     }
 }
 
@@ -67,7 +67,7 @@ impl Downloads {
         window: &mut Window, cx: &mut Context<Self>) {
         let value = self.state.options[key].as_str().unwrap_or_default().to_owned();
         let input = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder(if key == "seed-time" { "Unlimited" } else { label });
+            let mut input = InputState::new(window, cx).placeholder(if key == "seed-time" { hd_i18n::tr("Unlimited") } else { label });
             input.set_context_menu_enabled(false);
             input.set_value(value, window, cx);
             input.select_all(window, cx);
@@ -75,7 +75,7 @@ impl Downloads {
         });
         let owner = cx.weak_entity();
         let form = Editor { key, hint, input, owner: owner.clone(), palette: self.look.palette };
-        self.dialog = Some(Dialog::open(form, label, "Cancel", "Save", ScrollbarMode::Hover, window, cx, move |cx| {
+        self.dialog = Some(Dialog::open(form, label, hd_i18n::tr("Cancel"), hd_i18n::tr("Save"), ScrollbarMode::Hover, window, cx, move |cx| {
             let _ = owner.update(cx, |v, cx| { v.dialog = None; cx.notify(); });
         }));
         cx.notify();
