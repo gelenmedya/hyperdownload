@@ -456,6 +456,28 @@ fn an_unfinished_file_that_is_gone_or_cut_short_is_fetched_from_the_start() {
     }
 }
 
+/// The session ended while the download was paused: the page that asks to sign in was saved as "s (1).bin", and called complete.
+#[test]
+fn a_page_in_the_place_of_a_file_that_was_started_is_not_saved_as_it() {
+    let (s, page) = (serve(6 * MB, steady()), serve(5000, Rules::default()));
+    let dir = folder("sign-in");
+    let kept = paused_part_way(&s, &dir, "s.bin", 2 * MB).status().done;
+    let target = dir.join("s.bin");
+    let state = std::fs::read_to_string(state_of(&target)).unwrap();
+    std::fs::write(state_of(&target), state.replace(&url(&s, "s.bin"), &url(&page, "s.bin"))).unwrap();
+    let d = Download::paused_from(&state_of(&target), Request::default()).unwrap();
+    d.resume();
+    assert!(matches!(d.wait().phase, Phase::Failed(ref e) if e.contains("sign in")), "{:?}", d.phase());
+    assert_eq!(d.status().done, kept, "nothing is lost");
+    assert!(part_of(&target).exists() && !target.exists() && !dir.join("s (1).bin").exists());
+    // signed in again: it goes on
+    std::fs::write(state_of(&target), state).unwrap();
+    let d = Download::paused_from(&state_of(&target), Request::default()).unwrap();
+    d.resume();
+    assert_eq!(done_path(&d), target);
+    assert!(std::fs::read(&target).unwrap() == *s.body);
+}
+
 #[test]
 fn a_download_without_ranges_leaves_no_unfinished_file_and_touches_no_other() {
     let s = serve(4 * MB, Rules { rate: 2 * MB as u64, ..Default::default() });

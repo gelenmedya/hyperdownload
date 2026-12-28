@@ -983,9 +983,13 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
     if !same_file && saved.is_some() && shared.book.lock().unwrap().replaced {
         return Phase::Failed("the new link gives another file than the one started; what was downloaded is kept".into());
     }
-    if !same && (saved.is_none() || probe.ranges) {
+    // An answer without ranges where there were some, and of another size: most often a page that asks to sign in. It was saved beside
+    // the unfinished file ("f (1).bin") and the download said it was complete.
+    if saved.as_ref().is_some_and(|s| !probe.ranges && s.total != probe.total) {
+        return Phase::Failed("the server sent something else than the file that was started (it may ask to sign in); what was downloaded is kept".into());
+    }
+    if !same {
         // It starts again: what an earlier run left is no use, and it kept its own name from the new file ("f (1).bin").
-        // (An answer without ranges where there were some may be a sign-in page: for that nothing already fetched is thrown away.)
         shared.discard_part();
     }
     let target = if same { req.dir.join(&name) } else { names::free_path(&req.dir, &name, |p| p.exists() || part_of(p).exists()) };
