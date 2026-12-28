@@ -67,10 +67,12 @@ fn get(agent: &ureq::Agent, url: &str, req: &Request, range: Option<(u64, Option
 }
 
 fn get_through(cfg: &ProxyConfig, agent: &ureq::Agent, url: &str, req: &Request, range: Option<(u64, Option<u64>)>, validator: Option<&str>) -> Result<ureq::http::Response<ureq::Body>, Fail> {
+    let first = url;
     let mut url = url.to_string();
     for hop in 0..=MAX_REDIRECTS {
-        // the cookie is for the first address only: it does not follow a redirect
-        let resp = get_once(cfg, agent, &url, req, hop == 0, range, validator)?;
+        // the cookie is the first address's site's: it follows a redirect there, as in a browser, and to nowhere else
+        let cookie = hop == 0 || crate::job::cookie_allowed(first, &url);
+        let resp = get_once(cfg, agent, &url, req, cookie, range, validator)?;
         if !matches!(resp.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
             return Ok(resp);
         }

@@ -712,7 +712,7 @@ pub fn same_link(a: &str, b: &str) -> bool {
 /// Returns whether a cookie obtained from `from_url` may be sent to `to_url`.
 /// Allows same host and port with the same scheme or an `http` -> `https` upgrade;
 /// rejects `https` -> `http` downgrades, different hosts, and different ports.
-fn cookie_allowed(from_url: &str, to_url: &str) -> bool {
+pub(crate) fn cookie_allowed(from_url: &str, to_url: &str) -> bool {
     let (Some((s1, h1, p1)), Some((s2, h2, p2))) = (url_scope(from_url), url_scope(to_url)) else {
         return false;
     };

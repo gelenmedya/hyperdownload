@@ -456,6 +456,50 @@ fn an_unfinished_file_that_is_gone_or_cut_short_is_fetched_from_the_start() {
     }
 }
 
+/// A server that gives each request (its head, and how many came before it) the whole answer it is told to.
+fn scripted(answer: impl Fn(&str, usize) -> Vec<u8> + Send + Sync + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = format!("http://{}", l.local_addr().unwrap());
+    let (asked, seen) = (Arc::new(Mutex::new(Vec::<String>::new())), Arc::new(Mutex::new(Vec::new())));
+    let (answer, out) = (Arc::new(answer), seen.clone());
+    thread::spawn(move || {
+        for c in l.incoming().flatten() {
+            let (answer, asked, out) = (answer.clone(), asked.clone(), out.clone());
+            thread::spawn(move || {
+                let mut c = c;
+                let head: String = BufReader::new(c.try_clone().unwrap()).lines().map_while(Result::ok).take_while(|l| !l.is_empty()).map(|l| l + "\n").collect();
+                if head.is_empty() { return; }
+                let n = { let mut a = asked.lock().unwrap(); a.push(head.clone()); a.len() - 1 };
+                out.lock().unwrap().push(head.clone());
+                let _ = c.write_all(&answer(&head, n));
+            });
+        }
+    });
+    (at, seen)
+}
+
+fn plain(status: &str, headers: &str, body: &[u8]) -> Vec<u8> {
+    let mut a = format!("HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes();
+    a.extend_from_slice(body);
+    a
+}
+
+/// A site that sends a signed-in user on to another page of its own: that request came without the cookie, and got the sign-in page.
+#[test]
+fn a_cookie_follows_a_redirect_on_its_own_site_and_to_no_other() {
+    let (other, there) = scripted(|_, _| plain("200 OK", "", b"elsewhere"));
+    let (at, here) = scripted(move |head, _| {
+        if head.starts_with("GET /away") { return plain("302 Found", &format!("Location: {other}/f.bin\r\n"), b""); }
+        if head.starts_with("GET /start") { return plain("302 Found", "Location: /f.bin\r\n", b""); }
+        if head.contains("sid=1") { plain("200 OK", "", b"the file") } else { plain("200 OK", "", b"please sign in") }
+    });
+    let get = |path: &str, name: &str| done_path(&Download::start(Request { url: format!("{at}{path}"), dir: folder(name), cookie: Some("sid=1".into()), ..Default::default() }));
+    assert_eq!(std::fs::read(get("/start", "cookie-same")).unwrap(), b"the file");
+    assert!(here.lock().unwrap().iter().all(|h| h.contains("sid=1")));
+    assert_eq!(std::fs::read(get("/away", "cookie-other")).unwrap(), b"elsewhere");
+    assert!(there.lock().unwrap().iter().all(|h| !h.contains("sid=1")), "another site never gets it");
+}
+
 /// The session ended while the download was paused: the page that asks to sign in was saved as "s (1).bin", and called complete.
 #[test]
 fn a_page_in_the_place_of_a_file_that_was_started_is_not_saved_as_it() {
