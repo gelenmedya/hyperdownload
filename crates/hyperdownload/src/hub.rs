@@ -162,13 +162,13 @@ impl Hub {
             let resumable = l.target.as_deref().map(state_of).filter(|s| s.exists());
             match (l.status.as_str(), resumable) {
                 ("paused", None) if l.target.is_none() => {
-                    let download = Download::paused(Request { url: l.url, dir: l.dir.clone(), name: l.name, sha256: l.sha256, connections: self.options.connections(), ..Default::default() });
+                    let download = Download::paused(Request { url: l.url, dir: l.dir.clone(), name: l.name, sha256: l.sha256, connections: self.options.connections(), proxy: self.options.http_proxy(), ..Default::default() });
                     download.set_limit(l.limit);
                     download.share_limit(self.bandwidth.clone());
                     self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download, dir: l.dir });
                 }
                 ("paused" | "active", Some(state)) => {
-                    if let Ok(d) = Download::paused_from(&state, Request { dir: l.dir.clone(), name: l.name, sha256: l.sha256, connections: self.options.connections(), ..Default::default() }) {
+                    if let Ok(d) = Download::paused_from(&state, Request { dir: l.dir.clone(), name: l.name, sha256: l.sha256, connections: self.options.connections(), proxy: self.options.http_proxy(), ..Default::default() }) {
                         d.set_limit(l.limit);
                         d.share_limit(self.bandwidth.clone());
                         self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download: d, dir: l.dir });
@@ -250,6 +250,13 @@ impl Hub {
         let _ = (gid, from_sheet);
     }
 
+    pub fn apply_http_proxy(&self) {
+        let proxy = self.options.http_proxy();
+        for j in self.http.lock().unwrap().iter() {
+            j.download.set_proxy(proxy.clone());
+        }
+    }
+
     pub fn http(&self, gid: u64) -> Option<Download> {
         self.http.lock().unwrap().iter().find(|j| j.gid == gid).map(|j| j.download.clone())
     }
@@ -260,7 +267,7 @@ impl Hub {
         let failed = self.ended.lock().unwrap().iter()
             .find(|e| e.gid == gid && matches!(e.phase, Phase::Failed(_))).cloned()?;
         let req = Request { url: failed.url, dir: failed.dir.clone(), name: failed.name,
-            sha256: failed.sha256, connections: self.options.connections(), ..Default::default() };
+            sha256: failed.sha256, connections: self.options.connections(), proxy: self.options.http_proxy(), ..Default::default() };
         let download = failed.target.as_deref().map(state_of)
             .and_then(|state| Download::paused_from(&state, req.clone()).ok())
             .unwrap_or_else(|| Download::paused(req));

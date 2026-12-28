@@ -33,6 +33,8 @@ const ROWS: &[Row] = &[
     (Edit("split"), "Connections per file", "Use 1–16 connections per web download or 0 for automatic."),
     (Limits, "Speed and queue", "Set downloads at once, download and upload limits, and slow mode speeds."),
     (Switch("hd-slow-mode", false), "Slow mode", "Use the slower pair of limits. Press Ctrl+L to switch."),
+    (Edit("hd-http-proxy-mode"), "HTTP proxy mode", "Use system, direct, or manual for web downloads. Torrents use their own setting."),
+    (Edit("hd-http-proxy-url"), "HTTP proxy URL", "Address for manual mode, such as http://host:port or socks5h://host:port. Optional user:pass@."),
     (Heading(I::Magnet), "Torrents", ""),
     (Switch("hd-ask-files", true), "Ask which files to download", "Show the file list before downloading. When off, use the suggested files."),
     (Edit("seed-ratio"), "Seeding ratio", "Stop sharing at this upload-to-download ratio. Use 0 for no ratio limit."),
@@ -70,6 +72,19 @@ const ROWS: &[Row] = &[
     (Licence, "hyperdownload licence", "MIT"),
     (TorrentLicence, "librqbit 9.1.0", "Torrent engine · Apache 2.0"),
 ];
+
+fn redact_proxy_url(raw: &str) -> String {
+    let Some(scheme_end) = raw.find("://") else { return raw.to_owned(); };
+    let rest_start = scheme_end + 3;
+    let rest = &raw[rest_start..];
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if let Some(at) = authority.rfind('@') {
+        format!("{}***@{}", &raw[..rest_start], &rest[at + 1..])
+    } else {
+        raw.to_owned()
+    }
+}
 
 pub struct Settings {
     scroll: ScrollHandle,
@@ -237,6 +252,11 @@ impl Downloads {
                     ("seed-time", _) => format!("{text} min"),
                     ("seed-ratio", "0" | "0.0") => "Unlimited".into(),
                     ("hd-subtitle-language", _) => text.to_ascii_uppercase(),
+                    ("hd-http-proxy-mode", "direct") => "Direct".into(),
+                    ("hd-http-proxy-mode", "manual") => "Manual".into(),
+                    ("hd-http-proxy-mode", _) => "System".into(),
+                    ("hd-http-proxy-url", "") => "Not set".into(),
+                    ("hd-http-proxy-url", _) => redact_proxy_url(text),
                     _ => text.to_owned(),
                 };
                 "Edit"

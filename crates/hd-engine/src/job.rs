@@ -112,6 +112,7 @@ struct Book {
 struct Shared {
     global: std::sync::OnceLock<crate::Limit>,
     limit: crate::Limit,
+    proxy: Mutex<crate::HttpProxy>,
     req: Request,
     book: Mutex<Book>,
     changed: Condvar,
@@ -129,6 +130,7 @@ impl Shared {
         Shared {
             global: Default::default(),
             limit: crate::Limit::new(0),
+            proxy: Mutex::new(req.proxy.clone()),
             book: Mutex::new(Book::new(req.url.clone(), req.cookie.clone(), req.referer.clone())),
             req,
             changed: Condvar::new(),
@@ -319,6 +321,8 @@ impl Download {
     }
 
     pub fn set_limit(&self, rate: u32) { self.shared.limit.set(rate); }
+
+    pub fn set_proxy(&self, proxy: crate::HttpProxy) { *self.shared.proxy.lock().unwrap() = proxy; }
 
     pub fn limit(&self) -> u32 { self.shared.limit.rate() }
 
@@ -891,7 +895,11 @@ fn claim(dir: &Path, name: &str) -> Result<(PathBuf, File), (PathBuf, std::io::E
 }
 
 fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
-    let agent = net::agent();
+    let proxy = shared.proxy.lock().unwrap().clone();
+    let agent = match net::agent(&proxy) {
+        Ok(a) => a,
+        Err(msg) => return Phase::Failed(msg),
+    };
     let req = &shared.req;
     let run = shared.run.load(Ordering::SeqCst);
     let stopped = || shared.stopped();
@@ -1741,7 +1749,7 @@ mod gdrive_tests {
         let orig = format!("http://127.0.0.1:{port}/orig");
         let direct = format!("http://127.0.0.1:{port}/direct");
         let shared = Arc::new(Shared::new(Request { url: orig.clone(), ..Default::default() }));
-        let agent = net::agent();
+        let agent = net::agent(&crate::HttpProxy::Direct).unwrap();
         let direct_for_closure = direct.clone();
         let probe = probe_with_fallback(&shared, &agent, move |u| (u == orig).then(|| direct_for_closure.clone())).unwrap();
         assert_eq!(probe.url, format!("http://127.0.0.1:{port}/orig"));
@@ -1755,7 +1763,7 @@ mod gdrive_tests {
         let orig = format!("http://127.0.0.1:{port}/orig");
         let direct = format!("http://127.0.0.1:{port}/direct");
         let shared = Arc::new(Shared::new(Request { url: orig.clone(), ..Default::default() }));
-        let agent = net::agent();
+        let agent = net::agent(&crate::HttpProxy::Direct).unwrap();
         let direct_for_closure = direct.clone();
         let err = probe_with_fallback(&shared, &agent, move |u| (u == orig).then(|| direct_for_closure.clone())).err().unwrap();
         assert!(matches!(err, Phase::Failed(ref msg) if msg.contains("404")), "{err:?}");

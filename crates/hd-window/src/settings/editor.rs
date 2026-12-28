@@ -27,8 +27,24 @@ fn validate(key: &str, value: &str) -> std::result::Result<(), &'static str> {
             Err("Enter a number of 0 or more."),
         "hd-subtitle-language" if !(2..=3).contains(&value.len()) || !value.bytes().all(|b| b.is_ascii_alphabetic()) =>
             Err("Use a two or three letter language code, such as tr or en."),
+        "hd-http-proxy-mode" if !matches!(value.to_ascii_lowercase().as_str(), "system" | "direct" | "manual") =>
+            Err("Enter system, direct, or manual."),
+        "hd-http-proxy-url" if !value.is_empty() && !valid_proxy_url(value) =>
+            Err("Use http://, https://, socks4://, socks5://, or socks5h:// with a host:port."),
         _ => Ok(()),
     }
+}
+
+fn valid_proxy_url(raw: &str) -> bool {
+    let normalized = if raw.contains("://") { raw.to_owned() } else { format!("http://{raw}") };
+    let ok_scheme = ["http://", "https://", "socks4://", "socks5://", "socks5h://"]
+        .iter()
+        .any(|p| normalized.len() > p.len() && normalized[..p.len()].eq_ignore_ascii_case(p));
+    if !ok_scheme { return false; }
+    let candidate = normalized.strip_prefix("socks5h://")
+        .map(|rest| format!("socks5://{rest}"))
+        .unwrap_or(normalized);
+    ureq::Proxy::new(&candidate).is_ok()
 }
 
 impl Focusable for Editor {
@@ -91,6 +107,10 @@ mod tests {
         for (key, valid, invalid) in [
             ("seed-time", "", "-1"), ("seed-time", "0", "inf"), ("seed-ratio", "1.25", "NaN"),
             ("listen-port", "65535", "0"), ("split", "0", "17"), ("hd-subtitle-language", "tr", "123"),
+            ("hd-http-proxy-mode", "system", "auto"), ("hd-http-proxy-mode", "direct", "pac"),
+            ("hd-http-proxy-mode", "manual", ""), ("hd-http-proxy-url", "", "ftp://127.0.0.1:21"),
+            ("hd-http-proxy-url", "127.0.0.1:8080", "http://"),
+            ("hd-http-proxy-url", "socks5h://user:pass@127.0.0.1:1080", "ws://127.0.0.1:80"),
         ] {
             assert!(validate(key, valid).is_ok());
             assert!(validate(key, invalid).is_err());

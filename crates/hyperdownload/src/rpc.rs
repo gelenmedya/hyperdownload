@@ -226,7 +226,7 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             // HyperDownload's own: where the browser's download had got to, tried once when the link itself is refused
             let fallback_url = opt_str(options, "hd-fallback-uri").filter(|u| crate::host::is_web(u));
             let rate = crate::options::job_rate(options).map_err(bad)?.unwrap_or(0);
-            let gid = hub.add_http(Request { url: uri, dir, name: opt_str(options, "out"), referer: opt_str(options, "referer"), cookie, user_agent, connections, sha256, fallback_url },
+            let gid = hub.add_http(Request { url: uri, dir, name: opt_str(options, "out"), referer: opt_str(options, "referer"), cookie, user_agent, connections, sha256, fallback_url, proxy: hub.options.http_proxy() },
                 flag(options, "pause"), force_on_add(options), rate, flag(options, "hd-from-sheet"));
             Ok(json!(gid_text(gid)))
         }
@@ -346,6 +346,7 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             tokio::task::spawn_blocking(move || {
                 hub.options.change(&hub.data, &options)?;
                 hub.options.apply(&hub.torrent, &hub.seeding);
+                hub.apply_http_proxy();
                 Ok::<_, String>(())
             }).await.map_err(|e| bad(e.to_string()))?.map_err(bad)?;
             Ok(json!("OK"))
