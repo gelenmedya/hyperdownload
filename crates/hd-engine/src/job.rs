@@ -596,10 +596,11 @@ impl Book {
     }
 }
 
-/// Removes what an unfinished download from `url` left for `target`: nothing when the state there is another download's.
-pub fn discard_unfinished(target: &Path, url: &str) {
+/// Removes what an unfinished download from one of `urls` (its address, its link) left for `target`: nothing when the state there is
+/// another download's.
+pub fn discard_unfinished(target: &Path, urls: &[&str]) {
     let state = std::fs::read(state_of(target)).ok().and_then(|b| serde_json::from_slice::<Saved>(&b).ok());
-    if state.is_some_and(|s| s.url == url) {
+    if state.is_some_and(|s| urls.contains(&s.url.as_str()) || s.link.is_some_and(|l| urls.contains(&l.as_str()))) {
         remove_part(target);
     }
 }

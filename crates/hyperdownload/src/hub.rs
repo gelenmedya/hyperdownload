@@ -426,7 +426,7 @@ impl Hub {
         let gone = found.is_some();
         if let Some(e) = found {
             if let (Phase::Failed(_), Some(target)) = (&e.phase, &e.target) {
-                hd_engine::discard_unfinished(target, &e.url);
+                hd_engine::discard_unfinished(target, &[&e.url, &e.link]);
             }
             self.save();
         }
@@ -623,6 +623,26 @@ mod tests {
             assert!(std::fs::read(&target).unwrap() == *file, "{case}");
             assert_eq!(std::fs::read_dir(&down).unwrap().count(), 1, "{case}: nothing left behind");
             std::fs::remove_file(&target).unwrap();
+        }
+        engine.shutdown().await;
+    }
+
+    /// The address had changed on the way, so the state of a failed one was not known as its own, and its files stayed for good.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_download_takes_its_unfinished_files_along_and_no_others() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (data, down) = (tmp.path().to_path_buf(), tmp.path().join("down"));
+        std::fs::create_dir_all(&down).unwrap();
+        let engine = engine(&data).await;
+        let target = down.join("f.bin");
+        for (url, link, goes) in [("http://a.example/now", None, true), ("http://a.example/old?key", Some("http://a.example/link"), true), ("http://b.example/f", Some("http://b.example/link"), false)] {
+            std::fs::write(hd_engine::part_of(&target), b"x").unwrap();
+            std::fs::write(state_of(&target), serde_json::json!({ "url": url, "link": link, "name": "f.bin", "total": 1, "pieces": [{ "start": 0, "end": 1, "done": 0 }] }).to_string()).unwrap();
+            std::fs::write(data.join("jobs.json"), serde_json::json!([{ "gid": 3, "url": "http://a.example/now", "link": "http://a.example/link", "dir": down, "target": target, "status": "error", "error": "no" }]).to_string()).unwrap();
+            let hub = Hub::new("t".into(), data.clone(), down.clone(), engine.clone());
+            assert!(hub.forget(3));
+            assert_eq!(hd_engine::part_of(&target).exists(), !goes, "{url}");
+            assert_eq!(state_of(&target).exists(), !goes, "{url}");
         }
         engine.shutdown().await;
     }
