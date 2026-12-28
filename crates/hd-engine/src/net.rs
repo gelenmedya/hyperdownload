@@ -323,10 +323,17 @@ mod tests {
         let seen = through.clone();
         let proxy = listen(move |mut c| {
             let h = head(&mut c);
-            let port = h.split_whitespace().nth(1).unwrap().rsplit(':').next().unwrap().parse().unwrap();
-            seen.lock().unwrap().push(h);
-            c.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
-            pass_on(c, port);
+            seen.lock().unwrap().push(h.clone());
+            // as many proxies do: a tunnel for https only
+            if h.starts_with("CONNECT") {
+                let _ = c.write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                return;
+            }
+            let (host, path) = h.split_whitespace().nth(1).unwrap().strip_prefix("http://").unwrap().split_once('/').unwrap();
+            let mut site = TcpStream::connect(host).unwrap();
+            let own: String = h.lines().skip(1).filter(|l| !l.to_ascii_lowercase().starts_with("proxy-")).map(|l| format!("{l}\r\n")).collect();
+            site.write_all(format!("GET /{path} HTTP/1.1\r\n{own}").as_bytes()).unwrap();
+            let _ = std::io::copy(&mut site, &mut c);
         });
         let req = Request { cookie: Some("sid=1".into()), ..Default::default() };
         let url = format!("http://127.0.0.1:{first}/start");
@@ -335,13 +342,25 @@ mod tests {
         assert_eq!(resp.into_body().read_to_string().unwrap(), "ok");
         let through = through.lock().unwrap();
         assert_eq!(through.len(), 1, "the second host goes without the proxy");
-        assert!(through[0].starts_with(&format!("CONNECT 127.0.0.1:{first} ")));
+        assert!(through[0].starts_with(&format!("GET http://127.0.0.1:{first}/start ")), "{}", through[0]);
         // me:p:w
         assert!(through[0].to_ascii_lowercase().contains("proxy-authorization: basic bwu6cdp3"), "{}", through[0]);
-        assert!(!through[0].contains("sid="), "the proxy does not get the site's cookie");
         let asked = asked.lock().unwrap();
         assert!(asked[0].contains("sid=1") && !asked[1].contains("sid=1"), "the cookie stays with the first address");
         assert!(asked.iter().all(|h| !h.to_ascii_lowercase().contains("proxy-authorization")), "no site gets the proxy's password");
+    }
+
+    /// What a proxy sees of an https address is the host and no more.
+    #[test]
+    fn an_https_address_goes_through_a_tunnel() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let proxy = listen(move |mut c| tx.send(head(&mut c)).unwrap());
+        let req = Request { cookie: Some("sid=1".into()), ..Default::default() };
+        let cfg = manual(format!("127.0.0.1:{proxy}"), "");
+        assert!(get_through(&cfg, &agent(), "https://files.example/secret?key=1", &req, None, None).is_err());
+        let asked = rx.recv().unwrap();
+        assert!(asked.starts_with("CONNECT files.example:443 "), "{asked}");
+        assert!(!asked.contains("secret") && !asked.contains("sid="), "{asked}");
     }
 
     #[test]
