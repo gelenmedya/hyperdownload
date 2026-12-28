@@ -240,3 +240,148 @@ async fn valid_socks5_routes_http_tracker_through_mock_socks5_listener() {
     assert_eq!(target, "tracker.invalid:6969", "expected remote DNS hostname via socks5h");
     engine.shutdown().await;
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invalid_proxy_mode_starts_fail_closed() {
+    let _g = engine_lock().await;
+    let sw = Swarm::start(&[MIB]).await;
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = EngineConfig {
+        data_dir: dir.path().to_path_buf(),
+        default_download_dir: dir.path().join("dl"),
+        storage: StorageMode::Disk,
+        listen_port: 0,
+        enable_dht: true,
+        enable_lpd: true,
+        enable_listen: true,
+        enable_upnp: true,
+        proxy_mode: ProxyMode::Invalid,
+        proxy_url: None,
+    };
+    let engine = Engine::start(cfg, Arc::new(|_| {})).await.unwrap();
+    assert!(engine.proxy_error().is_some(), "fail-closed error must be recorded");
+    assert!(engine.session.listen_addr().is_none(), "listener must be disabled");
+    assert!(engine.session.get_dht().is_none(), "DHT must be disabled");
+    let err = engine
+        .add_managed(sw.torrent_bytes.clone(), None, vec![sw.seeder_addr])
+        .await
+        .expect_err("add_managed must fail closed for ProxyMode::Invalid");
+    assert!(err.to_string().contains("fail-closed"), "unexpected error: {err}");
+    engine.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn strict_socks5_tracker_comms_reports_real_left_and_decodes_dict_peers() {
+    let _g = engine_lock().await;
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr: SocketAddr = proxy.local_addr().unwrap();
+
+    // Reserve a peer port returned in dictionary format; we check that the engine dials it via SOCKS5.
+    let peer_port = {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let expected_peer = format!("127.0.0.1:{peer_port}");
+    let (query_tx, query_rx) = oneshot::channel::<String>();
+    let (peer_via_proxy_tx, peer_via_proxy_rx) = oneshot::channel::<String>();
+
+    tokio::spawn(async move {
+        let mut query_tx = Some(query_tx);
+        let mut peer_via_proxy_tx = Some(peer_via_proxy_tx);
+        for _ in 0..8 {
+            let Ok((mut sock, _)) = proxy.accept().await else { return };
+            let mut greeting = [0u8; 2];
+            if sock.read_exact(&mut greeting).await.is_err() || greeting[0] != 5 {
+                continue;
+            }
+            let mut methods = vec![0u8; greeting[1] as usize];
+            if sock.read_exact(&mut methods).await.is_err() {
+                continue;
+            }
+            if sock.write_all(&[5, 0]).await.is_err() {
+                continue;
+            }
+            let mut req_hdr = [0u8; 4];
+            if sock.read_exact(&mut req_hdr).await.is_err() || req_hdr[0] != 5 || req_hdr[1] != 1 {
+                continue;
+            }
+            let target = match req_hdr[3] {
+                0x01 => {
+                    let mut ip = [0u8; 4];
+                    if sock.read_exact(&mut ip).await.is_err() { continue; }
+                    let mut port = [0u8; 2];
+                    if sock.read_exact(&mut port).await.is_err() { continue; }
+                    format!("{}.{}.{}.{}:{}", ip[0], ip[1], ip[2], ip[3], u16::from_be_bytes(port))
+                }
+                0x03 => {
+                    let mut len = [0u8; 1];
+                    if sock.read_exact(&mut len).await.is_err() { continue; }
+                    let mut host = vec![0u8; len[0] as usize];
+                    if sock.read_exact(&mut host).await.is_err() { continue; }
+                    let mut port = [0u8; 2];
+                    if sock.read_exact(&mut port).await.is_err() { continue; }
+                    format!("{}:{}", String::from_utf8_lossy(&host), u16::from_be_bytes(port))
+                }
+                _ => continue,
+            };
+
+            if target == "tracker.invalid:6969" {
+                // Accept SOCKS5 tunnel and serve a dict-format bencoded tracker response.
+                let _ = sock.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0]).await;
+                let mut buf = vec![0u8; 4096];
+                let Ok(n) = sock.read(&mut buf).await else { continue };
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                if let Some(tx) = query_tx.take() {
+                    let _ = tx.send(req);
+                }
+                let body = format!(
+                    "d8:intervali1800e12:min intervali1200e5:peersld2:ip9:127.0.0.14:porti{peer_port}eeee"
+                );
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            } else {
+                // Record peer connection attempt routed through SOCKS5 and reject cleanly.
+                let _ = sock.write_all(&[5, 1, 0, 1, 0, 0, 0, 0, 0, 0]).await;
+                if target == expected_peer
+                    && let Some(tx) = peer_via_proxy_tx.take()
+                {
+                    let _ = tx.send(target);
+                    return;
+                }
+            }
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let cfg = EngineConfig {
+        data_dir: dir.path().to_path_buf(),
+        default_download_dir: dir.path().join("dl"),
+        storage: StorageMode::Disk,
+        listen_port: 0,
+        proxy_mode: ProxyMode::Socks5,
+        proxy_url: Some(format!("socks5h://{proxy_addr}")),
+        ..Default::default()
+    };
+    let engine = Engine::start(cfg, Arc::new(|_| {})).await.unwrap();
+    let torrent = make_http_tracker_torrent("http://tracker.invalid:6969/announce");
+    let _id = engine.add_managed(torrent, None, vec![]).await.unwrap();
+
+    let req = tokio::time::timeout(Duration::from_secs(5), query_rx)
+        .await
+        .expect("timed out waiting for HTTP tracker announce")
+        .expect("query channel closed");
+    assert!(req.contains("left=1024"), "expected real non-zero left=1024, got: {req}");
+    assert!(req.contains("uploaded=0"), "expected uploaded=0, got: {req}");
+    assert!(req.contains("downloaded=0"), "expected downloaded=0, got: {req}");
+
+    let dialed = tokio::time::timeout(Duration::from_secs(5), peer_via_proxy_rx)
+        .await
+        .expect("timed out waiting for dict-format peer to be dialed via SOCKS5")
+        .expect("peer channel closed");
+    assert_eq!(dialed, format!("127.0.0.1:{peer_port}"));
+    engine.shutdown().await;
+}

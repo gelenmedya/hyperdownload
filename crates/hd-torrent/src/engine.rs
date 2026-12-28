@@ -52,6 +52,8 @@ pub enum ProxyMode {
     #[default]
     Direct,
     Socks5,
+    /// Unrecognized non-empty value in configuration; blocks torrents fail-closed.
+    Invalid,
 }
 
 /// Validates and normalizes a SOCKS5 proxy endpoint into `socks5h://[user:pass@]host:port`.
@@ -434,6 +436,11 @@ impl Engine {
         }
         let (socks_proxy_url, proxy_block) = match cfg.proxy_mode {
             ProxyMode::Direct => (None, None),
+            ProxyMode::Invalid => {
+                let reason = "Torrent proxy mode is unrecognized (expected 'direct' or 'socks5'). Torrents are paused and blocked (fail-closed).".to_owned();
+                tracing::error!("{reason}");
+                (None, Some(reason))
+            }
             ProxyMode::Socks5 => {
                 let raw = cfg.proxy_url.as_deref().unwrap_or("");
                 match normalize_socks5_url(raw) {
@@ -452,7 +459,7 @@ impl Engine {
                 }
             }
         };
-        let strict_socks = cfg.proxy_mode == ProxyMode::Socks5;
+        let strict_socks = cfg.proxy_mode != ProxyMode::Direct;
         let fail_closed = proxy_block.is_some();
 
         let make_opts = |port: u16| SessionOptions {

@@ -96,10 +96,6 @@ impl Options {
             && settings["passthrough"] == true {
             values["hd-passthrough"] = json!(true);
         }
-        if let Some(value) = values.get(PROXY_MODE)
-            && !matches!(value.as_str(), Some("direct" | "socks5")) {
-            values[PROXY_MODE] = json!("direct");
-        }
         Self(Mutex::new(values))
     }
 
@@ -118,9 +114,13 @@ impl Options {
     }
 
     pub fn torrent_proxy_mode(&self) -> hd_torrent::engine::ProxyMode {
-        match self.0.lock().unwrap()[PROXY_MODE].as_str() {
-            Some("socks5") => hd_torrent::engine::ProxyMode::Socks5,
-            _ => hd_torrent::engine::ProxyMode::Direct,
+        match self.0.lock().unwrap().get(PROXY_MODE) {
+            None | Some(Value::Null) => hd_torrent::engine::ProxyMode::Direct,
+            Some(Value::String(s)) if s.is_empty() || s == "direct" => {
+                hd_torrent::engine::ProxyMode::Direct
+            }
+            Some(Value::String(s)) if s == "socks5" => hd_torrent::engine::ProxyMode::Socks5,
+            Some(_) => hd_torrent::engine::ProxyMode::Invalid,
         }
     }
 
@@ -385,22 +385,30 @@ mod tests {
         assert_eq!(defaults.export(json!({}))[PROXY_MODE], "direct");
         assert_eq!(defaults.export(json!({}))[PROXY_URL], "");
 
-        // Unknown proxy mode in options.json falls back safely to direct.
+        // Unknown non-empty proxy mode in options.json fails closed as Invalid (never falls back to direct).
         std::fs::write(
             dir.path().join("options.json"),
             json!({ PROXY_MODE: "tor", PROXY_URL: "" }).to_string(),
         ).unwrap();
-        let fallback = Options::read(dir.path());
-        assert_eq!(fallback.torrent_proxy_mode(), hd_torrent::engine::ProxyMode::Direct);
-        assert_eq!(fallback.export(json!({}))[PROXY_MODE], "direct");
+        let invalid = Options::read(dir.path());
+        assert_eq!(invalid.torrent_proxy_mode(), hd_torrent::engine::ProxyMode::Invalid);
+        assert_eq!(invalid.export(json!({}))[PROXY_MODE], "tor");
+
+        // Empty proxy mode in options.json is treated as direct (default).
+        std::fs::write(
+            dir.path().join("options.json"),
+            json!({ PROXY_MODE: "", PROXY_URL: "" }).to_string(),
+        ).unwrap();
+        let empty = Options::read(dir.path());
+        assert_eq!(empty.torrent_proxy_mode(), hd_torrent::engine::ProxyMode::Direct);
 
         // Invalid changes are rejected without mutating saved state.
-        assert!(fallback.change(dir.path(), &json!({ PROXY_MODE: "http" })).is_err());
-        assert!(fallback.change(dir.path(), &json!({ PROXY_URL: "http://127.0.0.1:8080" })).is_err());
-        assert!(fallback.change(dir.path(), &json!({ PROXY_URL: "127.0.0.1" })).is_err());
+        assert!(empty.change(dir.path(), &json!({ PROXY_MODE: "http" })).is_err());
+        assert!(empty.change(dir.path(), &json!({ PROXY_URL: "http://127.0.0.1:8080" })).is_err());
+        assert!(empty.change(dir.path(), &json!({ PROXY_URL: "127.0.0.1" })).is_err());
 
         // Valid bare host:port normalizes to socks5h:// and persists across restarts.
-        fallback.change(dir.path(), &json!({
+        empty.change(dir.path(), &json!({
             PROXY_MODE: "socks5",
             PROXY_URL: "127.0.0.1:1080",
         })).unwrap();

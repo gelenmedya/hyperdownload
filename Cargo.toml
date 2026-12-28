@@ -35,9 +35,11 @@ opt-level = 2
 opt-level = 0
 
 # librqbit 9.1.0 with torwatch's patches (vendor/librqbit/TORWATCH.md): piece-level selection, unmarking pieces, restoring paused.
+# librqbit-tracker-comms 9.1.0 patched to accept Option<UdpTrackerClient> so strict SOCKS5 mode uses HTTP/HTTPS trackers without UDP.
 # librqbit-dualstack-sockets 0.7.0 with a one-line cfg fix for iOS.
 [patch.crates-io]
 librqbit = { path = "vendor/librqbit" }
+librqbit-tracker-comms = { path = "vendor/librqbit-tracker-comms" }
 librqbit-dualstack-sockets = { path = "vendor/librqbit-dualstack-sockets" }
 
 # Keep the platform and renderer on the same revision as rf-ui.

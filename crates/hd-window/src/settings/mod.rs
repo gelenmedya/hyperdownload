@@ -43,7 +43,7 @@ const ROWS: &[Row] = &[
     (Switch("hd-bt-listen", true), "Incoming connections", "Accept incoming peer connections on the listen port. Changes take effect when the engine restarts."),
     (Switch("hd-enable-upnp", true), "UPnP port forwarding", "Ask your router to forward the listen port. Changes take effect when the engine restarts."),
     (Edit("hd-torrent-proxy-mode"), "Torrent proxy mode", "Enter direct or socks5. When set to socks5, DHT, LPD, incoming connections and UDP trackers are forced off. Changes take effect when the engine restarts."),
-    (Edit("hd-torrent-proxy-url"), "Torrent SOCKS5 proxy", "Use socks5h://host:port, socks5://host:port, or host:port (optional user:pass@). Leave blank when direct. Changes take effect when the engine restarts."),
+    (Edit("hd-torrent-proxy-url"), "Torrent SOCKS5 proxy", "Use socks5h://host:port, socks5://host:port, or host:port (optional user:pass@). Leave blank when direct. Any proxy password is stored in plain text in options.json. Changes take effect when the engine restarts."),
     #[cfg(windows)]
     (Register, "Open .torrent files and magnet links", "Register hyperdownload with Windows. Existing default apps stay in place."),
     (Heading(I::FileVideoCamera), "Watching", ""),
@@ -240,7 +240,8 @@ impl Downloads {
                     ("seed-ratio", "0" | "0.0") => "Unlimited".into(),
                     ("hd-subtitle-language", _) => text.to_ascii_uppercase(),
                     ("hd-torrent-proxy-mode", "socks5") => "SOCKS5".into(),
-                    ("hd-torrent-proxy-mode", _) => "Direct".into(),
+                    ("hd-torrent-proxy-mode", "" | "direct") => "Direct".into(),
+                    ("hd-torrent-proxy-mode", _) => format!("Blocked (invalid: {text})"),
                     ("hd-torrent-proxy-url", "") => "Not set".into(),
                     ("hd-torrent-proxy-url", _) => editor::redact_proxy_display(text),
                     _ => text.to_owned(),
