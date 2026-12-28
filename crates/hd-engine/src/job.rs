@@ -207,7 +207,7 @@ impl Download {
     /// Goes on with a download from its `<file>.hdpart.json`: what was fetched is kept when the file on the server is still the same
     /// (its size and its `ETag` or date); else it starts again. `req.url` and `req.dir` may be left empty (the saved ones are used).
     pub fn continue_from(state: &Path, mut req: Request) -> std::io::Result<Download> {
-        let saved: Saved = serde_json::from_slice(&std::fs::read(state)?).map_err(std::io::Error::other)?;
+        let saved = Saved::read(state)?;
         req.url = saved.url.clone();
         if req.dir.as_os_str().is_empty() {
             req.dir = state.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -225,7 +225,7 @@ impl Download {
     /// A download from its `<file>.hdpart.json`, paused: it shows what it has and goes on at [`Download::resume`] (a program that
     /// starts again lists its unfinished downloads without fetching anything yet).
     pub fn paused_from(state: &Path, mut req: Request) -> std::io::Result<Download> {
-        let saved: Saved = serde_json::from_slice(&std::fs::read(state)?).map_err(std::io::Error::other)?;
+        let saved = Saved::read(state)?;
         req.url = saved.url.clone();
         if req.dir.as_os_str().is_empty() {
             req.dir = state.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -253,6 +253,20 @@ impl Download {
     /// The file it is (or will be) saved as, once known.
     pub fn target(&self) -> Option<PathBuf> {
         self.shared.book.lock().unwrap().target.clone()
+    }
+
+    /// The same while its unfinished file is there: another download may have the name of one that keeps nothing.
+    pub fn own_target(&self) -> Option<PathBuf> {
+        let b = self.shared.book.lock().unwrap();
+        b.target.clone().filter(|_| b.owns_part)
+    }
+
+    /// Whether it is running, and nobody asked it to stop.
+    pub fn is_going(&self) -> bool {
+        let b = self.shared.book.lock().unwrap();
+        matches!(b.phase, Phase::Starting | Phase::Running)
+            && !self.shared.cancel.load(Ordering::SeqCst)
+            && (b.resume_wanted || !self.shared.pause.load(Ordering::SeqCst))
     }
 
     pub fn url(&self) -> String {
@@ -588,6 +602,11 @@ pub fn discard_unfinished(target: &Path, url: &str) {
     if state.is_some_and(|s| s.url == url) {
         remove_part(target);
     }
+}
+
+/// Removes what an unfinished download left for `target`, when it can't be gone on with. The caller knows that it was its own.
+pub fn discard_left(target: &Path) {
+    remove_part(target);
 }
 
 /// `<target>.hdpart`, the file while it downloads.
