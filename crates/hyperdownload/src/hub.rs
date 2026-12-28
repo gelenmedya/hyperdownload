@@ -107,6 +107,8 @@ pub struct Hub {
     saved: Mutex<Vec<u8>>,
     /// The program is ending: the downloads are stopped for that, not by the user, and the list stays as it was before.
     closing: AtomicBool,
+    /// A download has its file now: the list is to be written soon.
+    pub placed: Arc<tokio::sync::Notify>,
 }
 
 /// Whether the list has to be written: it differs from what the file was last written with. Pure.
@@ -142,7 +144,7 @@ impl Hub {
             notices: Default::default(),
             admission: Default::default(), queue: Mutex::new(Queue::read(&data)), bandwidth: hd_engine::Limit::new(traffic.down),
             options, token, links: Default::default(), data, downloads, torrent, seeding, http: Mutex::new(Vec::new()),
-            ended: Mutex::new(Vec::new()), asking: Default::default(), next: AtomicU64::new(1), saved: Mutex::new(Vec::new()), closing: AtomicBool::new(false)
+            ended: Mutex::new(Vec::new()), asking: Default::default(), next: AtomicU64::new(1), saved: Mutex::new(Vec::new()), closing: AtomicBool::new(false), placed: Default::default()
         };
         let going = hub.restore();
         hub.restore_queue(going);
@@ -195,7 +197,7 @@ impl Hub {
                     match unfinished(l.target.as_deref(), req, &link, sole) {
                         Ok(download) => {
                             download.set_limit(l.limit);
-                            download.share_limit(self.bandwidth.clone());
+                            self.adopt(&download);
                             self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download, dir: l.dir, link });
                             if l.status == "active" { going.push(l.gid); }
                         }
@@ -217,6 +219,13 @@ impl Hub {
             fallback_url: Some(link.to_owned()).filter(|k| k != url), ..Default::default() }
     }
 
+    /// What every download in the list shares.
+    fn adopt(&self, download: &Download) {
+        download.share_limit(self.bandwidth.clone());
+        let placed = self.placed.clone();
+        download.on_place(move || placed.notify_one());
+    }
+
     /// The program ends: the list keeps saying which downloads ran, and they go on when it is started again.
     pub fn close(&self) {
         self.save();
@@ -225,6 +234,8 @@ impl Hub {
 
     /// Writes `jobs.json` (after any change, and now and then while downloads run).
     pub fn save(&self) {
+        // (held from the start: an older list is never written over a newer one)
+        let mut saved = self.saved.lock().unwrap();
         if self.closing.load(Ordering::SeqCst) { return; }
         let mut list: Vec<Listed> = Vec::new();
         for j in self.http.lock().unwrap().iter() {
@@ -255,7 +266,6 @@ impl Hub {
             // The timer asks every five seconds, also while nothing is being downloaded: the same list was written over the file
             // each time, a write to the disk every five seconds for as long as the program ran (reported on the rustyfiles Discord).
             // Only a list that changed is written.
-            let mut saved = self.saved.lock().unwrap();
             if !needs_writing(&saved, &bytes) {
                 return;
             }
@@ -297,7 +307,7 @@ impl Hub {
         let dir = req.dir.clone();
         let added = Some(hd_torrent::history::now_unix());
         let download = Download::paused(req);
-        download.share_limit(self.bandwidth.clone());
+        self.adopt(&download);
         download.set_limit(rate);
         self.http.lock().unwrap().push(HttpJob { gid, added, download, dir, link });
         self.note_start(gid, from_sheet);
@@ -327,7 +337,7 @@ impl Hub {
             let Some(job) = list.iter_mut().find(|j| j.gid == gid) else { return false };
             if same_folder(&job.dir, &dir) { return true; }
             let Some(download) = job.download.into_folder(dir.clone()) else { return false };
-            download.share_limit(self.bandwidth.clone());
+            self.adopt(&download);
             (job.download, job.dir) = (download, dir);
             true
         };
@@ -343,7 +353,7 @@ impl Hub {
             if list.iter().any(|j| j.download.target().as_deref() == Some(target)) { return false; }
             let Some(job) = list.iter_mut().find(|j| j.gid == gid) else { return false };
             let (Some(download), Some(dir)) = (job.download.go_on_with(target), target.parent()) else { return false };
-            download.share_limit(self.bandwidth.clone());
+            self.adopt(&download);
             (job.download, job.dir) = (download, dir.to_path_buf());
             true
         };
@@ -381,7 +391,7 @@ impl Hub {
             }
             Err(_) => Download::paused(req),
         };
-        download.share_limit(self.bandwidth.clone());
+        self.adopt(&download);
         download.set_limit(failed.limit);
         let mut http = self.http.lock().unwrap();
         let mut ended = self.ended.lock().unwrap();
