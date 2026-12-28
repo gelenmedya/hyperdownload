@@ -116,12 +116,17 @@ impl Options {
 
     pub fn http_proxy(&self) -> hd_engine::HttpProxy {
         let v = self.0.lock().unwrap();
-        match v[HTTP_PROXY_MODE].as_str().map(str::trim).map(str::to_ascii_lowercase).as_deref() {
-            Some("direct") => hd_engine::HttpProxy::Direct,
-            Some("manual") => hd_engine::HttpProxy::Manual(
-                hd_engine::normalize_http_proxy_url(v[HTTP_PROXY_URL].as_str().unwrap_or_default()),
-            ),
-            _ => hd_engine::HttpProxy::System,
+        match v.get(HTTP_PROXY_MODE) {
+            None | Some(Value::Null) => hd_engine::HttpProxy::System,
+            Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+                "" | "system" => hd_engine::HttpProxy::System,
+                "direct" => hd_engine::HttpProxy::Direct,
+                "manual" => hd_engine::HttpProxy::Manual(
+                    hd_engine::normalize_http_proxy_url(v[HTTP_PROXY_URL].as_str().unwrap_or_default()),
+                ),
+                _ => hd_engine::HttpProxy::Invalid(s.trim().to_owned()),
+            },
+            Some(other) => hd_engine::HttpProxy::Invalid(other.to_string()),
         }
     }
 
@@ -154,11 +159,16 @@ impl Options {
         for (key, default) in TEXT {
             options[key] = json!(values[key].as_str().unwrap_or(default));
         }
-        options[HTTP_PROXY_MODE] = json!(match values[HTTP_PROXY_MODE].as_str().map(str::trim).map(str::to_ascii_lowercase).as_deref() {
-            Some("direct") => "direct",
-            Some("manual") => "manual",
-            _ => "system",
-        });
+        options[HTTP_PROXY_MODE] = match values.get(HTTP_PROXY_MODE) {
+            None | Some(Value::Null) => json!("system"),
+            Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+                "" | "system" => json!("system"),
+                "direct" => json!("direct"),
+                "manual" => json!("manual"),
+                _ => json!(s.trim()),
+            },
+            Some(other) => json!(other.to_string()),
+        };
         options[HTTP_PROXY_URL] = json!(hd_engine::normalize_http_proxy_url(values[HTTP_PROXY_URL].as_str().unwrap_or_default()));
         if let Some(dir) = values["dir"].as_str().filter(|s| !s.is_empty()) { options["dir"] = json!(dir); }
         options["max-connection-per-server"] = options[SPLIT].clone();
@@ -383,19 +393,29 @@ mod tests {
         assert_eq!(exported[HTTP_PROXY_MODE], "system");
         assert_eq!(exported[HTTP_PROXY_URL], "");
 
+        // Unknown non-empty mode fails closed as Invalid instead of falling back to System or Direct.
         std::fs::write(
             dir.path().join("options.json"),
             json!({ HTTP_PROXY_MODE: "bogus", HTTP_PROXY_URL: "127.0.0.1:8888" }).to_string(),
         ).unwrap();
-        let fallback = Options::read(dir.path());
-        assert_eq!(fallback.http_proxy(), hd_engine::HttpProxy::System);
-        assert_eq!(fallback.export(json!({}))[HTTP_PROXY_MODE], "system");
-        assert_eq!(fallback.export(json!({}))[HTTP_PROXY_URL], "http://127.0.0.1:8888");
+        let invalid = Options::read(dir.path());
+        assert_eq!(invalid.http_proxy(), hd_engine::HttpProxy::Invalid("bogus".into()));
+        assert_eq!(invalid.export(json!({}))[HTTP_PROXY_MODE], "bogus");
+        assert_eq!(invalid.export(json!({}))[HTTP_PROXY_URL], "http://127.0.0.1:8888");
 
-        assert!(fallback.change(dir.path(), &json!({ HTTP_PROXY_MODE: "unknown" })).is_err());
-        assert!(fallback.change(dir.path(), &json!({ HTTP_PROXY_URL: "ftp://u:secret@127.0.0.1:21" })).is_err());
+        // Empty mode falls back to System (default).
+        std::fs::write(
+            dir.path().join("options.json"),
+            json!({ HTTP_PROXY_MODE: "", HTTP_PROXY_URL: "127.0.0.1:8888" }).to_string(),
+        ).unwrap();
+        let empty = Options::read(dir.path());
+        assert_eq!(empty.http_proxy(), hd_engine::HttpProxy::System);
+        assert_eq!(empty.export(json!({}))[HTTP_PROXY_MODE], "system");
 
-        fallback.change(dir.path(), &json!({ HTTP_PROXY_MODE: "manual", HTTP_PROXY_URL: "socks5h://u:p@127.0.0.1:1080" })).unwrap();
+        assert!(empty.change(dir.path(), &json!({ HTTP_PROXY_MODE: "unknown" })).is_err());
+        assert!(empty.change(dir.path(), &json!({ HTTP_PROXY_URL: "ftp://u:secret@127.0.0.1:21" })).is_err());
+
+        empty.change(dir.path(), &json!({ HTTP_PROXY_MODE: "manual", HTTP_PROXY_URL: "socks5h://u:p@127.0.0.1:1080" })).unwrap();
         let restored = Options::read(dir.path());
         assert_eq!(restored.http_proxy(), hd_engine::HttpProxy::Manual("socks5h://u:p@127.0.0.1:1080".into()));
 

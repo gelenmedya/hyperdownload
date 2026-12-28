@@ -248,3 +248,31 @@ fn manual_mode_with_empty_invalid_or_dead_proxy_fails_closed() {
     origin_h.join().unwrap();
     assert_eq!(origin_hits.load(Ordering::SeqCst), 0, "fail-closed manual mode must never contact origin directly");
 }
+
+#[test]
+fn invalid_mode_fails_closed_without_contacting_origin() {
+    let dir = TempDir::new("invalid-mode");
+    let (origin_port, origin_hits, origin_stop, origin_h) = serve_origin(PAYLOAD.to_vec());
+
+    let dl = Download::start(Request {
+        url: format!("http://127.0.0.1:{origin_port}/file.bin"),
+        dir: dir.path().to_path_buf(),
+        name: Some("invalid-mode.bin".into()),
+        connections: 1,
+        proxy: HttpProxy::Invalid("bogus".into()),
+        ..Default::default()
+    });
+    let phase = wait_done(&dl, Duration::from_secs(10));
+
+    origin_stop.store(true, Ordering::Relaxed);
+    origin_h.join().unwrap();
+
+    match phase {
+        Phase::Failed(msg) => {
+            assert!(msg.contains("bogus"), "expected invalid mode in error: {msg}");
+            assert!(msg.contains("fail-closed"), "expected fail-closed in error: {msg}");
+        }
+        other => panic!("expected Failed, got {other:?}"),
+    }
+    assert_eq!(origin_hits.load(Ordering::SeqCst), 0, "invalid proxy mode must never contact origin");
+}

@@ -23,6 +23,8 @@ pub enum HttpProxy {
     Direct,
     /// Use a configured HTTP, HTTPS, SOCKS4, SOCKS5, or SOCKS5h proxy URL.
     Manual(String),
+    /// Unrecognized non-empty value in configuration; fails closed without falling back.
+    Invalid(String),
 }
 
 /// Trim whitespace and prepend `http://` when no scheme is provided (`host:port` -> `http://host:port`).
@@ -88,6 +90,11 @@ pub(crate) fn agent(proxy: &HttpProxy) -> Result<ureq::Agent, String> {
         HttpProxy::System => cfg,
         HttpProxy::Direct => cfg.proxy(None),
         HttpProxy::Manual(raw) => cfg.proxy(Some(parse_http_proxy(raw)?)),
+        HttpProxy::Invalid(raw) => {
+            return Err(format!(
+                "HTTP proxy mode is unrecognized ('{raw}'; expected system, direct, or manual). Download blocked (fail-closed)."
+            ));
+        }
     };
     Ok(cfg.build().into())
 }
