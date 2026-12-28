@@ -120,7 +120,7 @@ pub struct Session {
     bind_device: Option<BindDevice>,
     pub(crate) connector: Arc<StreamConnector>,
     reqwest_client: reqwest::Client,
-    udp_tracker_client: UdpTrackerClient,
+    udp_tracker_client: Option<UdpTrackerClient>,
     disable_trackers: bool,
 
     // Lifecycle management
@@ -436,6 +436,10 @@ pub struct SessionOptions {
     /// Disable tracker communication
     pub disable_trackers: bool,
 
+    /// Disable UDP tracker communication (no UDP tracker socket is bound or dialed).
+    /// Also forced when `connect.proxy_url` is set.
+    pub disable_udp_trackers: bool,
+
     /// Enable fastresume, to restore state quickly after restart.
     pub fastresume: bool,
 
@@ -501,6 +505,7 @@ impl Default for SessionOptions {
             dht: Some(DhtSessionConfig::default()),
             bind_device_name: None,
             disable_trackers: false,
+            disable_udp_trackers: false,
             fastresume: false,
             persistence: None,
             peer_id: None,
@@ -524,6 +529,113 @@ impl Default for SessionOptions {
             restore_paused: false,
         }
     }
+}
+
+fn start_http_only_trackers(
+    info_hash: Id20,
+    peer_id: Id20,
+    trackers: Vec<url::Url>,
+    announce_port: u16,
+    reqwest_client: reqwest::Client,
+    force_interval: Option<Duration>,
+) -> Option<futures::stream::BoxStream<'static, SocketAddr>> {
+    if trackers.is_empty() {
+        return None;
+    }
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<SocketAddr>(16);
+    let info_hash_encoded = urlencoding::encode_binary(&info_hash.0).into_owned();
+    let peer_id_encoded = urlencoding::encode_binary(&peer_id.0).into_owned();
+    let s = async_stream::stream! {
+        let mut tasks = FuturesUnordered::new();
+        for tracker in trackers {
+            let client = reqwest_client.clone();
+            let tx = tx.clone();
+            let ih = info_hash_encoded.clone();
+            let pid = peer_id_encoded.clone();
+            tasks.push(async move {
+                let mut event = Some("started");
+                loop {
+                    let mut url = tracker.clone();
+                    let mut q = format!(
+                        "info_hash={ih}&peer_id={pid}&port={announce_port}&uploaded=0&downloaded=0&left=0&compact=1"
+                    );
+                    if let Some(ev) = event {
+                        q.push_str("&event=");
+                        q.push_str(ev);
+                    }
+                    if let Some(existing) = url.query() {
+                        q.push('&');
+                        q.push_str(existing);
+                    }
+                    url.set_query(Some(&q));
+                    let mut wait = force_interval.unwrap_or(Duration::from_secs(60));
+                    match client.get(url).send().await {
+                        Ok(resp) if resp.status().is_success() => {
+                            if let Ok(bytes) = resp.bytes().await {
+                                #[derive(Deserialize)]
+                                struct CompactResp<'a> {
+                                    #[serde(default)]
+                                    interval: Option<u64>,
+                                    #[serde(default, borrow)]
+                                    peers: Option<ByteBuf<'a>>,
+                                    #[serde(default, borrow)]
+                                    peers6: Option<ByteBuf<'a>>,
+                                }
+                                if let Ok((parsed, _)) = bencode::from_bytes_with_rest::<CompactResp>(&bytes) {
+                                    if force_interval.is_none()
+                                        && let Some(i) = parsed.interval
+                                    {
+                                        wait = Duration::from_secs(i.clamp(10, 600));
+                                    }
+                                    if let Some(p) = parsed.peers {
+                                        for chunk in p.0.chunks_exact(6) {
+                                            let ip = std::net::Ipv4Addr::new(chunk[0], chunk[1], chunk[2], chunk[3]);
+                                            let port = u16::from_be_bytes([chunk[4], chunk[5]]);
+                                            if tx.send(SocketAddr::from((ip, port))).await.is_err() {
+                                                return;
+                                            }
+                                        }
+                                    }
+                                    if let Some(p6) = parsed.peers6 {
+                                        for chunk in p6.0.chunks_exact(18) {
+                                            let mut octets = [0u8; 16];
+                                            octets.copy_from_slice(&chunk[..16]);
+                                            let ip = std::net::Ipv6Addr::from(octets);
+                                            let port = u16::from_be_bytes([chunk[16], chunk[17]]);
+                                            if tx.send(SocketAddr::from((ip, port))).await.is_err() {
+                                                return;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            event = None;
+                        }
+                        Ok(resp) => debug!(url=%tracker, status=?resp.status(), "HTTP tracker error"),
+                        Err(e) => debug!(url=%tracker, error=%e, "HTTP tracker request failed"),
+                    }
+                    tokio::time::sleep(wait).await;
+                }
+            });
+        }
+        drop(tx);
+        while !tasks.is_empty() {
+            tokio::select! {
+                Some(()) = tasks.next() => {}
+                addr = rx.recv() => {
+                    if let Some(a) = addr {
+                        yield a;
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+        while let Some(a) = rx.recv().await {
+            yield a;
+        }
+    };
+    Some(s.boxed())
 }
 
 fn torrent_file_from_info_bytes(info_bytes: &[u8], trackers: &[url::Url]) -> anyhow::Result<Bytes> {
@@ -745,9 +857,15 @@ impl Session {
                 None
             };
 
-            let udp_tracker_client = UdpTrackerClient::new(token.clone(), bind_device.as_ref())
-                .await
-                .context("error creating UDP tracker client")?;
+            let udp_tracker_client = if opts.disable_udp_trackers || proxy_url.is_some() {
+                None
+            } else {
+                Some(
+                    UdpTrackerClient::new(token.clone(), bind_device.as_ref())
+                        .await
+                        .context("error creating UDP tracker client")?,
+                )
+            };
 
             let lsd = {
                 if opts.disable_local_service_discovery {
@@ -1618,16 +1736,31 @@ impl Session {
             info_hash,
             session: self.clone(),
         };
-        let tracker_rx = TrackerComms::start(
-            info_hash,
-            self.peer_id,
-            trackers.into_iter().collect(),
-            Box::new(tracker_rx_stats),
-            force_tracker_interval,
-            self.announce_port().unwrap_or(4240),
-            self.reqwest_client.clone(),
-            self.udp_tracker_client.clone(),
-        );
+        let tracker_rx = if let Some(udp_tracker_client) = self.udp_tracker_client.clone() {
+            TrackerComms::start(
+                info_hash,
+                self.peer_id,
+                trackers.into_iter().collect(),
+                Box::new(tracker_rx_stats),
+                force_tracker_interval,
+                self.announce_port().unwrap_or(4240),
+                self.reqwest_client.clone(),
+                udp_tracker_client,
+            )
+        } else {
+            let http_trackers: Vec<url::Url> = trackers
+                .into_iter()
+                .filter(|t| matches!(t.scheme(), "http" | "https"))
+                .collect();
+            start_http_only_trackers(
+                info_hash,
+                self.peer_id,
+                http_trackers,
+                self.announce_port().unwrap_or(4240),
+                self.reqwest_client.clone(),
+                force_tracker_interval,
+            )
+        };
 
         let initial_peers_rx = if initial_peers.is_empty() {
             None
