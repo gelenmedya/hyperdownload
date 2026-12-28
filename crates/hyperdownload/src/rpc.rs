@@ -132,6 +132,11 @@ fn flag(options: &Value, key: &str) -> bool {
     options[key] == true || options[key] == "true"
 }
 
+/// "hd-own-folder": "false" with a "dir": a torrent of several files goes into that folder itself, not into one with its name there.
+fn is_flat(options: &Value) -> bool {
+    options.get("dir").is_some() && options.get("hd-own-folder").is_some() && !flag(options, "hd-own-folder")
+}
+
 // The Add sheet sends an explicit false for Start now. Ordinary aria2 callers omit
 // the option and follow the configured concurrency limit.
 fn force_on_add(options: &Value) -> bool {
@@ -142,6 +147,7 @@ fn add_options(options: &Value) -> AddOptions {
     AddOptions {
         dir: opt_str(options, "dir").map(PathBuf::from),
         sort_by_kind: flag(options, "hd-sort-by-kind"),
+        flat: is_flat(options),
         // (an app that asks for itself says "hd-ask-files": "false": the suggested files then, without a question here. A preview is
         // a question, whatever the rest says.)
         use_suggested: options.get("hd-ask-files").is_some_and(|_| !flag(options, "hd-ask-files")) && !flag(options, "hd-preview"),
@@ -536,7 +542,7 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             if dir.as_ref().is_some_and(|d| !d.is_absolute()) { return Err(bad("Choose an absolute download folder.")); }
             let later = preview && params.get(1).is_some_and(Value::is_null);
             let rate = crate::options::job_rate(params.get(2).unwrap_or(&empty)).map_err(bad)?;
-            if let Some(dir) = dir { hub.torrent.set_pending_dir(key, dir); }
+            if let Some(dir) = dir { hub.torrent.set_pending_dir(key, dir, is_flat(params.get(2).unwrap_or(&empty))); }
             hub.torrent.accept(key, (!later).then_some(files), options, owner).map_err(|e| bad(e.to_string()))?;
             if preview {
                 let opts = params.get(2).unwrap_or(&empty);

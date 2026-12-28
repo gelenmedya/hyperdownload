@@ -111,6 +111,8 @@ pub struct Pending {
 pub struct AddOptions {
     pub dir: Option<PathBuf>,
     pub sort_by_kind: bool,
+    /// The files go into `dir` itself: a torrent of several gets no folder of its own there.
+    pub flat: bool,
     pub use_suggested: bool,
     pub paused: bool,
     /// A preview always waits, even for one file. It is private until Download.
@@ -601,10 +603,10 @@ impl Engine {
         self.accept(key, Some(files), None, "")
     }
 
-    /// Another folder for an addition whose files are being chosen.
-    pub fn set_pending_dir(&self, key: u64, dir: PathBuf) {
+    /// Another folder for an addition whose files are being chosen; `flat` as in `AddOptions`.
+    pub fn set_pending_dir(&self, key: u64, dir: PathBuf, flat: bool) {
         if let Some(p) = self.pending.lock().unwrap().iter_mut().find(|p| p.key == key && p.choice.is_some()) {
-            (p.options.dir, p.options.sort_by_kind) = (Some(dir), false);
+            (p.options.dir, p.options.sort_by_kind, p.options.flat) = (Some(dir), false, flat);
         }
     }
 
@@ -796,6 +798,7 @@ impl Engine {
                     root.push(kind);
                 }
             }
+            if opts.flat { return root; }
             root.join(output_folder.strip_prefix(&s.download_dir).unwrap_or(Path::new("")))
         });
         let found: Vec<usize> = info.iter_file_details().enumerate()
