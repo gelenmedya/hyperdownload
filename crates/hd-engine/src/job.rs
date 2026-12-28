@@ -903,7 +903,7 @@ fn probe_with_fallback(shared: &Arc<Shared>, agent: &ureq::Agent, rewrite: impl 
             Ok(p) => return Ok(p),
             // refused: once more from the address the browser's own download had reached (a link only a browser may follow, or
             // one it has used up), or from the pasted URL when the rewritten one was refused, without the cookies when that is another site
-            Err(Fail::Refused(_)) if fallback.is_some() => {
+            Err(Fail::Refused(_) | Fail::Useless(_)) if fallback.is_some() => {
                 turn_to(shared, fallback.take().unwrap_or_default());
                 continue;
             }
@@ -916,7 +916,7 @@ fn probe_with_fallback(shared: &Arc<Shared>, agent: &ureq::Agent, rewrite: impl 
                 }
                 continue;
             }
-            Err(f @ Fail::Refused(_)) => return Err(Phase::Failed(f.to_string())),
+            Err(f @ (Fail::Refused(_) | Fail::Useless(_))) => return Err(Phase::Failed(f.to_string())),
             Err(Fail::Again(e)) => {
                 tries += 1;
                 // An address that fails before it answers at all, twice in a row (a redirect without a Location header, a link tied to

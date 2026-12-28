@@ -500,6 +500,16 @@ fn a_cookie_follows_a_redirect_on_its_own_site_and_to_no_other() {
     assert!(there.lock().unwrap().iter().all(|h| !h.contains("sid=1")), "another site never gets it");
 }
 
+/// It was asked again and again, for more than twenty seconds, as if the network were away.
+#[test]
+fn a_link_that_only_leads_in_a_circle_is_an_error_at_once() {
+    let (at, _) = scripted(|_, _| plain("302 Found", "Location: /round\r\n", b""));
+    let started = Instant::now();
+    let d = Download::start(Request { url: format!("{at}/round"), dir: folder("circle"), ..Default::default() });
+    assert!(matches!(d.wait().phase, Phase::Failed(ref e) if e.contains("too many redirects")), "{:?}", d.phase());
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+}
+
 /// The session ended while the download was paused: the page that asks to sign in was saved as "s (1).bin", and called complete.
 #[test]
 fn a_page_in_the_place_of_a_file_that_was_started_is_not_saved_as_it() {

@@ -49,6 +49,8 @@ pub(crate) struct Probe {
 pub(crate) enum Fail {
     /// The server said no (4xx): asking again will not help.
     Refused(u16),
+    /// The server answered, with something that is of no use: asking again rarely helps.
+    Useless(String),
     /// Anything that may pass (a 5xx, a lost connection, a timeout).
     Again(String),
 }
@@ -57,7 +59,7 @@ impl std::fmt::Display for Fail {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Fail::Refused(code) => write!(f, "the server refused the download (HTTP {code})"),
-            Fail::Again(e) => f.write_str(e),
+            Fail::Useless(e) | Fail::Again(e) => f.write_str(e),
         }
     }
 }
@@ -77,9 +79,9 @@ fn get_through(cfg: &ProxyConfig, agent: &ureq::Agent, url: &str, req: &Request,
             return Ok(resp);
         }
         let to = header(&resp, "location").ok_or_else(|| Fail::Again("a redirect without an address".into()))?;
-        url = redirected(&url, &to).ok_or_else(|| Fail::Again("a redirect to an address that is not http or https".into()))?;
+        url = redirected(&url, &to).ok_or_else(|| Fail::Useless("a redirect to an address that is not http or https".into()))?;
     }
-    Err(Fail::Again("too many redirects".into()))
+    Err(Fail::Useless("too many redirects".into()))
 }
 
 /// Where a `Location` leads from `base` (RFC 3986 §5.2): it may be a whole address or only a part of one.
