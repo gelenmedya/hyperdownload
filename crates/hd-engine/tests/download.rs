@@ -521,6 +521,18 @@ fn an_empty_file_arrives_as_an_empty_file() {
     assert!(!part_of(&p).exists());
 }
 
+#[test]
+fn a_folder_deleted_while_paused_is_made_again() {
+    let s = serve(4 * MB, steady());
+    let dir = folder("folder-gone").join("in").join("here");
+    std::fs::create_dir_all(&dir).unwrap();
+    let d = paused_part_way(&s, &dir, "d.bin", MB);
+    std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    d.resume();
+    assert_eq!(done_path(&d), dir.join("d.bin"));
+    assert!(std::fs::read(dir.join("d.bin")).unwrap() == *s.body);
+}
+
 /// The session ended while the download was paused: the page that asks to sign in was saved as "s (1).bin", and called complete.
 #[test]
 fn a_page_in_the_place_of_a_file_that_was_started_is_not_saved_as_it() {

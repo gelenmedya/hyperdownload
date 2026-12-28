@@ -992,6 +992,12 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
         // It starts again: what an earlier run left is no use, and it kept its own name from the new file ("f (1).bin").
         shared.discard_part();
     }
+    // (deleted while the download was paused: it failed with "cannot find the path")
+    if !req.dir.is_dir()
+        && let Err(e) = std::fs::create_dir_all(&req.dir)
+    {
+        return Phase::Failed(format!("{}: {e}", req.dir.display()));
+    }
     let target = if same { req.dir.join(&name) } else { names::free_path(&req.dir, &name, |p| p.exists() || part_of(p).exists()) };
     if let Some(total) = probe.total {
         // (what it takes on the disk, not its length: that is the whole size from the start)
