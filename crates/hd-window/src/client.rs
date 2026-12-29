@@ -6,10 +6,11 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::model::{Filter, Snapshot};
+use crate::model::{BrowserContact, ContactAge, Filter, Snapshot};
 
 #[derive(Clone)]
 pub struct Places {
+    pub language: crate::i18n::Language,
     pub data: PathBuf,
     pub downloads: PathBuf,
     pub engine: PathBuf,
@@ -21,6 +22,7 @@ impl Places {
         let v: Value = read(&dir.join("host.json")).unwrap_or_default();
         let path = |key: &str| v[key].as_str().filter(|s| !s.is_empty()).map(PathBuf::from);
         Self {
+            language: crate::i18n::Language::English,
             data: path("data").unwrap_or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
                 .unwrap_or_else(std::env::temp_dir).join("HyperDownload")),
             downloads: path("downloads").unwrap_or_else(|| std::env::var_os("USERPROFILE").map(PathBuf::from)
@@ -32,7 +34,7 @@ impl Places {
 
     fn start(&self) -> Result<(), String> {
         let mut cmd = Command::new(&self.engine);
-        cmd.arg("serve").arg("--data").arg(&self.data).arg("--downloads").arg(&self.downloads)
+        cmd.env("HD_UI_LANGUAGE", self.language.code()).arg("serve").arg("--data").arg(&self.data).arg("--downloads").arg(&self.downloads)
             .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         #[cfg(windows)]
         {
@@ -174,18 +176,18 @@ impl Client {
     }
 }
 
-fn browser_status(path: &Path) -> String {
+fn browser_status(path: &Path) -> BrowserContact {
     let Some(age) = path.metadata().ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()) else {
-        return "No connection yet. Open the extension in your browser to check.".into();
+        return BrowserContact::default();
     };
     let version = std::fs::read_to_string(path).unwrap_or_default();
-    let contact = match age.as_secs() {
-        0..60 => "Connected in the last minute".to_owned(),
-        n @ 60..3600 => format!("Last connected {} min ago", n / 60),
-        n @ 3600..86400 => format!("Last connected {} h ago", n / 3600),
-        n => format!("Last connected {} d ago", n / 86400),
+    let age = match age.as_secs() {
+        0..60 => ContactAge::Recent,
+        n @ 60..3600 => ContactAge::Minutes(n / 60),
+        n @ 3600..86400 => ContactAge::Hours(n / 3600),
+        n => ContactAge::Days(n / 86400),
     };
-    if version.is_empty() { contact } else { format!("{contact} · v{version}") }
+    BrowserContact { age, version }
 }
 
 #[cfg(test)]
@@ -196,11 +198,11 @@ mod tests {
     fn browser_contact_is_local_and_older_extensions_can_omit_the_version() {
         let path = std::env::temp_dir().join(format!("hd-extension-{}.version", std::process::id()));
         std::fs::write(&path, "0.2.2").unwrap();
-        assert!(browser_status(&path).ends_with("v0.2.2"));
+        assert!(browser_status(&path).label(crate::i18n::Language::English).ends_with("v0.2.2"));
         std::fs::write(&path, "").unwrap();
-        assert!(browser_status(&path).starts_with("Connected"));
+        assert!(browser_status(&path).label(crate::i18n::Language::English).starts_with("Connected"));
         std::fs::remove_file(&path).unwrap();
-        assert!(browser_status(&path).starts_with("No connection"));
+        assert!(browser_status(&path).label(crate::i18n::Language::English).starts_with("No connection"));
     }
 
     #[test]

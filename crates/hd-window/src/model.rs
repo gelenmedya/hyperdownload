@@ -243,12 +243,31 @@ impl Row {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum ContactAge { #[default] Never, Recent, Minutes(u64), Hours(u64), Days(u64) }
+
+#[derive(Default, PartialEq)]
+pub struct BrowserContact { pub age: ContactAge, pub version: String }
+
+impl BrowserContact {
+    pub fn label(&self, language: crate::i18n::Language) -> String {
+        let text = match self.age {
+            ContactAge::Never => language.tr("No connection yet. Open the extension in your browser to check.").to_owned(),
+            ContactAge::Recent => language.tr("Connected in the last minute").to_owned(),
+            ContactAge::Minutes(n) => language.format("Last connected {} min ago", &[&n.to_string()]),
+            ContactAge::Hours(n) => language.format("Last connected {} h ago", &[&n.to_string()]),
+            ContactAge::Days(n) => language.format("Last connected {} d ago", &[&n.to_string()]),
+        };
+        if self.version.is_empty() { text } else { format!("{text} · v{}", self.version) }
+    }
+}
+
 #[derive(Default, PartialEq)]
 pub struct Snapshot {
     pub options: Value,
     pub players: Value,
     pub version: String,
-    pub browser: String,
+    pub browser: BrowserContact,
     pub slow: bool,
     pub concurrent: u64,
     pub rates: [u64; 4],
@@ -274,7 +293,7 @@ impl Snapshot {
             options: v["options"].clone(),
             players: v["players"].clone(),
             version: v["version"].as_str().unwrap_or("Unknown").to_owned(),
-            browser: String::new(),
+            browser: BrowserContact::default(),
             slow: v["options"]["hd-slow-mode"] == "true",
             concurrent: num(&v["options"]["max-concurrent-downloads"]),
             rates: crate::limits::RATES.map(|(key, _, default)| v["options"].get(key).map_or(default, num)),
@@ -438,4 +457,13 @@ mod tests {
         assert_eq!(s.visible(Downloading, "", Sort::Speed), vec![1, 2]);
         assert_eq!(s.visible(Downloading, "", Sort::Size), vec![1, 2]);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn browser_contact_localizes_age_without_changing_version() {
+    use crate::i18n::Language;
+    let contact = BrowserContact { age: ContactAge::Hours(3), version: "1.2+beta".into() };
+    assert_eq!(contact.label(Language::Korean), "마지막 연결: 3시간 전 · v1.2+beta");
+    assert_eq!(contact.label(Language::English), "Last connected 3 h ago · v1.2+beta");
 }

@@ -123,15 +123,17 @@ fn launch_error(message: &str) {
 
 fn main() {
     let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)) else { return };
-    let places = client::Places::read(&dir);
+    let mut places = client::Places::read(&dir);
     let args = std::env::args_os().skip(1).map(|s| s.to_string_lossy().into_owned());
     let (request, fallback, language) = match launch::parse(args) {
         Ok(args) => args,
         Err(e) => return launch_error(&format!("Could not open the player. {e}")),
     };
     let host_look = std::fs::read(look::path(&dir)).ok();
-    let host_language = host_look.as_deref().and_then(|data| serde_json::from_slice::<serde_json::Value>(data).ok());
+    let host_language = host_look.as_deref().and_then(|data| serde_json::from_slice::<serde_json::Value>(data).ok())
+        .filter(|v| v["version"] == 1 && v["theme"].is_string() && v["colors"].is_object());
     let effective_language = i18n::Language::choose(host_language.as_ref().and_then(|value| value["language"].as_str()), language);
+    places.language = effective_language;
     let page = match request {
         #[cfg(windows)]
         Request::Watch(watch) => return player::run(places, watch, fallback, effective_language),

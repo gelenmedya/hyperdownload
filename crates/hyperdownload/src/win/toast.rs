@@ -80,13 +80,13 @@ fn show(message: Toast) -> windows::core::Result<()> {
 
 pub fn window(args: &[&str]) -> std::io::Result<()> {
     let exe = std::env::current_exe()?.with_file_name("hyperdownload-window.exe");
-    Command::new(exe).args(args).spawn().map(|_| ())
+    Command::new(exe).arg("--lang").arg(crate::ui_language::current().code()).args(args).spawn().map(|_| ())
 }
 
 pub fn activate(action: &str) {
     if perform(action).is_none() {
         // A cleared or moved download should still leave the user somewhere useful.
-        if let Err(e) = window(&[]) { crate::console::fail(false, &format!("Could not open hyperdownload. {e}")); }
+        if let Err(e) = window(&[]) { crate::console::fail(false, &crate::ui_language::current().format("Could not open hyperdownload. {}", &[&e.to_string()])); }
     }
 }
 

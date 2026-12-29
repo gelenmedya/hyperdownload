@@ -17,6 +17,8 @@ mod host;
 mod hub;
 mod launch;
 #[cfg(any(windows, test))]
+mod ui_language;
+#[cfg(any(windows, test))]
 mod notify;
 #[cfg(windows)]
 mod tray;

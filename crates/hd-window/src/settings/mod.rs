@@ -236,7 +236,7 @@ impl Downloads {
                     ("split", "0") => p.tr("Automatic").into(),
                     ("seed-time", "") => p.tr("Unlimited").into(),
                     ("seed-time", "0") => p.tr("Off").into(),
-                    ("seed-time", _) => format!("{text} min"),
+                    ("seed-time", _) => p.tr_format("{} min", &[text]),
                     ("seed-ratio", "0" | "0.0") => p.tr("Unlimited").into(),
                     ("hd-subtitle-language", _) => text.to_ascii_uppercase(),
                     _ => text.to_owned(),
@@ -253,7 +253,7 @@ impl Downloads {
                 if self.settings.registered { description = p.tr("Registered. Choose hyperdownload in Windows Default apps.").into(); }
                 "Register"
             }
-            Browser => { description = state.browser.clone(); "Add-ons" }
+            Browser => { description = state.browser.label(p.language); "Add-ons" }
             Repository => {
                 description = p.tr_format("Window {} · Engine {} · Updates through rustyfiles", &[env!("CARGO_PKG_VERSION"), &state.version]);
                 "Repository"
