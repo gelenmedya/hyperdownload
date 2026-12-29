@@ -313,7 +313,10 @@ impl Seeding {
                 } else {
                     st.seeding_at.remove(hash);
                     if !v.finished && st.saved.stopped.remove(hash) {
-                        // downloading again (more files chosen): a new turn when it is finished
+                        // downloading again (more files chosen): a new turn when it is finished, which what the last one
+                        // had counted would end at once
+                        st.saved.uploaded.remove(hash);
+                        st.saved.seeded_secs.remove(hash);
                         self.save(&mut st);
                     }
                 }
