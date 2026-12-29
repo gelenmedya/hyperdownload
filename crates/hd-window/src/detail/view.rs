@@ -44,11 +44,7 @@ impl Downloads {
         let p = self.look.palette;
         let mut facts = vec![
             ("Download", model::speed(Some(row.speed))),
-            ("Time left", row.eta.map_or_else(|| "—".into(), |t| match t {
-                0..=59 => format!("{t} s"),
-                60..=3599 => format!("{} min", t / 60),
-                _ => format!("{} h {} min", t / 3600, t / 60 % 60),
-            })),
+            ("Time left", model::duration(row.eta, p.language)),
         ];
         if row.torrent && !row.source.is_empty() {
             facts.extend([
@@ -62,8 +58,8 @@ impl Downloads {
             facts.push(("Received", bytes(if row.group() == Filter::Finished { row.total } else { row.done })));
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
-        if let Some(added) = row.added { facts.push(("Added", model::age(now.saturating_sub(added)))); }
-        if let Some(end) = row.finished { facts.push(("Finished", model::age(now.saturating_sub(end)))); }
+        if let Some(added) = row.added { facts.push(("Added", model::age(now.saturating_sub(added), p.language))); }
+        if let Some(end) = row.finished { facts.push(("Finished", model::age(now.saturating_sub(end), p.language))); }
         let mut grid = v_flex().gap(space::SM);
         for pair in facts.chunks(2) {
             grid = grid.child(h_flex().gap(space::SM).children(pair.iter().map(|(k, v)| field(*k, v.clone(), p))));
@@ -72,7 +68,7 @@ impl Downloads {
         if row.state == Filter::Failed && let Some((word, _)) = row.toggle() {
             let gid = row.gid.clone();
             actions = actions.child(button("retry", p.tr_format("{} · Space", &[p.tr(word)]), p).h(rems(2.)).px(space::SM)
-                .text_color(p.accent).child(Icon::new(I::RotateCw).size(icon::SM)).child(word)
+                .text_color(p.accent).child(Icon::new(I::RotateCw).size(icon::SM)).child(p.tr(word))
                 .on_click(cx.listener(move |v, _, _, cx| v.toggle(Some(&gid), cx))));
         }
         if crate::limits::can_limit(row) {
@@ -167,10 +163,10 @@ impl Downloads {
             }
             Tab::Connections if pane.connections.lines.is_empty() => return note("No byte ranges reported.", p),
             Tab::Connections => {
-                for (range, state, f) in &pane.connections.lines {
+                for line in &pane.connections.lines {
                     body = body.child(v_flex().flex_none().py(space::SM).gap(space::XS)
-                        .child(div().child(range.clone())).child(meter(*f, p))
-                        .child(ty::CAPTION.apply(div()).text_color(p.secondary).child(state.clone())));
+                        .child(div().child(line.range_label(p.language))).child(meter(line.fraction, p))
+                        .child(ty::CAPTION.apply(div()).text_color(p.secondary).child(line.caption(p.language))));
                 }
             }
         }
@@ -188,7 +184,7 @@ impl Downloads {
             .border_b(BORDER).border_color(p.divider);
         for &tab in Tab::for_row(row) {
             let active = pane.tab == tab;
-            tabs = tabs.child(button(tab.label(), tab.label(), p).aria_selected(active)
+            tabs = tabs.child(button(tab.label(), p.tr(tab.label()), p).aria_selected(active)
                 .h(rems(1.75)).px(space::XS).when(active, |d| d.bg(p.selection).text_color(p.accent))
                 .child(p.tr(tab.label())).on_click(cx.listener(move |v, _, _, cx| v.tab(tab, cx))));
         }

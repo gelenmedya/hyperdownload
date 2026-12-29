@@ -339,6 +339,16 @@ impl Language {
             "Could not read the peer list." => "피어 목록을 읽을 수 없습니다.",
             "Could not read the tracker list." => "트래커 목록을 읽을 수 없습니다.",
             "{} · Enter" => "{} · Enter",
+            "Just now" => "방금",
+            "{} min ago" => "{}분 전",
+            "{} h ago" => "{}시간 전",
+            "1 day ago" => "1일 전",
+            "{} days ago" => "{}일 전",
+            "{} s" => "{}초",
+            "{} h {} min" => "{}시간 {}분",
+            "Open-ended stream" => "길이가 정해지지 않은 스트림",
+            "Bytes {}–{}" => "바이트 {}–{}",
+            "Waiting" => "대기 중",
             _ => source,
         }
     }
