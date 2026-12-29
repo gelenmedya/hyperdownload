@@ -46,6 +46,88 @@ pub enum StorageMode {
     Window,
 }
 
+/// Outgoing proxy mode for BitTorrent traffic (peers, trackers, discovery).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProxyMode {
+    #[default]
+    Direct,
+    Socks5,
+    /// Unrecognized non-empty value in configuration; blocks torrents fail-closed.
+    Invalid,
+}
+
+/// Validates and normalizes a SOCKS5 proxy endpoint into `socks5h://[user:pass@]host:port`.
+/// Accepts `socks5h://`, `socks5://`, or bare `host:port` (including IPv6 `[::1]:port`).
+pub fn normalize_socks5_url(raw: &str) -> anyhow::Result<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("SOCKS5 proxy URL is empty.");
+    }
+    if trimmed.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        anyhow::bail!("SOCKS5 proxy URL cannot contain whitespace or control characters.");
+    }
+    let rest = if let Some((scheme, after)) = trimmed.split_once("://") {
+        let s = scheme.to_ascii_lowercase();
+        if s != "socks5" && s != "socks5h" {
+            anyhow::bail!("Unsupported proxy scheme '{scheme}'. Use socks5h:// or socks5://.");
+        }
+        after
+    } else {
+        trimmed
+    };
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    if authority.contains(['/', '?', '#']) {
+        anyhow::bail!("SOCKS5 proxy URL cannot include a path, query, or fragment.");
+    }
+    let (userinfo, hostport) = match authority.rsplit_once('@') {
+        Some((ui, hp)) => (Some(ui), hp),
+        None => (None, authority),
+    };
+    let (host, port_str) = if hostport.starts_with('[') {
+        let (h, p) = hostport
+            .split_once("]:")
+            .ok_or_else(|| anyhow::anyhow!("IPv6 SOCKS5 proxy must be formatted as [host]:port."))?;
+        let inner = &h[1..];
+        if inner.is_empty() {
+            anyhow::bail!("SOCKS5 proxy host is missing.");
+        }
+        (format!("[{inner}]"), p)
+    } else {
+        let (h, p) = hostport
+            .rsplit_once(':')
+            .ok_or_else(|| anyhow::anyhow!("SOCKS5 proxy must include a port (host:port)."))?;
+        if h.is_empty() || h.contains(':') {
+            anyhow::bail!("SOCKS5 proxy host is invalid.");
+        }
+        (h.to_owned(), p)
+    };
+    let port: u16 = port_str
+        .parse()
+        .ok()
+        .filter(|&p| p > 0)
+        .ok_or_else(|| anyhow::anyhow!("SOCKS5 proxy port must be between 1 and 65535."))?;
+    Ok(match userinfo {
+        Some(ui) if !ui.is_empty() => format!("socks5h://{ui}@{host}:{port}"),
+        _ => format!("socks5h://{host}:{port}"),
+    })
+}
+
+/// Masks any `user:pass@` credentials in a proxy URL for safe logging and UI display.
+pub fn redact_proxy_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let (prefix, rest) = match trimmed.split_once("://") {
+        Some((scheme, after)) => (format!("{scheme}://"), after),
+        None => (String::new(), trimmed),
+    };
+    match rest.rsplit_once('@') {
+        Some((ui, host)) => {
+            let mask = if ui.contains(':') { "***:***" } else { "***" };
+            format!("{prefix}{mask}@{host}")
+        }
+        None => trimmed.to_owned(),
+    }
+}
+
 /// Motor yapılandırması (platform tarafından verilir).
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
@@ -57,6 +139,8 @@ pub struct EngineConfig {
     pub enable_lpd: bool,
     pub enable_listen: bool,
     pub enable_upnp: bool,
+    pub proxy_mode: ProxyMode,
+    pub proxy_url: Option<String>,
 }
 
 impl Default for EngineConfig {
@@ -70,6 +154,8 @@ impl Default for EngineConfig {
             enable_lpd: true,
             enable_listen: true,
             enable_upnp: true,
+            proxy_mode: ProxyMode::Direct,
+            proxy_url: None,
         }
     }
 }
@@ -250,6 +336,8 @@ pub struct Engine {
     user_paused: Mutex<HashSet<String>>,
     /// `adopt_window`un ilk başarısız denemesi (zaman aşımı iletisi için).
     adopt_started: Mutex<HashMap<usize, std::time::Instant>>,
+    /// Fail-closed reason when `ProxyMode::Socks5` is active with a missing or invalid proxy URL.
+    proxy_block: Option<String>,
 }
 
 fn load_json_set(path: &Path) -> HashSet<String> {
@@ -346,26 +434,65 @@ impl Engine {
             std::fs::create_dir_all(&root)
                 .with_context(|| format!("pencere klasörü oluşturulamadı: {root:?}"))?;
         }
+        let (socks_proxy_url, proxy_block) = match cfg.proxy_mode {
+            ProxyMode::Direct => (None, None),
+            ProxyMode::Invalid => {
+                let reason = "Torrent proxy mode is unrecognized (expected 'direct' or 'socks5'). Torrents are paused and blocked (fail-closed).".to_owned();
+                tracing::error!("{reason}");
+                (None, Some(reason))
+            }
+            ProxyMode::Socks5 => {
+                let raw = cfg.proxy_url.as_deref().unwrap_or("");
+                match normalize_socks5_url(raw) {
+                    Ok(url) => {
+                        tracing::info!(proxy = %redact_proxy_url(&url), "strict SOCKS5 torrent mode enabled");
+                        (Some(url), None)
+                    }
+                    Err(e) => {
+                        let reason = format!(
+                            "Torrent SOCKS5 proxy is invalid or missing ({}): {e}. Torrents are paused and blocked (fail-closed).",
+                            if raw.trim().is_empty() { "empty".to_owned() } else { redact_proxy_url(raw) }
+                        );
+                        tracing::error!("{reason}");
+                        (None, Some(reason))
+                    }
+                }
+            }
+        };
+        let strict_socks = cfg.proxy_mode != ProxyMode::Direct;
+        let fail_closed = proxy_block.is_some();
+
         let make_opts = |port: u16| SessionOptions {
             // Pencere kipinde fastresume KAPALI: pencere silmeleri have-bitfield'ını bayatlatır; geri
             // yüklenen torrent ilk doğrulamadan (parça dosyalarını hash'leyerek) geçer.
             fastresume: !window_mode,
             persistence: Some(SessionPersistenceConfig::Json { folder: Some(data_dir.join("session")) }),
             // Geri yüklenenler duraklatılmış başlar; pencere uygulanınca bakım döngüsü başlatır.
-            restore_paused: window_mode,
+            restore_paused: window_mode || fail_closed,
             default_storage_factory: window_mode
                 .then(|| WindowStorageFactory::new(window.clone()).boxed()),
-            listen: cfg.enable_listen.then(|| ListenerOptions {
+            listen: (!strict_socks && cfg.enable_listen).then(|| ListenerOptions {
                 mode: ListenerMode::TcpAndUtp,
                 listen_addr: SocketAddr::from((Ipv6Addr::UNSPECIFIED, port)),
                 enable_upnp_port_forwarding: cfg.enable_upnp,
                 ..Default::default()
             }),
-            disable_local_service_discovery: !cfg.enable_lpd,
+            connect: strict_socks.then(|| librqbit::ConnectionOptions {
+                proxy_url: Some(
+                    socks_proxy_url
+                        .clone()
+                        .unwrap_or_else(|| "socks5h://127.0.0.1:1".to_owned()),
+                ),
+                enable_tcp: !fail_closed,
+                peer_opts: None,
+            }),
+            disable_trackers: fail_closed,
+            disable_udp_trackers: strict_socks,
+            disable_local_service_discovery: strict_socks || !cfg.enable_lpd,
             client_name_and_version: Some(format!("torwatch {}", env!("CARGO_PKG_VERSION"))),
             // the DHT's state in this engine's own data folder: the library's default is one file for every program on the PC, and a
             // second engine (a portable copy beside the installed one, a test while it runs) failed to start on it
-            dht: cfg.enable_dht.then(|| librqbit::DhtSessionConfig {
+            dht: (!strict_socks && cfg.enable_dht).then(|| librqbit::DhtSessionConfig {
                 persistence: Some(librqbit::dht::DhtPersistenceConfig { config_filename: Some(data_dir.join("dht.json")), ..Default::default() }),
                 ..Default::default()
             }),
@@ -376,10 +503,11 @@ impl Engine {
         let session = match Session::new_with_opts(effective_dir.clone(), make_opts(cfg.listen_port)).await
         {
             Ok(s) => s,
-            Err(e) => {
+            Err(e) if !strict_socks && cfg.enable_listen => {
                 tracing::warn!("{} portu açılamadı ({e:#}), rastgele port deneniyor", cfg.listen_port);
                 Session::new_with_opts(effective_dir.clone(), make_opts(0)).await?
             }
+            Err(e) => return Err(e),
         };
 
         // Geri yüklenen torrent'ler: pencere seçimi uygulanana dek tutulur (`add_managed` kuralı) ve
@@ -430,6 +558,7 @@ impl Engine {
             window_errors: Default::default(),
             adopted: Default::default(),
             settle_locks: Default::default(),
+            proxy_block,
         });
         if window_mode {
             engine.spawn_window_maintainer();
@@ -730,7 +859,20 @@ impl Engine {
         }
     }
 
+    /// Returns the fail-closed error message when SOCKS5 mode is misconfigured.
+    pub fn proxy_error(&self) -> Option<&str> {
+        self.proxy_block.as_deref()
+    }
+
+    fn check_proxy_ready(&self) -> anyhow::Result<()> {
+        if let Some(reason) = &self.proxy_block {
+            anyhow::bail!("{reason}");
+        }
+        Ok(())
+    }
+
     async fn add_inner(&self, key: u64, source: AddSource) -> anyhow::Result<usize> {
+        self.check_proxy_ready()?;
         let listing = self
             .session
             .add_torrent(
@@ -802,6 +944,7 @@ impl Engine {
 
     async fn add_to(&self, torrent_bytes: Bytes, only_files: Option<Vec<usize>>, initial_peers: Vec<SocketAddr>,
         folder: Option<PathBuf>, paused: bool, key: Option<u64>) -> anyhow::Result<usize> {
+        self.check_proxy_ready()?;
         let window = self.storage == StorageMode::Window;
         let admission = key.zip(self.admissions.get());
         let res = self
@@ -1487,6 +1630,7 @@ impl Engine {
 
     /// Kullanıcı başlatması. Pencere hazırlanırken (tutulan torrent) başlatılamaz.
     pub async fn start_torrent(&self, id: usize) -> anyhow::Result<()> {
+        self.check_proxy_ready()?;
         let h = self.handle(id)?;
         if let Some(msg) = self.window_blocked(id) {
             anyhow::bail!(msg);

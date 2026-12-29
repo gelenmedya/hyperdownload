@@ -16,6 +16,46 @@ struct Editor {
     palette: Palette,
 }
 
+pub(super) fn redact_proxy_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let (prefix, rest) = match trimmed.split_once("://") {
+        Some((scheme, after)) => (format!("{scheme}://"), after),
+        None => (String::new(), trimmed),
+    };
+    match rest.rsplit_once('@') {
+        Some((ui, host)) => {
+            let mask = if ui.contains(':') { "***:***" } else { "***" };
+            format!("{prefix}{mask}@{host}")
+        }
+        None => trimmed.to_owned(),
+    }
+}
+
+fn valid_socks5_url(raw: &str) -> bool {
+    if raw.is_empty() { return true; }
+    if raw.chars().any(|c| c.is_whitespace() || c.is_control()) { return false; }
+    let rest = match raw.split_once("://") {
+        Some((scheme, after)) => {
+            let s = scheme.to_ascii_lowercase();
+            if s != "socks5" && s != "socks5h" { return false; }
+            after
+        }
+        None => raw,
+    };
+    let authority = rest.strip_suffix('/').unwrap_or(rest);
+    if authority.contains(['/', '?', '#']) { return false; }
+    let hostport = authority.rsplit_once('@').map_or(authority, |(_, hp)| hp);
+    let (host, port_str) = if hostport.starts_with('[') {
+        let Some((h, p)) = hostport.split_once("]:") else { return false };
+        (&h[1..], p)
+    } else {
+        let Some((h, p)) = hostport.rsplit_once(':') else { return false };
+        if h.contains(':') { return false; }
+        (h, p)
+    };
+    !host.is_empty() && port_str.parse::<u16>().is_ok_and(|p| p > 0)
+}
+
 fn validate(key: &str, value: &str) -> std::result::Result<(), &'static str> {
     match key {
         "listen-port" if !value.parse::<u16>().is_ok_and(|n| n > 0) =>
@@ -27,6 +67,10 @@ fn validate(key: &str, value: &str) -> std::result::Result<(), &'static str> {
             Err("Enter a number of 0 or more."),
         "hd-subtitle-language" if !(2..=3).contains(&value.len()) || !value.bytes().all(|b| b.is_ascii_alphabetic()) =>
             Err("Use a two or three letter language code, such as tr or en."),
+        "hd-torrent-proxy-mode" if !matches!(value, "direct" | "socks5") =>
+            Err("Enter direct or socks5."),
+        "hd-torrent-proxy-url" if !valid_socks5_url(value) =>
+            Err("Use socks5h://host:port, socks5://host:port, or host:port."),
         _ => Ok(()),
     }
 }
@@ -91,6 +135,8 @@ mod tests {
         for (key, valid, invalid) in [
             ("seed-time", "", "-1"), ("seed-time", "0", "inf"), ("seed-ratio", "1.25", "NaN"),
             ("listen-port", "65535", "0"), ("split", "0", "17"), ("hd-subtitle-language", "tr", "123"),
+            ("hd-torrent-proxy-mode", "socks5", "http"), ("hd-torrent-proxy-url", "127.0.0.1:1080", "http://127.0.0.1:1080"),
+            ("hd-torrent-proxy-url", "", "127.0.0.1"), ("hd-torrent-proxy-url", "socks5h://u:p@[::1]:1080", "ftp://a:1"),
         ] {
             assert!(validate(key, valid).is_ok());
             assert!(validate(key, invalid).is_err());

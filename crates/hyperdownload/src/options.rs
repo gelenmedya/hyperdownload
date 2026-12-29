@@ -19,7 +19,12 @@ const SWITCHES: [(&str, bool); 18] = [
 ];
 const PORT: &str = "listen-port";
 const SPLIT: &str = "split";
-const TEXT: [(&str, &str); 2] = [("hd-player", "built-in"), ("hd-subtitle-language", "tr")];
+const PROXY_MODE: &str = "hd-torrent-proxy-mode";
+const PROXY_URL: &str = "hd-torrent-proxy-url";
+const TEXT: [(&str, &str); 4] = [
+    ("hd-player", "built-in"), ("hd-subtitle-language", "tr"),
+    (PROXY_MODE, "direct"), (PROXY_URL, ""),
+];
 const COUNT: &str = "max-concurrent-downloads";
 const RATES: [(&str, u32); 4] = [
     ("max-overall-download-limit", 0), ("max-overall-upload-limit", 0),
@@ -106,6 +111,24 @@ impl Options {
 
     pub fn flag(&self, key: &str, default: bool) -> bool {
         boolean(&self.0.lock().unwrap()[key]).unwrap_or(default)
+    }
+
+    pub fn torrent_proxy_mode(&self) -> hd_torrent::engine::ProxyMode {
+        match self.0.lock().unwrap().get(PROXY_MODE) {
+            None | Some(Value::Null) => hd_torrent::engine::ProxyMode::Direct,
+            Some(Value::String(s)) if s.is_empty() || s == "direct" => {
+                hd_torrent::engine::ProxyMode::Direct
+            }
+            Some(Value::String(s)) if s == "socks5" => hd_torrent::engine::ProxyMode::Socks5,
+            Some(_) => hd_torrent::engine::ProxyMode::Invalid,
+        }
+    }
+
+    pub fn torrent_proxy_url(&self) -> Option<String> {
+        self.0.lock().unwrap()[PROXY_URL].as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
     }
 
     pub fn connections(&self) -> usize {
@@ -199,6 +222,21 @@ impl Options {
                 return Err("Enter a two or three letter language code.".into());
             }
             next["hd-subtitle-language"] = json!(code.to_ascii_lowercase());
+        }
+        if let Some(value) = changes.get(PROXY_MODE) {
+            match value.as_str() {
+                Some("direct" | "socks5") => next[PROXY_MODE] = value.clone(),
+                _ => return Err("Choose direct or socks5 for torrent proxy mode.".into()),
+            }
+        }
+        if let Some(value) = changes.get(PROXY_URL) {
+            let raw = value.as_str().ok_or("Enter a SOCKS5 proxy URL or leave it blank.")?.trim();
+            if raw.is_empty() {
+                next[PROXY_URL] = json!("");
+            } else {
+                let normalized = hd_torrent::engine::normalize_socks5_url(raw).map_err(|e| e.to_string())?;
+                next[PROXY_URL] = json!(normalized);
+            }
         }
         let mut seed = changes.clone();
         if seed.get("seed-time").is_some_and(|v| v.is_null() || v == "") {
@@ -338,5 +376,52 @@ mod tests {
             assert_eq!(exported[key], "false", "persisted for {key}");
             assert!(!restored.flag(key, true), "flag persisted for {key}");
         }
+    }
+
+    #[test]
+    fn torrent_proxy_options_defaults_fallback_validation_and_persistence() {
+        let dir = tempfile::tempdir().unwrap();
+        let defaults = Options::read(dir.path());
+        assert_eq!(defaults.torrent_proxy_mode(), hd_torrent::engine::ProxyMode::Direct);
+        assert_eq!(defaults.torrent_proxy_url(), None);
+        assert_eq!(defaults.export(json!({}))[PROXY_MODE], "direct");
+        assert_eq!(defaults.export(json!({}))[PROXY_URL], "");
+
+        // Unknown non-empty proxy mode in options.json fails closed as Invalid (never falls back to direct).
+        std::fs::write(
+            dir.path().join("options.json"),
+            json!({ PROXY_MODE: "tor", PROXY_URL: "" }).to_string(),
+        ).unwrap();
+        let invalid = Options::read(dir.path());
+        assert_eq!(invalid.torrent_proxy_mode(), hd_torrent::engine::ProxyMode::Invalid);
+        assert_eq!(invalid.export(json!({}))[PROXY_MODE], "tor");
+
+        // Empty proxy mode in options.json is treated as direct (default).
+        std::fs::write(
+            dir.path().join("options.json"),
+            json!({ PROXY_MODE: "", PROXY_URL: "" }).to_string(),
+        ).unwrap();
+        let empty = Options::read(dir.path());
+        assert_eq!(empty.torrent_proxy_mode(), hd_torrent::engine::ProxyMode::Direct);
+
+        // Invalid changes are rejected without mutating saved state.
+        assert!(empty.change(dir.path(), &json!({ PROXY_MODE: "http" })).is_err());
+        assert!(empty.change(dir.path(), &json!({ PROXY_URL: "http://127.0.0.1:8080" })).is_err());
+        assert!(empty.change(dir.path(), &json!({ PROXY_URL: "127.0.0.1" })).is_err());
+
+        // Valid bare host:port normalizes to socks5h:// and persists across restarts.
+        empty.change(dir.path(), &json!({
+            PROXY_MODE: "socks5",
+            PROXY_URL: "127.0.0.1:1080",
+        })).unwrap();
+        let restored = Options::read(dir.path());
+        assert_eq!(restored.torrent_proxy_mode(), hd_torrent::engine::ProxyMode::Socks5);
+        assert_eq!(restored.torrent_proxy_url().as_deref(), Some("socks5h://127.0.0.1:1080"));
+        assert_eq!(restored.export(json!({}))[PROXY_MODE], "socks5");
+        assert_eq!(restored.export(json!({}))[PROXY_URL], "socks5h://127.0.0.1:1080");
+
+        // Clearing URL succeeds.
+        restored.change(dir.path(), &json!({ PROXY_URL: "" })).unwrap();
+        assert_eq!(restored.torrent_proxy_url(), None);
     }
 }

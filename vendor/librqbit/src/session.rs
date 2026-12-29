@@ -120,7 +120,7 @@ pub struct Session {
     bind_device: Option<BindDevice>,
     pub(crate) connector: Arc<StreamConnector>,
     reqwest_client: reqwest::Client,
-    udp_tracker_client: UdpTrackerClient,
+    udp_tracker_client: Option<UdpTrackerClient>,
     disable_trackers: bool,
 
     // Lifecycle management
@@ -436,6 +436,10 @@ pub struct SessionOptions {
     /// Disable tracker communication
     pub disable_trackers: bool,
 
+    /// Disable UDP tracker communication (no UDP tracker socket is bound or dialed).
+    /// Also forced when `connect.proxy_url` is set.
+    pub disable_udp_trackers: bool,
+
     /// Enable fastresume, to restore state quickly after restart.
     pub fastresume: bool,
 
@@ -501,6 +505,7 @@ impl Default for SessionOptions {
             dht: Some(DhtSessionConfig::default()),
             bind_device_name: None,
             disable_trackers: false,
+            disable_udp_trackers: false,
             fastresume: false,
             persistence: None,
             peer_id: None,
@@ -745,9 +750,15 @@ impl Session {
                 None
             };
 
-            let udp_tracker_client = UdpTrackerClient::new(token.clone(), bind_device.as_ref())
-                .await
-                .context("error creating UDP tracker client")?;
+            let udp_tracker_client = if opts.disable_udp_trackers || proxy_url.is_some() {
+                None
+            } else {
+                Some(
+                    UdpTrackerClient::new(token.clone(), bind_device.as_ref())
+                        .await
+                        .context("error creating UDP tracker client")?,
+                )
+            };
 
             let lsd = {
                 if opts.disable_local_service_discovery {
