@@ -1,0 +1,95 @@
+{
+  "extDescription": {
+    "message": "將瀏覽器的下載工作交給 rustyfiles 的下載管理員 hyperdownload，支援多重連線、暫停及續傳。"
+  },
+  "takeOverDownloads": {
+    "message": "接管瀏覽器下載"
+  },
+  "leaveSmallerThanMb": {
+    "message": "小於此大小的檔案由瀏覽器下載（MB）"
+  },
+  "excludedSitesLabel": {
+    "message": "由瀏覽器處理下載的網站（每行一個）"
+  },
+  "altClickHint": {
+    "message": "按住 Alt 鍵並點選連結，即可使用瀏覽器下載。"
+  },
+  "lastDownloadsHeading": {
+    "message": "最近的下載"
+  },
+  "nothingYet": {
+    "message": "尚無紀錄。"
+  },
+  "stateConnected": {
+    "message": "已連線 · hyperdownload"
+  },
+  "stateConnectedVersion": {
+    "message": "已連線 · hyperdownload $VERSION$",
+    "placeholders": {
+      "version": {
+        "content": "$1",
+        "example": "0.2.1"
+      }
+    }
+  },
+  "stateNotConnected": {
+    "message": "未連線：請在 rustyfiles 中安裝 hyperdownload（設定 › 附加元件）"
+  },
+  "contextMenuDownload": {
+    "message": "使用 hyperdownload 下載"
+  },
+  "fallbackDownloadName": {
+    "message": "下載項目"
+  },
+  "errorNoAnswer": {
+    "message": "沒有回應"
+  },
+  "logTaken": {
+    "message": "已由 hyperdownload 接管"
+  },
+  "logTakenFromMenu": {
+    "message": "已由 hyperdownload 接管（透過選單）"
+  },
+  "logNotTakenFromMenu": {
+    "message": "無法從選單接管下載：$ERROR$",
+    "placeholders": {
+      "error": {
+        "content": "$1",
+        "example": "未執行"
+      }
+    }
+  },
+  "logAlreadyDownloading": {
+    "message": "正在下載中（再次點選相同連結）"
+  },
+  "logLeftToBrowser": {
+    "message": "由瀏覽器下載：$REASON$",
+    "placeholders": {
+      "reason": {
+        "content": "$1",
+        "example": "檔案較小"
+      }
+    }
+  },
+  "reasonAltHeld": {
+    "message": "按住了 Alt 鍵"
+  },
+  "reasonSaveAs": {
+    "message": "選擇了另存新檔"
+  },
+  "reasonExcludedSite": {
+    "message": "網站已排除"
+  },
+  "reasonFormPost": {
+    "message": "回應表單提交的下載"
+  },
+  "reasonSmallFile": {
+    "message": "檔案較小"
+  },
+  "takeOverMagnets": {
+    "message": "接管磁力連結"
+  },
+  "logTakenMagnet": {
+    "message": "已由 hyperdownload 接管（磁力連結）"
+  }
+}
