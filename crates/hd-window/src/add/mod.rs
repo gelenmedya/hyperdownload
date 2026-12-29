@@ -1,6 +1,7 @@
 pub mod batch;
 mod intake;
 mod transfer;
+mod torrent_file;
 pub(crate) mod view;
 
 pub use intake::{Inbox, clipboard, deliver};
@@ -35,7 +36,7 @@ struct Entry {
     line: Line,
     gid: Option<String>,
     tree: Option<Tree>,
-    error: Option<String>,
+    error: Option<crate::ui_error::UiError>,
     length: Option<u64>,
     folder: Option<PathBuf>,
     available: Option<u64>,
@@ -89,7 +90,7 @@ pub struct Sheet {
     checking_disk: bool,
     changed: Instant,
     busy: bool,
-    message: Option<String>,
+    message: Option<&'static str>,
     scope: FocusHandle,
     first: FocusHandle,
     browse_focus: FocusHandle,
@@ -109,14 +110,15 @@ fn release(client: &Client, gid: String, existing: bool, cx: &App) {
 impl Sheet {
     fn new(owner: WeakEntity<Downloads>, text: String, existing: Option<String>, dir: String, limited: bool,
         window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let language = owner.upgrade().map(|v| v.read(cx).look.palette.language).unwrap_or_default();
         let links = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).rows(3).placeholder("Paste links, one per line");
+            let mut input = InputState::new(window, cx).rows(3).placeholder(language.tr("Paste links, one per line"));
             input.set_context_menu_enabled(false);
             input.set_value(text, window, cx);
             input
         });
         let folder = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("Download folder");
+            let mut input = InputState::new(window, cx).placeholder(language.tr("Download folder"));
             input.set_context_menu_enabled(false);
             input.set_value(dir, window, cx);
             input
@@ -323,9 +325,10 @@ impl Sheet {
     }
 
     fn browse(&self, files: bool, item: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let language = self.owner.upgrade().map(|v| v.read(cx).look.palette.language).unwrap_or_default();
         let result = cx.prompt_for_paths(PathPromptOptions {
             files, directories: !files, multiple: files,
-            prompt: Some(if files { "Open torrent files" } else { "Select folder" }.into()),
+            prompt: Some(language.tr(if files { "Open torrent files" } else { "Select folder" }).into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = result.await else { return };
@@ -409,7 +412,7 @@ impl Sheet {
                     match result {
                         Ok(()) => s.entries.retain(|e| e.id != id),
                         Err(error) => {
-                            if let Some(e) = s.entries.iter_mut().find(|e| e.id == id) { e.error = Some(error); }
+                            if let Some(e) = s.entries.iter_mut().find(|e| e.id == id) { e.error = Some(error.into()); }
                         }
                     }
                 }
@@ -423,7 +426,7 @@ impl Sheet {
                     let text = s.entries.iter().map(|e| e.line.source.as_str()).collect::<Vec<_>>().join("\n");
                     s.links.update(cx, |field, cx| field.set_value(text, window, cx));
                     s.parse(cx);
-                    s.message = Some("Review the remaining downloads and retry.".into());
+                    s.message = Some("Review the remaining downloads and retry.");
                     s.first.focus(window, cx);
                     cx.notify();
                 }

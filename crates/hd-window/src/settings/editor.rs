@@ -57,8 +57,8 @@ impl Form for Editor {
 
     fn submit(&self, cx: &mut App) -> std::result::Result<(), &'static str> {
         let value = self.input.read(cx).value().trim().to_owned();
-        validate(self.key, &value)?;
-        self.owner.update(cx, |v, cx| v.save_setting(self.key, value, cx)).map_err(|_| "The window closed.")
+        validate(self.key, &value).map_err(|e| self.palette.tr(e))?;
+        self.owner.update(cx, |v, cx| v.save_setting(self.key, value, cx)).map_err(|_| self.palette.tr("The window closed."))
     }
 }
 
@@ -67,15 +67,15 @@ impl Downloads {
         window: &mut Window, cx: &mut Context<Self>) {
         let value = self.state.options[key].as_str().unwrap_or_default().to_owned();
         let input = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder(if key == "seed-time" { "Unlimited" } else { label });
+            let mut input = InputState::new(window, cx).placeholder(self.look.palette.tr(if key == "seed-time" { "Unlimited" } else { label }));
             input.set_context_menu_enabled(false);
             input.set_value(value, window, cx);
             input.select_all(window, cx);
             input
         });
         let owner = cx.weak_entity();
-        let form = Editor { key, hint, input, owner: owner.clone(), palette: self.look.palette };
-        self.dialog = Some(Dialog::open(form, label, "Cancel", "Save", ScrollbarMode::Hover, window, cx, move |cx| {
+        let form = Editor { key, hint: self.look.palette.tr(hint), input, owner: owner.clone(), palette: self.look.palette };
+        self.dialog = Some(Dialog::open(form, self.look.palette.tr(label), self.look.palette.tr("Cancel"), self.look.palette.tr("Save"), ScrollbarMode::Hover, window, cx, move |cx| {
             let _ = owner.update(cx, |v, cx| { v.dialog = None; cx.notify(); });
         }));
         cx.notify();

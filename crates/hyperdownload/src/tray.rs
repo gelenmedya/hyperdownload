@@ -11,7 +11,12 @@ use windows::Win32::UI::Shell::{
     NIN_SELECT, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::w;
+use windows::core::{w, PCWSTR};
+use crate::ui_language::Language;
+
+fn wide(language: Language, label: &'static str) -> Vec<u16> {
+    language.tr(label).encode_utf16().chain(std::iter::once(0)).collect()
+}
 
 use crate::{hub::Hub, rpc, win::toast};
 
@@ -24,6 +29,7 @@ static CURRENT: Mutex<Option<Status>> = Mutex::new(None);
 
 #[derive(Clone, Copy, PartialEq)]
 struct Status {
+    language: Language,
     percent: Option<u8>,
     paused: bool,
     slow: bool,
@@ -46,18 +52,19 @@ impl Progress {
         self.paused |= paused;
     }
 
-    fn status(&self, slow: bool) -> Status {
+    fn status(&self, slow: bool, language: Language) -> Status {
         Status {
+            language,
             percent: (self.total != 0).then(|| (100 * self.done / self.total) as u8),
             paused: self.paused && !self.active, slow, busy: self.active,
         }
     }
 
-    pub fn publish(mut self, hub: &Arc<Hub>, options: &Value) {
+    pub fn publish(mut self, hub: &Arc<Hub>, options: &Value, language: Language) {
         let status = if options["hd-show-tray"] == "true" {
             self.active |= hub.has_waiting();
             COMMAND.get_or_init(|| start(hub.clone()));
-            Some(self.status(options["hd-slow-mode"] == "true"))
+            Some(self.status(options["hd-slow-mode"] == "true", language))
         } else { None };
         let mut current = CURRENT.lock().unwrap();
         if *current == status { return; }
@@ -76,10 +83,11 @@ fn start(hub: Arc<Hub>) -> tokio::sync::mpsc::UnboundedSender<i32> {
         while let Some(id) = rx.recv().await {
             match id {
                 1 | 2 => {
+                    let language = crate::ui_language::current();
                     let args: &[&str] = if id == 2 { &["--add"] } else { &[] };
                     let _ = tokio::task::spawn_blocking(move || {
                         if let Err(e) = toast::window(args) {
-                            crate::console::fail(false, &format!("Could not open hyperdownload. {e}"));
+                            crate::console::fail(false, &language.format("Could not open hyperdownload. {}", &[&e.to_string()]));
                         }
                     });
                 }
@@ -111,7 +119,8 @@ fn start(hub: Arc<Hub>) -> tokio::sync::mpsc::UnboundedSender<i32> {
 
 fn confirm_quit() -> bool {
     unsafe {
-        MessageBoxW(None, w!("Downloads are still running. Pause them and quit hyperdownload?"),
+        let text = wide(crate::ui_language::current(), "Downloads are still running. Pause them and quit hyperdownload?");
+        MessageBoxW(None, PCWSTR(text.as_ptr()),
             w!("hyperdownload"), MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION | MB_SETFOREGROUND) == IDYES
     }
 }
@@ -186,8 +195,8 @@ fn refresh(hwnd: HWND) {
     data.hIcon = icon;
     let mut text = String::from("hyperdownload");
     if let Some(p) = s.percent { text.push_str(&format!(" · {p}%")); }
-    if s.paused { text.push_str(" · Paused"); }
-    if s.slow { text.push_str(" · Slow mode"); }
+    if s.paused { text.push_str(s.language.tr(" · Paused")); }
+    if s.slow { text.push_str(s.language.tr(" · Slow mode")); }
     for (unit, c) in data.szTip.iter_mut().zip(text.encode_utf16()) { *unit = c; }
     unsafe {
         if !VISIBLE.get() || !Shell_NotifyIconW(NIM_MODIFY, &data).as_bool() {
@@ -207,17 +216,17 @@ fn menu(hwnd: HWND) {
     let Some(s) = *CURRENT.lock().unwrap() else { return };
     unsafe {
         let Ok(menu) = CreatePopupMenu() else { return };
-        let _ = AppendMenuW(menu, MF_STRING, 1, w!("Open hyperdownload"));
-        let _ = AppendMenuW(menu, MF_STRING, 2, w!("Add from clipboard"));
+        let _ = AppendMenuW(menu, MF_STRING, 1, PCWSTR(wide(s.language, "Open hyperdownload").as_ptr()));
+        let _ = AppendMenuW(menu, MF_STRING, 2, PCWSTR(wide(s.language, "Add from clipboard").as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
         if s.paused {
-            let _ = AppendMenuW(menu, MF_STRING, 4, w!("Resume all"));
+            let _ = AppendMenuW(menu, MF_STRING, 4, PCWSTR(wide(s.language, "Resume all").as_ptr()));
         } else {
-            let _ = AppendMenuW(menu, if s.busy { MF_STRING } else { MF_GRAYED }, 3, w!("Pause all"));
+            let _ = AppendMenuW(menu, if s.busy { MF_STRING } else { MF_GRAYED }, 3, PCWSTR(wide(s.language, "Pause all").as_ptr()));
         }
-        let _ = AppendMenuW(menu, if s.slow { MF_CHECKED } else { MF_STRING }, 5, w!("Slow mode"));
+        let _ = AppendMenuW(menu, if s.slow { MF_CHECKED } else { MF_STRING }, 5, PCWSTR(wide(s.language, "Slow mode").as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-        let _ = AppendMenuW(menu, MF_STRING, 6, w!("Quit"));
+        let _ = AppendMenuW(menu, MF_STRING, 6, PCWSTR(wide(s.language, "Quit").as_ptr()));
         let mut point = POINT::default();
         let _ = GetCursorPos(&mut point);
         let _ = SetForegroundWindow(hwnd);
@@ -257,13 +266,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn korean_menu_strings_are_nul_terminated_utf16() {
+        let text = wide(Language::Korean, "Open hyperdownload");
+        assert_eq!(text.last(), Some(&0));
+        assert_eq!(String::from_utf16(&text[..text.len()-1]).unwrap(), "hyperdownload 열기");
+    }
+
+    #[test]
     fn progress_is_byte_weighted_and_only_all_paused_gets_a_badge() {
         let mut p = Progress::default();
-        assert_eq!(p.status(false).percent, None);
+        assert_eq!(p.status(false, Language::English).percent, None);
         p.add(true, 50, 100);
-        assert!(p.status(false).paused);
+        assert!(p.status(false, Language::English).paused);
         p.add(false, 50, 300);
-        let s = p.status(true);
+        let s = p.status(true, Language::English);
         assert_eq!(s.percent, Some(25));
         assert!(s.busy && s.slow && !s.paused);
     }

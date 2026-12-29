@@ -12,6 +12,106 @@ const fileNumber = Number(query.get("file"));
 const native = command => window.ipc?.postMessage(command);
 const mediaUrl = path => path + (path.includes("?") ? "&" : "?") + "token=" + encodeURIComponent(token);
 let STATE, player, language = "en";
+const KOREAN = Object.freeze({
+  "The file is no longer available.": "더 이상 이 파일을 사용할 수 없습니다.",
+  "The engine did not respond. Try again.": "엔진이 응답하지 않습니다. 다시 시도하세요.",
+  "Could not save preferences": "환경설정을 저장할 수 없습니다",
+  "Back to downloads": "다운로드로 돌아가기",
+  "Minimize": "최소화",
+  "Maximize or restore": "최대화 또는 복원",
+  "Close": "닫기",
+  "Media player": "미디어 플레이어",
+  "Seek": "재생 위치 이동",
+  "Play (Space)": "재생 (Space)",
+  "Pause (Space)": "일시 정지 (Space)",
+  "Mute (M)": "음소거 (M)",
+  "Volume": "음량",
+  "Subtitles (C)": "자막 (C)",
+  "Audio and playback options": "오디오 및 재생 옵션",
+  "Full screen (F)": "전체 화면 (F)",
+  "Resuming at ": "이어서 재생: ",
+  "Start over": "처음부터 재생",
+  "Could not save position": "재생 위치를 저장할 수 없습니다",
+  " · Rust decoder": " · Rust 디코더",
+  "Original video with 24-bit PCM audio.": "원본 동영상과 24비트 PCM 오디오입니다.",
+  "Unsupported audio": "지원하지 않는 오디오",
+  "Try an external player for ": "외부 플레이어를 사용해 보세요: ",
+  "The Rust decoder can’t play this track": "Rust 디코더에서 이 트랙을 재생할 수 없습니다",
+  "Engine offline": "엔진 연결 끊김",
+  "Downloaded": "다운로드 완료",
+  "Press Space to start playback.": "Space를 눌러 재생을 시작하세요.",
+  "Engine unavailable. Retrying…": "엔진을 사용할 수 없습니다. 다시 시도 중…",
+  "Subtitles loaded": "자막을 불러왔습니다",
+  "Could not load subtitles": "자막을 불러올 수 없습니다",
+  "No subtitles": "자막 없음",
+  "Could not read subtitles": "자막을 읽을 수 없습니다",
+  "Choose an SRT, VTT, ASS or SSA file up to 20 MB.": "20MB 이하의 SRT, VTT, ASS 또는 SSA 파일을 선택하세요.",
+  "Subtitles": "자막",
+  "Off": "끄기",
+  "Load from computer…": "컴퓨터에서 불러오기…",
+  "Show 0.25 s earlier": "0.25초 더 일찍 표시",
+  "Show 0.25 s later": "0.25초 더 늦게 표시",
+  "Size": "크기",
+  "Small": "작게",
+  "Medium": "중간",
+  "Large": "크게",
+  "Audio track": "오디오 트랙",
+  "Track information unavailable": "트랙 정보를 사용할 수 없습니다",
+  "No audio tracks": "오디오 트랙 없음",
+  "Reading tracks…": "트랙을 읽는 중…",
+  "Audio engine": "오디오 엔진",
+  "Browser (default track)": "브라우저 (기본 트랙)",
+  "Rust decoder (24-bit PCM)": "Rust 디코더 (24비트 PCM)",
+  "Open in": "다른 앱으로 열기",
+  "No external players found": "외부 플레이어를 찾을 수 없습니다",
+  "Audio passthrough to receiver (mpv)": "수신기로 오디오 패스스루 (mpv)",
+  "Could not change audio passthrough": "오디오 패스스루를 변경할 수 없습니다",
+  "Copy stream link": "스트림 링크 복사",
+  "Stream link copied": "스트림 링크를 복사했습니다",
+  "Use it on this PC while the engine is running.": "엔진이 실행 중인 이 PC에서 사용하세요.",
+  "Could not copy the stream link": "스트림 링크를 복사할 수 없습니다",
+  "Show in folder": "폴더에서 보기",
+  "Could not open the download folder": "다운로드 폴더를 열 수 없습니다",
+  "This track needs an external player": "이 트랙은 외부 플레이어가 필요합니다",
+  "External player opened": "외부 플레이어를 열었습니다",
+  "Could not open the external player": "외부 플레이어를 열 수 없습니다",
+  "Could not decode audio": "오디오를 디코딩할 수 없습니다",
+  "Try an external player.": "외부 플레이어를 사용해 보세요.",
+  "Subtitles off": "자막 끔",
+  "Opening video…": "동영상을 여는 중…",
+  "Preferred player unavailable": "선호 플레이어를 사용할 수 없습니다",
+  "Using the built-in player.": "내장 플레이어를 사용합니다.",
+  "Engine unavailable. Check the download and try again.": "엔진을 사용할 수 없습니다. 다운로드를 확인하고 다시 시도하세요.",
+  "Retry": "다시 시도",
+  "This format could not be read.": "이 형식을 읽을 수 없습니다.",
+  "Can’t play this file here": "이 파일을 여기에서 재생할 수 없습니다",
+  " Try another player to keep the original quality.": " 원본 품질을 유지하려면 다른 플레이어를 사용해 보세요.",
+  "Unsupported container ": "지원하지 않는 컨테이너: ",
+  "HEVC needs the Windows HEVC Video Extensions.": "HEVC에는 Windows HEVC 비디오 확장이 필요합니다.",
+  "Unsupported video codec ": "지원하지 않는 동영상 코덱: ",
+  "Dolby Vision profile 5": "Dolby Vision 프로필 5",
+  "There’s no HDR10 base layer. Colors may look wrong here. Try mpv.": "HDR10 기본 레이어가 없습니다. 색상이 올바르게 표시되지 않을 수 있습니다. mpv를 사용해 보세요.",
+  "Buffering…": "버퍼링 중…",
+  " peer": " 피어",
+  " peers": " 피어",
+  "\nDownloading slower than the video’s bit rate. Buffer enlarged.": "\n다운로드 속도가 동영상 비트 전송률보다 느립니다. 버퍼를 늘렸습니다.",
+  "The video stream could not be opened.": "동영상 스트림을 열 수 없습니다.",
+  "Delay {} s": "지연 {}초",
+  "Track {}": "트랙 {}",
+  "Get HEVC extensions": "HEVC 확장 설치",
+  "Try {}": "{} 시도",
+  "Open in {}": "{}에서 열기",
+  "Dismiss": "닫기",
+  "{} s": "{}초",
+  "{} min": "{}분",
+  "{} h": "{}시간"
+});
+let uiLanguage = query.get("lang") || "en";
+function tr(source) { return /^ko(?:[-_]|$)/i.test(uiLanguage) && Object.hasOwn(KOREAN, source) ? KOREAN[source] : source; }
+function refreshLabels() {
+  document.documentElement.lang = /^ko(?:[-_]|$)/i.test(uiLanguage) ? "ko" : "en";
+  for (const node of $$("[data-label]")) { node.setAttribute("aria-label", tr(node.dataset.label)); if (node.tagName === "BUTTON") node.title = tr(node.dataset.label); }
+}
 let pendingSubtitle = Number(query.get("subtitle"));
 let writes = Promise.resolve();
 
@@ -24,7 +124,7 @@ async function api(path, {body, timeout = 6000, raw = false} = {}) {
     init.body = raw ? body : JSON.stringify(body);
   }
   const response = await fetch(path, init);
-  if (!response.ok) throw new Error(response.status === 404 ? "The file is no longer available." : "The engine did not respond. Try again.");
+  if (!response.ok) throw new Error(response.status === 404 ? tr("The file is no longer available.") : tr("The engine did not respond. Try again."));
   if (response.status === 204) return null;
   return response.headers.get("Content-Type")?.includes("application/json") ? response.json() : response.text();
 }
@@ -34,7 +134,7 @@ const storage = {
   set(key, value) {
     STATE.preferences[key] = value;
     writes = writes.then(() => api("/player/preferences", {body: {key, value}}))
-      .catch(() => toast({title: "Could not save preferences", id: "prefs"}));
+      .catch(() => toast({title: tr("Could not save preferences"), id: "prefs"}));
   }
 };
 
@@ -51,6 +151,8 @@ async function updateLook() {
     html.style.fontSize = clamp(Number(look.text_percent) || 100, 75, 200) + "%";
     html.style.fontFamily = look.font || "";
     language = look.language || "en";
+    uiLanguage = look.language && look.language !== "system" ? look.language : query.get("lang") || "en";
+    refreshLabels();
     for (const key of ["window","card","border","hover","pressed","text","text_secondary","accent","accent_text","danger","divider"]) {
       const color = look.colors[key] || (key === "accent" && look.accent);
       html.style.setProperty("--" + key, /^#[a-f0-9]{6}([a-f0-9]{2})?$/i.test(color) ? color : "");
@@ -102,11 +204,11 @@ const fmtSpeed = (mbps) => `${fmtBytes((mbps || 0) * 1048576)}/s`;
 function fmtDur(s) {
   if (s == null || !isFinite(s)) return "–";
   s = Math.max(0, Math.round(s));
-  if (s < 60) return `${s} s`;
+  if (s < 60) return tr("{} s").replace("{}", s);
   const m = Math.round(s / 60);
-  if (m < 60) return `${m} min`;
+  if (m < 60) return tr("{} min").replace("{}", m);
   const h = Math.floor(m / 60);
-  return `${h} h${m % 60 ? ` ${m % 60} min` : ""}`;
+  return tr("{} h").replace("{}", h) + (m % 60 ? " " + tr("{} min").replace("{}", m % 60) : "");
 }
 function fmtClock(t) {
   if (!isFinite(t) || t < 0) t = 0;
@@ -258,18 +360,18 @@ class Player {
       <div class="subs-layer"><span hidden></span></div>
       <div class="buffering" hidden>${icon("loader", "ico spin")}<span role="status"></span><button data-c="force" class="primary">Play now</button></div>
       <div class="controls" data-glass="thick">
-        <div class="seek" data-seek tabindex="0" role="slider" aria-label="Seek" aria-valuemin="0" aria-valuemax="100"><div class="rail"><div class="have" data-have></div><div class="played" data-played></div></div><span class="knob" data-knob></span><span class="tip" data-tip></span></div>
+        <div class="seek" data-seek tabindex="0" role="slider" aria-label="${esc(tr("Seek"))}" data-label="Seek" aria-valuemin="0" aria-valuemax="100"><div class="rail"><div class="have" data-have></div><div class="played" data-played></div></div><span class="knob" data-knob></span><span class="tip" data-tip></span></div>
         <div class="crow">
-          <button class="cbtn" data-c="play" aria-label="Play (Space)">${icon("play", "ico-sm")}</button>
+          <button class="cbtn" data-c="play" aria-label="${esc(tr("Play (Space)"))}" data-label="Play (Space)">${icon("play", "ico-sm")}</button>
           <span class="time" data-time>0:00 / 0:00</span>
           <span class="cspace"></span>
           <div class="volbox">
-            <button class="cbtn" data-c="mute" aria-label="Mute (M)">${icon("volume", "ico-sm")}</button>
-            <input class="vol" type="range" min="0" max="1" step="0.02" aria-label="Volume" data-vol>
+            <button class="cbtn" data-c="mute" aria-label="${esc(tr("Mute (M)"))}" data-label="Mute (M)">${icon("volume", "ico-sm")}</button>
+            <input class="vol" type="range" min="0" max="1" step="0.02" aria-label="${esc(tr("Volume"))}" data-label="Volume" data-vol>
           </div>
-          <button class="cbtn" data-c="subs" data-menu-anchor aria-label="Subtitles (C)">${icon("captions", "ico-sm")}</button>
-          <button class="cbtn" data-c="more" data-menu-anchor aria-label="Audio and playback options">${icon("settings", "ico-sm")}</button>
-          <button class="cbtn" data-c="fs" aria-label="Full screen (F)">${icon("maximize", "ico-sm")}</button>
+          <button class="cbtn" data-c="subs" data-menu-anchor aria-label="${esc(tr("Subtitles (C)"))}" data-label="Subtitles (C)">${icon("captions", "ico-sm")}</button>
+          <button class="cbtn" data-c="more" data-menu-anchor aria-label="${esc(tr("Audio and playback options"))}" data-label="Audio and playback options">${icon("settings", "ico-sm")}</button>
+          <button class="cbtn" data-c="fs" aria-label="${esc(tr("Full screen (F)"))}" data-label="Full screen (F)">${icon("maximize", "ico-sm")}</button>
         </div>
       </div>`;
     this.video = $("video", root);
@@ -329,10 +431,10 @@ class Player {
       this.pollAtmos(this.file);
     }).catch(() => {
       this.probeFailed = true;
-      if (this.video.error) this.unsupported("This format could not be read.");
+      if (this.video.error) this.unsupported(tr("This format could not be read."));
     });
     const at = STATE.position || 0;
-    if (at > 0) toast({title: "Resuming at " + fmtClock(at), action: {label: "Start over", onClick: () => this.seek(0)}, timeout: 6000});
+    if (at > 0) toast({title: tr("Resuming at ") + fmtClock(at), action: {label: tr("Start over"), onClick: () => this.seek(0)}, timeout: 6000});
     this.seek(at, true);
     this.positionTimer = setInterval(() => { if (!this.video.paused) this.save(); }, 5000);
   }
@@ -343,7 +445,7 @@ class Player {
     const body = {file: this.file, secs: this.video.ended || d - t < 90 ? 0 : t, duration_secs: d || null,
       audio_track: this.audioTrack()?.id ?? null, subtitle_track: this.subFile != null && this.subFile >= 0 ? this.subFile : null};
     this.saving = Promise.resolve(this.saving).then(() => api(this.base + "/position", {body}))
-      .catch(() => toast({title:"Could not save position", id:"position"}));
+      .catch(() => toast({title:tr("Could not save position"), id:"position"}));
     return this.saving;
   }
 
@@ -367,33 +469,33 @@ class Player {
     this.video.pause();
     this.gate(false);
     const alt = this.torrent.files.find(f => f.idx !== this.file && f.kind === "video" && /\.(mp4|m4v|mkv|webm|mov)$/i.test(f.name));
-    this.showMsg("Can’t play this file here", reason + " Try another player to keep the original quality.", alt, hevc);
+    this.showMsg(tr("Can’t play this file here"), reason + tr(" Try another player to keep the original quality."), alt, hevc);
   }
 
   checkCompat() {
     const p = this.probe, v = p.video?.codec, a = this.audioTrack();
     if (this.item.kind === "video" && !/matroska|webm|mp4|mov/i.test(p.container || "")) {
-      return this.unsupported("Unsupported container " + String(p.container || "").toUpperCase() + ".");
+      return this.unsupported(tr("Unsupported container ") + String(p.container || "").toUpperCase() + ".");
     }
     if (v && !videoSupported(v)) {
-      return this.unsupported(v === "hevc" ? "HEVC needs the Windows HEVC Video Extensions." :
-        "Unsupported video codec " + v.toUpperCase() + ".", v === "hevc");
+      return this.unsupported(v === "hevc" ? tr("HEVC needs the Windows HEVC Video Extensions.") :
+        tr("Unsupported video codec ") + v.toUpperCase() + ".", v === "hevc");
     }
     if (p.video?.dv_profile === 5) {
-      this.showMsg("Dolby Vision profile 5", "There’s no HDR10 base layer. Colors may look wrong here. Try mpv.");
+      this.showMsg(tr("Dolby Vision profile 5"), tr("There’s no HDR10 base layer. Colors may look wrong here. Try mpv."));
     }
     if (a && !audioSupported(a.codec) && this.mode !== "compat") {
       if (this.rustCan(a)) {
-        toast({title: codecLabel(a) + " · Rust decoder", desc: "Original video with 24-bit PCM audio."});
+        toast({title: codecLabel(a) + tr(" · Rust decoder"), desc: tr("Original video with 24-bit PCM audio.")});
         this.setMode("compat");
-      } else toast({kind:"warning", title:"Unsupported audio", desc:"Try an external player for " + codecLabel(a) + "."});
+      } else toast({kind:"warning", title:tr("Unsupported audio"), desc:tr("Try an external player for ") + codecLabel(a) + "."});
     }
   }
 
   setMode(mode) {
     const track = this.audioTrack();
     if (mode === "compat" && !this.rustCan(track)) {
-      return toast({ kind: "warning", title: "The Rust decoder can’t play this track", desc: track ? codecLabel(track) : "" });
+      return toast({ kind: "warning", title: tr("The Rust decoder can’t play this track"), desc: track ? codecLabel(track) : "" });
     }
     if (mode === "compat" && !this.video.paused) this.gate(true);
     this.mode = mode;
@@ -461,7 +563,7 @@ class Player {
       rep = await api(this.base + "/buffer/" + this.file + "?" + q);
     } catch {
       if (gen === this.generation) {
-        $("#speed").textContent = "Engine offline";
+        $("#speed").textContent = tr("Engine offline");
         this.offline = true;
         this.renderBuffering();
       }
@@ -474,7 +576,7 @@ class Player {
     this.offline = false;
     this.lastRep = rep;
     const downloaded = rep.complete && rep.map?.every(n => n === 255);
-    $("#speed").textContent = downloaded ? "Downloaded" : "↓ " + fmtSpeed(rep.rate / 1048576);
+    $("#speed").textContent = downloaded ? tr("Downloaded") : "↓ " + fmtSpeed(rep.rate / 1048576);
     this.renderHave(rep.map);
     if (this.gating) {
       const audioReady = this.mode !== "compat" || this.aud.readyState >= 2 || this.aud.error;
@@ -490,7 +592,7 @@ class Player {
   release() {
     this.gate(false);
     if (this.wantPlay) this.video.play().catch(e => {
-      if (e.name !== "AbortError" && !this.video.error) toast({title:"Press Space to start playback."});
+      if (e.name !== "AbortError" && !this.video.error) toast({title:tr("Press Space to start playback.")});
     });
   }
 
@@ -506,15 +608,15 @@ class Player {
     const el = this.bufEl;
     if (!this.gating) { el.hidden = true; return; }
     const r = this.lastRep;
-    let text = "Buffering…";
+    let text = tr("Buffering…");
     if (r) {
       const percent = r.ready ? 100 : Math.floor(pct(r.ahead_secs, Math.max(0.1, r.need_secs)));
       text = "Buffering " + percent + "%";
       if (r.eta_secs > 2) text += " · ~" + fmtDur(r.eta_secs);
-      text += " · " + fmtSpeed(r.rate / 1048576) + " · " + r.peers + (r.peers === 1 ? " peer" : " peers");
-      if (r.ratio < 1 && !r.complete) text += "\nDownloading slower than the video’s bit rate. Buffer enlarged.";
+      text += " · " + fmtSpeed(r.rate / 1048576) + " · " + r.peers + (r.peers === 1 ? tr(" peer") : tr(" peers"));
+      if (r.ratio < 1 && !r.complete) text += tr("\nDownloading slower than the video’s bit rate. Buffer enlarged.");
     }
-    $("span", el).textContent = this.offline ? "Engine unavailable. Retrying…" : text;
+    $("span", el).textContent = this.offline ? tr("Engine unavailable. Retrying…") : text;
     el.hidden = false;
   }
 
@@ -550,8 +652,9 @@ class Player {
     const playing = !this.video.paused || (this.gating && this.wantPlay);
     const b = $('[data-c="play"]', this.root);
     b.innerHTML = icon(playing ? "pause" : "play", "ico-sm");
-    b.title = playing ? "Pause (Space)" : "Play (Space)";
-    b.setAttribute("aria-label", playing ? "Pause (Space)" : "Play (Space)");
+    b.dataset.label = playing ? "Pause (Space)" : "Play (Space)";
+    b.setAttribute("aria-label", tr(b.dataset.label));
+    b.title = tr(b.dataset.label);
   }
 
   frame = () => {
@@ -607,15 +710,15 @@ class Player {
       if (request !== this.subRequest) return;
       this.useCues(text, idx);
       if (remember) storage.set(key, lang(sub.path));
-      toast({title: "Subtitles loaded", desc: sub.name, id: "sub", timeout: 2000});
+      toast({title: tr("Subtitles loaded"), desc: sub.name, id: "sub", timeout: 2000});
     } catch {
-      if (request === this.subRequest) toast({kind:"error", title:"Could not load subtitles", desc:sub.name});
+      if (request === this.subRequest) toast({kind:"error", title:tr("Could not load subtitles"), desc:sub.name});
     }
   }
 
   useCues(text, idx) {
     const cues = parseVtt(text);
-    if (!cues.length) throw new Error("No subtitles");
+    if (!cues.length) throw new Error(tr("No subtitles"));
     this.cues = cues;
     this.subFile = idx;
     this.subEl._t = null;
@@ -630,9 +733,9 @@ class Player {
       if (request !== this.subRequest) return;
       this.useCues(text, -1);
       this.localSubName = file.name;
-      toast({kind:"success", title:"Subtitles loaded", desc:file.name, timeout:2500});
+      toast({kind:"success", title:tr("Subtitles loaded"), desc:file.name, timeout:2500});
     } catch {
-      toast({kind:"error", title:"Could not read subtitles", desc:"Choose an SRT, VTT, ASS or SSA file up to 20 MB."});
+      toast({kind:"error", title:tr("Could not read subtitles"), desc:tr("Choose an SRT, VTT, ASS or SSA file up to 20 MB.")});
     }
   }
 
@@ -653,18 +756,18 @@ class Player {
     const subs = (this.torrent?.files || []).filter((f) => f.kind === "subtitle");
     const scale = storage.get("sub-scale", 1);
     openMenu(anchor, [
-      { label: "Subtitles", heading: true },
-      { label: "Off", checked: !this.cues.length, onSelect: () => this.setSubtitleFile(null) },
+      { label: tr("Subtitles"), heading: true },
+      { label: tr("Off"), checked: !this.cues.length, onSelect: () => this.setSubtitleFile(null) },
       ...subs.map((f) => ({ label: f.name, checked: this.subFile === f.idx, onSelect: () => this.setSubtitleFile(f.idx) })),
       ...(this.subFile === -1 ? [{ label: this.localSubName, checked: true }] : []),
-      { label: "Load from computer…", icon: "upload", onSelect: () => $("#sub-input").click() },
+      { label: tr("Load from computer…"), icon: "upload", onSelect: () => $("#sub-input").click() },
       "-",
-      { label: `Delay ${this.subDelay > 0 ? "+" : ""}${this.subDelay.toFixed(2)} s`, heading: true },
-      { label: "Show 0.25 s earlier", icon: "back10", keepOpen: true, onSelect: () => { this.subDelay -= 0.25; this.subsMenu(anchor); } },
-      { label: "Show 0.25 s later", icon: "fwd10", keepOpen: true, onSelect: () => { this.subDelay += 0.25; this.subsMenu(anchor); } },
+      { label: tr("Delay {} s").replace("{}", (this.subDelay > 0 ? "+" : "") + this.subDelay.toFixed(2)), heading: true },
+      { label: tr("Show 0.25 s earlier"), icon: "back10", keepOpen: true, onSelect: () => { this.subDelay -= 0.25; this.subsMenu(anchor); } },
+      { label: tr("Show 0.25 s later"), icon: "fwd10", keepOpen: true, onSelect: () => { this.subDelay += 0.25; this.subsMenu(anchor); } },
       "-",
-      { label: "Size", heading: true },
-      ...[[0.8, "Small"], [1, "Medium"], [1.3, "Large"]].map(([v, l]) => ({ label: l, checked: scale === v, onSelect: () => { storage.set("sub-scale", v); this.root.style.setProperty("--sub-scale", v); } })),
+      { label: tr("Size"), heading: true },
+      ...[[0.8, tr("Small")], [1, tr("Medium")], [1.3, tr("Large")]].map(([v, l]) => ({ label: l, checked: scale === v, onSelect: () => { storage.set("sub-scale", v); this.root.style.setProperty("--sub-scale", v); } })),
     ], { up: true });
   }
 
@@ -673,35 +776,35 @@ class Player {
     const ps = STATE?.players || [];
     const cur = this.audioTrack();
     openMenu(anchor, [
-      { label: "Audio track", heading: true },
+      { label: tr("Audio track"), heading: true },
       ...(tracks.length ? tracks.map((a, i) => ({
-        label: [a.lang?.toUpperCase(), a.title, codecLabel(a)].filter(Boolean).join(" · ") || `Track ${i + 1}`,
+        label: [a.lang?.toUpperCase(), a.title, codecLabel(a)].filter(Boolean).join(" · ") || tr("Track {}").replace("{}", i + 1),
         sub: audioSupported(a.codec) ? "" : this.rustCan(a) ? "Rust" : "External",
         checked: this.audio === i,
         onSelect: () => this.selectAudio(i),
-      })) : [{ label: this.probeFailed ? "Track information unavailable" : this.probe ? "No audio tracks" : "Reading tracks…", disabled: true }]),
+      })) : [{ label: this.probeFailed ? tr("Track information unavailable") : this.probe ? tr("No audio tracks") : tr("Reading tracks…"), disabled: true }]),
       "-",
-      { label: "Audio engine", heading: true },
-      { label: "Browser (default track)", checked: this.mode === "direct", disabled: cur && (!audioSupported(cur.codec) || this.audio !== Math.max(0, tracks.findIndex(a => a.default))), onSelect: () => this.setMode("direct") },
-      { label: "Rust decoder (24-bit PCM)", checked: this.mode === "compat", disabled: !this.rustCan(cur), onSelect: () => this.setMode("compat") },
+      { label: tr("Audio engine"), heading: true },
+      { label: tr("Browser (default track)"), checked: this.mode === "direct", disabled: cur && (!audioSupported(cur.codec) || this.audio !== Math.max(0, tracks.findIndex(a => a.default))), onSelect: () => this.setMode("direct") },
+      { label: tr("Rust decoder (24-bit PCM)"), checked: this.mode === "compat", disabled: !this.rustCan(cur), onSelect: () => this.setMode("compat") },
       "-",
-      { label: "Open in", heading: true },
-      ...(ps.length ? ps.map((p) => ({ label: p.name, icon: "external", onSelect: () => this.openExternal(p.id) })) : [{ label: "No external players found", disabled: true }]),
-      { label: "Audio passthrough to receiver (mpv)", checked: STATE.passthrough, onSelect: async () => {
+      { label: tr("Open in"), heading: true },
+      ...(ps.length ? ps.map((p) => ({ label: p.name, icon: "external", onSelect: () => this.openExternal(p.id) })) : [{ label: tr("No external players found"), disabled: true }]),
+      { label: tr("Audio passthrough to receiver (mpv)"), checked: STATE.passthrough, onSelect: async () => {
         try {
           const result = await api("/player/passthrough", {body: !STATE.passthrough});
           STATE.passthrough = result.passthrough;
-        } catch { toast({title:"Could not change audio passthrough"}); }
+        } catch { toast({title:tr("Could not change audio passthrough")}); }
       }},
       "-",
-      { label: "Copy stream link", onSelect: async () => {
+      { label: tr("Copy stream link"), onSelect: async () => {
         try {
           await navigator.clipboard.writeText(STATE.link);
-          toast({title:"Stream link copied", desc:"Use it on this PC while the engine is running."});
-        } catch { toast({title:"Could not copy the stream link"}); }
+          toast({title:tr("Stream link copied"), desc:tr("Use it on this PC while the engine is running.")});
+        } catch { toast({title:tr("Could not copy the stream link")}); }
       }},
-      { label: "Show in folder", onSelect: () => api("/player/" + this.tid + "/open-folder/" + this.file, {body:{}})
-        .catch(() => toast({title:"Could not open the download folder"})) },
+      { label: tr("Show in folder"), onSelect: () => api("/player/" + this.tid + "/open-folder/" + this.file, {body:{}})
+        .catch(() => toast({title:tr("Could not open the download folder")})) },
     ], { up: true });
   }
 
@@ -711,7 +814,7 @@ class Player {
     const def = Math.max(0, tracks.findIndex((x) => x.default));
     const browserOk = i === def && audioSupported(a.codec);
     if (!browserOk && !this.rustCan(a)) {
-      return toast({ kind: "warning", title: "This track needs an external player", desc: `${codecLabel(a)}` });
+      return toast({ kind: "warning", title: tr("This track needs an external player"), desc: `${codecLabel(a)}` });
     }
     if (remember && a.lang) storage.set("audio:" + this.series, lang(a.lang));
     this.audio = i;
@@ -726,8 +829,8 @@ class Player {
       this.wantPlay = false;
       this.video.pause();
       this.gate(false);
-      toast({title:"External player opened", timeout:2500});
-    } catch { toast({kind:"error", title:"Could not open the external player"}); }
+      toast({title:tr("External player opened"), timeout:2500});
+    } catch { toast({kind:"error", title:tr("Could not open the external player")}); }
   }
 
   toggleFullscreen() {
@@ -748,10 +851,10 @@ class Player {
       b.onclick = action;
       box.appendChild(b);
     };
-    if (hevc) add("Get HEVC extensions", () => native("store"));
-    if (alt) add("Try " + alt.name, () => native("watch:" + (alt.idx + 1)));
-    for (const p of STATE.players) add("Open in " + p.name, () => this.openExternal(p.id));
-    add("Dismiss", () => this.hideMsg());
+    if (hevc) add(tr("Get HEVC extensions"), () => native("store"));
+    if (alt) add(tr("Try {}").replace("{}", () => alt.name), () => native("watch:" + (alt.idx + 1)));
+    for (const p of STATE.players) add(tr("Open in {}").replace("{}", () => p.name), () => this.openExternal(p.id));
+    add(tr("Dismiss"), () => this.hideMsg());
     this.root.appendChild(box);
   }
 
@@ -802,10 +905,10 @@ class Player {
     v.addEventListener("error", () => {
       native("paused");
       this.aud.pause();
-      if (!this.probe || !this.probe.video || videoSupported(this.probe.video.codec)) this.unsupported("The video stream could not be opened.");
+      if (!this.probe || !this.probe.video || videoSupported(this.probe.video.codec)) this.unsupported(tr("The video stream could not be opened."));
     });
     this.aud.addEventListener("error", () => {
-      if (this.mode === "compat" && this.aud.getAttribute("src")) toast({kind:"error", title:"Could not decode audio", desc:"Try an external player."});
+      if (this.mode === "compat" && this.aud.getAttribute("src")) toast({kind:"error", title:tr("Could not decode audio"), desc:tr("Try an external player.")});
     });
     root.style.setProperty("--sub-scale", storage.get("sub-scale", 1));
 
@@ -903,7 +1006,7 @@ document.addEventListener("keydown", e => {
       const i = subs.findIndex((f) => f.idx === player.subFile);
       const next = subs[i + 1];
       player.setSubtitleFile(next ? next.idx : null);
-      if (!next) toast({title:"Subtitles off", id:"sub", timeout:1800});
+      if (!next) toast({title:tr("Subtitles off"), id:"sub", timeout:1800});
     },
   };
   if (Object.hasOwn(map, k)) { e.preventDefault(); map[k](); }
@@ -954,7 +1057,7 @@ window.finish = async () => {
 
 async function openPlayer() {
   const status = $("#status");
-  status.textContent = "Opening video…";
+  status.textContent = tr("Opening video…");
   try {
     STATE = await api("/player/session/" + encodeURIComponent(gid) + "/" + fileNumber, {body:{}, timeout:90000});
     if (STATE.player && STATE.player !== "built-in") {
@@ -965,7 +1068,7 @@ async function openPlayer() {
         native("close");
         return;
       } catch {
-        toast({title:"Preferred player unavailable", desc:"Using the built-in player."});
+        toast({title:tr("Preferred player unavailable"), desc:tr("Using the built-in player.")});
       }
     }
     status.hidden = true;
@@ -973,9 +1076,9 @@ async function openPlayer() {
     player.load();
   } catch (e) {
     status.hidden = false;
-    status.textContent = e instanceof TypeError ? "Engine unavailable. Check the download and try again." : e.message;
+    status.textContent = e instanceof TypeError ? tr("Engine unavailable. Check the download and try again.") : e.message;
     const retry = document.createElement("button");
-    retry.textContent = "Retry";
+    retry.textContent = tr("Retry");
     retry.className = "primary";
     retry.onclick = openPlayer;
     status.appendChild(retry);
@@ -983,6 +1086,7 @@ async function openPlayer() {
   for (const b of $$("button[aria-label]")) b.title = b.getAttribute("aria-label");
 }
 
+refreshLabels();
 setupWindow();
 const initialLook = updateLook();
 openPlayer();

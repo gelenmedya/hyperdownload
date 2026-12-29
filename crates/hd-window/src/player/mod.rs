@@ -12,6 +12,7 @@ use wry::{WebContext, WebViewBuilder};
 
 use crate::client::Places;
 use crate::launch::Watch;
+use crate::i18n::Language;
 
 enum Message {
     Ready(Result<Option<Launch>, String>),
@@ -26,22 +27,22 @@ struct Launch {
     inbox: PathBuf,
 }
 
-fn resolve(places: &Places, watch: Watch) -> Result<Option<Launch>, String> {
+fn resolve(places: &Places, watch: Watch, language: Language) -> Result<Option<Launch>, String> {
     let Watch { gid, file, subtitle: sub } = watch;
     let client = places.endpoint()?;
     let start = Instant::now();
     let row = loop {
         let row = client.rpc("aria2.tellStatus", vec![json!(gid)])?;
         if row["status"] != "waiting" { break row; }
-        if start.elapsed() > Duration::from_secs(30) { return Err("The file list is still pending. Try Watch again.".into()); }
+        if start.elapsed() > Duration::from_secs(30) { return Err(language.tr("The file list is still pending. Try Watch again.").into()); }
         std::thread::sleep(Duration::from_millis(250));
     };
     let hash = row["infoHash"].as_str().filter(|s| s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or("The torrent is unavailable.")?;
-    let gid = row["gid"].as_str().ok_or("Missing torrent ID.")?.to_owned();
+        .ok_or(language.tr("The torrent is unavailable."))?;
+    let gid = row["gid"].as_str().ok_or(language.tr("Missing torrent ID."))?.to_owned();
     let number = file.to_string();
     let name = row["files"].as_array().and_then(|a| a.iter().find(|f| f["index"] == number))
-        .and_then(|f| f["path"].as_str()).and_then(|s| s.rsplit(['/', '\\']).next()).ok_or("This file is unavailable.")?;
+        .and_then(|f| f["path"].as_str()).and_then(|s| s.rsplit(['/', '\\']).next()).ok_or(language.tr("This file is unavailable."))?;
     let title = format!("{name} · hyperdownload");
     let key = format!("player.{hash}.{file}");
     let inbox = places.data.join(format!("{key}.subtitle"));
@@ -53,8 +54,8 @@ fn resolve(places: &Places, watch: Watch) -> Result<Option<Launch>, String> {
     Ok(Some(Launch { url: client.player_url(&gid, file, sub), title, gid, inbox }))
 }
 
-fn error(message: &str) {
-    crate::launch_error(&format!("Could not open the player. {message}"));
+fn error(language: Language, message: &str) {
+    crate::launch_error(&language.format("Could not open the player. {}", &[message]));
 }
 
 fn awake(playing: bool) {
@@ -75,13 +76,13 @@ fn direction(s: &str) -> Option<ResizeDirection> {
     })
 }
 
-pub fn run(places: Places, watch: Watch, theme: String) {
+pub fn run(places: Places, watch: Watch, theme: String, language: Language) {
     let events = EventLoopBuilder::<Message>::with_user_event().build();
     let proxy = events.create_proxy();
     let ipc = events.create_proxy();
     let mut context = WebContext::new(Some(places.data.join("player-webview")));
     std::thread::spawn(move || {
-        let result = resolve(&places, watch);
+        let result = resolve(&places, watch, language);
         let inbox = result.as_ref().ok().and_then(|r| r.as_ref()).map(|r| r.inbox.clone());
         let _ = proxy.send_event(Message::Ready(result));
         // A second Files › Use as subtitles should reach the movie already on screen.
@@ -96,11 +97,11 @@ pub fn run(places: Places, watch: Watch, theme: String) {
         }
     });
     let window = match WindowBuilder::new().with_decorations(false).with_undecorated_shadow(true)
-        .with_title("hyperdownload · Player").with_visible(false)
+        .with_title(language.tr("hyperdownload · Player")).with_visible(false)
         .with_inner_size(LogicalSize::new(1120., 700.)).with_min_inner_size(LogicalSize::new(520., 360.))
         .build(&events) {
         Ok(w) => w,
-        Err(e) => return error(&e.to_string()),
+        Err(e) => return error(language, &e.to_string()),
     };
     let mut web: Option<wry::WebView> = None;
     let mut gid = String::new();
@@ -112,6 +113,7 @@ pub fn run(places: Places, watch: Watch, theme: String) {
                 window.set_title(&launch.title);
                 gid = launch.gid;
                 let mut url = launch.url;
+                url.push_str(&format!("&lang={}", language.code()));
                 if matches!(theme.as_str(), "light" | "dark" | "black") {
                     url.push_str(&format!("&theme={theme}"));
                 }
@@ -134,13 +136,13 @@ pub fn run(places: Places, watch: Watch, theme: String) {
                         window.set_focus();
                     }
                     Err(e) => {
-                        error(&format!("Check that the WebView2 Runtime is installed. {e}"));
+                        error(language, &language.format("Check that the WebView2 Runtime is installed. {}", &[&e.to_string()]));
                         *flow = ControlFlow::Exit;
                     }
                 }
             }
             Event::UserEvent(Message::Ready(other)) => {
-                if let Err(e) = other { error(&e); }
+                if let Err(e) = other { error(language, &e); }
                 *flow = ControlFlow::Exit;
             }
             Event::UserEvent(Message::Subtitle(n)) => {
@@ -161,7 +163,7 @@ pub fn run(places: Places, watch: Watch, theme: String) {
                     let _ = Command::new("explorer.exe").arg("ms-windows-store://pdp/?ProductId=9NMZLZ57R3T7").spawn();
                 }
                 "list" => {
-                    if let Ok(exe) = std::env::current_exe() { let _ = Command::new(exe).spawn(); }
+                    if let Ok(exe) = std::env::current_exe() { let _ = Command::new(exe).arg("--lang").arg(language.code()).spawn(); }
                 }
                 _ => {
                     if let Some(d) = cmd.strip_prefix("resize:").and_then(direction) {
@@ -169,7 +171,7 @@ pub fn run(places: Places, watch: Watch, theme: String) {
                     } else if let Some(n) = cmd.strip_prefix("watch:").and_then(|s| s.parse::<usize>().ok())
                         && let Ok(exe) = std::env::current_exe()
                     {
-                        let _ = Command::new(exe).arg("--watch").arg(&gid).arg(n.to_string()).spawn();
+                        let _ = Command::new(exe).arg("--lang").arg(language.code()).arg("--watch").arg(&gid).arg(n.to_string()).spawn();
                     }
                 }
             },

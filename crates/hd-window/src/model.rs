@@ -179,25 +179,27 @@ impl Row {
         else { (self.done as f32 / self.total as f32).min(1.) }
     }
 
-    pub fn caption(&self) -> String {
+    #[cfg(test)]
+    pub fn caption(&self) -> String { self.caption_for(crate::i18n::Language::English) }
+
+    pub fn caption_for(&self, language: crate::i18n::Language) -> String {
         match self.state {
-            Failed if self.error.is_empty() => return "Failed".into(),
-            Failed => return format!("Failed · {}", self.error),
-            Seeding => return format!("Seeding · {} · ratio {:.2} · {} sent", bytes(self.total),
-                self.uploaded as f64 / self.done.max(1) as f64, bytes(self.uploaded)),
+            Failed if self.error.is_empty() => return language.tr("Failed").into(),
+            Failed => return language.format("Failed · {}", &[&self.error]),
+            Seeding => return language.format("Seeding · {} · ratio {} · {} sent", &[&bytes(self.total), &format!("{:.2}", self.uploaded as f64 / self.done.max(1) as f64), &bytes(self.uploaded)]),
             Finished => {
-                let mut parts = vec![if self.deleted { "Deleted" } else { "Finished" }.to_string()];
+                let mut parts = vec![language.tr(if self.deleted { "Deleted" } else { "Finished" }).to_string()];
                 if self.total > 0 { parts.push(bytes(self.total)); }
                 if !self.folder.is_empty() { parts.push(leaf(&self.folder).to_string()); }
                 return parts.join(" · ");
             }
-            _ if self.bar == Bar::Searching => return "Looking for peers…".into(),
-            _ if self.choice => return "Choose files".into(),
+            _ if self.bar == Bar::Searching => return language.tr("Looking for peers…").into(),
+            _ if self.choice => return language.tr("Choose files").into(),
             _ => {}
         }
-        let mut parts = vec![self.state.label().to_owned()];
-        if let Some(i) = self.position { parts[0] = format!("Queued · #{}", i + 1); }
-        if self.limit > 0 { parts.push(format!("Limit {}/s", bytes(self.limit))); }
+        let mut parts = vec![language.tr(self.state.label()).to_owned()];
+        if let Some(i) = self.position { parts[0] = language.format("Queued · #{}", &[&(i + 1).to_string()]); }
+        if self.limit > 0 { parts.push(language.format("Limit {}/s", &[&bytes(self.limit)])); }
         if self.total > 0 {
             parts.push(format!("{:.0}% · {} / {}", self.fraction() * 100., bytes(self.done), bytes(self.total)));
         } else if self.done > 0 {
@@ -207,13 +209,16 @@ impl Row {
             parts.push(format!("{}/s", bytes(self.speed)));
             if let Some(t) = self.eta {
                 parts.push(match t {
-                    0..=59 => format!("{t} s left"),
-                    60..=3599 => format!("{} min left", t / 60),
-                    _ => format!("{} h {} min left", t / 3600, t / 60 % 60),
+                    0..=59 => language.format("{} s left", &[&t.to_string()]),
+                    60..=3599 => language.format("{} min left", &[&(t / 60).to_string()]),
+                    _ => language.format("{} h {} min left", &[&(t / 3600).to_string(), &(t / 60 % 60).to_string()]),
                 });
             }
-            let unit = if self.torrent { "peer" } else { "connection" };
-            parts.push(format!("{} {unit}{}", self.links, if self.links == 1 { "" } else { "s" }));
+            let unit = match (self.torrent, self.links == 1) {
+                (true, true) => "{} peer", (true, false) => "{} peers",
+                (false, true) => "{} connection", (false, false) => "{} connections",
+            };
+            parts.push(language.format(unit, &[&self.links.to_string()]));
         }
         parts.join(" · ")
     }
@@ -238,19 +243,52 @@ impl Row {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum ContactAge { #[default] Never, Recent, Minutes(u64), Hours(u64), Days(u64) }
+
+#[derive(Default, PartialEq)]
+pub struct BrowserContact { pub age: ContactAge, pub version: String }
+
+impl BrowserContact {
+    pub fn label(&self, language: crate::i18n::Language) -> String {
+        let text = match self.age {
+            ContactAge::Never => language.tr("No connection yet. Open the extension in your browser to check.").to_owned(),
+            ContactAge::Recent => language.tr("Connected in the last minute").to_owned(),
+            ContactAge::Minutes(n) => language.format("Last connected {} min ago", &[&n.to_string()]),
+            ContactAge::Hours(n) => language.format("Last connected {} h ago", &[&n.to_string()]),
+            ContactAge::Days(n) => language.format("Last connected {} d ago", &[&n.to_string()]),
+        };
+        if self.version.is_empty() { text } else { format!("{text} · v{}", self.version) }
+    }
+}
+
+/// Drive and free bytes are data. Resolve the label with the current UI language.
+#[derive(Debug, PartialEq)]
+pub struct DiskSpace {
+    pub drive: String,
+    pub free: u64,
+}
+
+impl DiskSpace {
+    pub fn label(&self, language: crate::i18n::Language) -> String {
+        let free = language.format("{} free", &[&bytes(self.free)]);
+        if self.drive.is_empty() { free } else { format!("{} {free}", self.drive) }
+    }
+}
+
 #[derive(Default, PartialEq)]
 pub struct Snapshot {
     pub options: Value,
     pub players: Value,
     pub version: String,
-    pub browser: String,
+    pub browser: BrowserContact,
     pub slow: bool,
     pub concurrent: u64,
     pub rates: [u64; 4],
     pub rows: Vec<Row>,
     pub down: u64,
     pub up: u64,
-    pub disk: Option<String>,
+    pub disk: Option<DiskSpace>,
     pub open_links: bool,
     pub offer_clipboard: bool,
     pub notify_started: bool,
@@ -262,14 +300,15 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn parse(v: &Value) -> Result<Self, String> {
         let downloads = v["downloads"].as_array().ok_or("The engine returned no download list.")?;
-        let disk = v["disk"]["free"].as_u64().map(|free| {
-            format!("{} {} free", v["disk"]["drive"].as_str().unwrap_or_default(), bytes(free))
+        let disk = v["disk"]["free"].as_u64().map(|free| DiskSpace {
+            drive: v["disk"]["drive"].as_str().unwrap_or_default().to_owned(),
+            free,
         });
         Ok(Self {
             options: v["options"].clone(),
             players: v["players"].clone(),
             version: v["version"].as_str().unwrap_or("Unknown").to_owned(),
-            browser: String::new(),
+            browser: BrowserContact::default(),
             slow: v["options"]["hd-slow-mode"] == "true",
             concurrent: num(&v["options"]["max-concurrent-downloads"]),
             rates: crate::limits::RATES.map(|(key, _, default)| v["options"].get(key).map_or(default, num)),
@@ -353,6 +392,7 @@ mod tests {
         })).unwrap();
         assert_eq!(r.name, "ubuntu.iso");
         assert_eq!(r.caption(), "Downloading · 40% · 400 B / 1000 B · 100 B/s · 6 s left · 8 connections");
+        assert_eq!(r.caption_for(crate::i18n::Language::Korean), "다운로드 중 · 40% · 400 B / 1000 B · 100 B/s · 6초 남음 · 연결 8개");
         assert_eq!(r.bar, Bar::Segments(vec![(0,500,300,true), (500,1000,100,false)]));
         assert_eq!(r.toggle().unwrap().1, "aria2.pause");
         let t = Row::parse(&json!({
@@ -385,6 +425,7 @@ mod tests {
         let r = Row::parse(&v).unwrap();
         assert_eq!(r.bar, Bar::None);
         assert_eq!(r.caption(), "Failed · no peers");
+        assert_eq!(r.caption_for(crate::i18n::Language::Korean), "실패 · no peers");
         assert_eq!(r.toggle(), Some(("Retry", "aria2.unpause")));
     }
 
@@ -407,7 +448,9 @@ mod tests {
             {"gid":"b", "status":"removed"}, {"gid":"c", "status":"active"}
         ], "stat":{"downloadSpeed":"20"}, "disk":{"drive":"C:", "free":1024}})).unwrap();
         assert_eq!(s.down, 20);
-        assert_eq!(s.disk.as_deref(), Some("C: 1.0 KB free"));
+        let disk = s.disk.as_ref().unwrap();
+        assert_eq!(disk.label(crate::i18n::Language::English), "C: 1.0 KB free");
+        assert_eq!(disk.label(crate::i18n::Language::Korean), "C: 1.0 KB 남음");
         assert_eq!(s.visible(All, "", Sort::Default), vec![1, 0]);
         for term in ["GUIDE", "Books", "Example"] {
             assert_eq!(s.visible(Documents, term, Sort::Default), vec![0]);
@@ -431,4 +474,24 @@ mod tests {
         assert_eq!(s.visible(Downloading, "", Sort::Speed), vec![1, 2]);
         assert_eq!(s.visible(Downloading, "", Sort::Size), vec![1, 2]);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn browser_contact_localizes_age_without_changing_version() {
+    use crate::i18n::Language;
+    let contact = BrowserContact { age: ContactAge::Hours(3), version: "1.2+beta".into() };
+    assert_eq!(contact.label(Language::Korean), "마지막 연결: 3시간 전 · v1.2+beta");
+    assert_eq!(contact.label(Language::English), "Last connected 3 h ago · v1.2+beta");
+}
+
+#[cfg(test)]
+#[test]
+fn disk_space_keeps_drive_data_and_formats_with_active_language() {
+    use crate::i18n::Language;
+    let s = Snapshot::parse(&serde_json::json!({"downloads":[],"disk":{"drive":"D:{archive}","free":42}})).unwrap();
+    let disk = s.disk.as_ref().unwrap();
+    assert_eq!(disk.label(Language::English), "D:{archive} 42 B free");
+    assert_eq!(disk.label(Language::Korean), "D:{archive} 42 B 남음");
+    assert!(Snapshot::parse(&serde_json::json!({"downloads":[]})).unwrap().disk.is_none());
 }

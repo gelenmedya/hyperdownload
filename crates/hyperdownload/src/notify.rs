@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+use crate::ui_language::Language;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Kind { Started, Finished, Failed, Choice }
@@ -101,13 +102,13 @@ fn xml(title: &str, detail: &str, buttons: &str) -> String {
     format!(r#"<toast launch="window"><visual><binding template="ToastGeneric">{body}</binding></visual>{actions}<audio silent="true"/></toast>"#)
 }
 
-fn single(kind: Kind, row: &Value) -> String {
+fn single(kind: Kind, row: &Value, language: Language) -> String {
     let first = &row["files"][0];
     let name = [row["hdTitle"].as_str(), row["bittorrent"]["info"]["name"].as_str(),
         first["path"].as_str().and_then(|s| s.rsplit(['/', '\\']).next()),
         first["uris"][0]["uri"].as_str().and_then(|s| s.split(['?', '#']).next()?.split_once("://")?.1
             .split_once('/')?.1.rsplit('/').next())]
-        .into_iter().flatten().find(|s| !s.is_empty()).unwrap_or("Download");
+        .into_iter().flatten().find(|s| !s.is_empty()).unwrap_or(language.tr("Download"));
     let bytes = row["totalLength"].as_str().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
     let mut size = String::new();
     let mut value = bytes as f64;
@@ -129,26 +130,26 @@ fn single(kind: Kind, row: &Value) -> String {
     let mut detail = "";
     let title = match kind {
         Kind::Choice => {
-            button("Open hyperdownload", "choose");
-            format!("Choose files for {name}")
+            button(language.tr("Open hyperdownload"), "choose");
+            language.format("Choose files for {}", &[name])
         }
         Kind::Started => {
-            if video(row).is_some() { button("Watch", "watch"); }
-            button("Open hyperdownload", "window");
-            format!("Downloading {name}{size}")
+            if video(row).is_some() { button(language.tr("Watch"), "watch"); }
+            button(language.tr("Open hyperdownload"), "window");
+            language.format("Downloading {}{}", &[name, &size])
         }
         Kind::Finished => {
             if target(row).is_some() {
-                button("Open", "open");
-                button("Show in folder", "show");
+                button(language.tr("Open"), "open");
+                button(language.tr("Show in folder"), "show");
             }
-            if video(row).is_some() { button("Watch", "watch"); }
-            format!("{name} finished{size}")
+            if video(row).is_some() { button(language.tr("Watch"), "watch"); }
+            language.format("{} finished{}", &[name, &size])
         }
         Kind::Failed => {
-            button("Retry", "retry");
+            button(language.tr("Retry"), "retry");
             detail = row["errorMessage"].as_str().unwrap_or_default();
-            format!("{name} failed")
+            language.format("{} failed", &[name])
         }
     };
     xml(&title, detail, &buttons)
@@ -177,23 +178,23 @@ impl Batch {
 
     // Let small batches through immediately. The fifth replaces this minute's individual
     // entries in Notification Center. Later completions update that same summary silently.
-    fn push(&mut self, now: Instant, kind: Kind, rows: &[Value]) -> Vec<Toast> {
+    fn push(&mut self, now: Instant, kind: Kind, rows: &[Value], language: Language) -> Vec<Toast> {
         if now.duration_since(self.since) >= Duration::from_secs(60) { *self = Self::new(now); }
         let before = self.count;
         self.count += rows.len();
         if self.count < 5 {
             return rows.iter().enumerate().map(|(i, row)| Toast {
-                group: self.group.clone(), tag: (before + i).to_string(), body: single(kind, row),
+                group: self.group.clone(), tag: (before + i).to_string(), body: single(kind, row, language),
                 replace_group: false, quiet: false,
             }).collect();
         }
-        let verb = match kind {
-            Kind::Started => "started", Kind::Finished => "finished", Kind::Failed => "failed",
-            Kind::Choice => "waiting for file selection",
+        let template = match kind {
+            Kind::Started => "{} downloads started", Kind::Finished => "{} downloads finished", Kind::Failed => "{} downloads failed",
+            Kind::Choice => "{} downloads waiting for file selection",
         };
         vec![Toast {
             group: self.group.clone(), tag: "summary".into(),
-            body: xml(&format!("{} downloads {verb}", self.count), "", ""),
+            body: xml(&language.format(template, &[&self.count.to_string()]), "", ""),
             replace_group: before > 0 && before < 5, quiet: before >= 5,
         }]
     }
@@ -265,14 +266,15 @@ pub fn spawn(hub: std::sync::Arc<crate::hub::Hub>) {
                 let mut transfers = hub.notices.0.lock().unwrap();
                 for gid in gone { transfers.remove(&gid); }
             }
-            progress.publish(&hub, &options);
+            let language = crate::ui_language::current();
+            progress.publish(&hub, &options, language);
             let now = Instant::now();
             for kind in [Kind::Started, Kind::Finished, Kind::Failed, Kind::Choice] {
                 let rows: Vec<_> = events.iter().filter(|(_, k)| *k == kind)
                     .filter_map(|(gid, _)| crate::rpc::notice_row(&hub, *gid)).collect();
                 if rows.is_empty() { continue; }
                 let batch = batches.entry(kind).or_insert_with(|| Batch::new(now));
-                for toast in batch.push(now, kind, &rows) { let _ = tx.send(toast); }
+                for toast in batch.push(now, kind, &rows, language) { let _ = tx.send(toast); }
             }
             tokio::time::sleep(Duration::from_millis(750)).await;
         }
@@ -283,6 +285,19 @@ pub fn spawn(hub: std::sync::Arc<crate::hub::Hub>) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn korean_toast_preserves_identity_and_escapes_diagnostics() {
+        let mut row = film();
+        row["errorMessage"] = json!("raw <error>");
+        let body = single(Kind::Failed, &row, Language::Korean);
+        assert!(body.contains("Film &amp; &lt;friends&gt; 다운로드 실패"));
+        assert!(body.contains("raw &lt;error&gt;"));
+        assert!(body.contains("content=\"다시 시도\""));
+        assert!(body.contains(&format!("retry:{}:{}", row["gid"].as_str().unwrap(), identity(&row))));
+        let summary = Batch::new(Instant::now()).push(Instant::now(), Kind::Finished, &vec![film(); 5], Language::Korean);
+        assert!(summary[0].body.contains("다운로드 5개 완료"));
+    }
 
     fn film() -> Value {
         json!({
@@ -296,20 +311,20 @@ mod tests {
     #[test]
     fn start_names_the_video_and_only_offers_a_selected_main_file() {
         let mut row = film();
-        let body = single(Kind::Started, &row);
+        let body = single(Kind::Started, &row, Language::English);
         assert!(body.contains("Downloading Film &amp; &lt;friends&gt; · 4.2 GB"));
         assert!(body.contains("Open hyperdownload"));
         assert!(body.contains("arguments=\"watch:7470000000000001:"));
         assert_eq!(body.matches("<action ").count(), 2);
         row["files"][1]["selected"] = json!("false");
-        assert!(!single(Kind::Started, &row).contains("Watch"));
-        assert!(!single(Kind::Finished, &row).contains("<action "));
+        assert!(!single(Kind::Started, &row, Language::English).contains("Watch"));
+        assert!(!single(Kind::Finished, &row, Language::English).contains("<action "));
     }
 
     #[test]
     fn finished_actions_refer_to_a_file_or_the_torrent_folder() {
         let mut row = film();
-        let body = single(Kind::Finished, &row);
+        let body = single(Kind::Finished, &row, Language::English);
         for label in ["Open", "Show in folder", "Watch"] {
             assert!(body.contains(&format!("content=\"{label}\"")));
         }
@@ -326,8 +341,8 @@ mod tests {
     fn web_downloads_do_not_expose_links_or_offer_the_torrent_player() {
         let mut row = json!({"gid":"0000000000000002","hdKind":"http",
             "files":[{"path":"Movies/a.mp4","selected":"true","uris":[{"uri":"https://example.org/a.mp4?secret"}]}]});
-        let start = single(Kind::Started, &row);
-        let end = single(Kind::Finished, &row);
+        let start = single(Kind::Started, &row, Language::English);
+        let end = single(Kind::Finished, &row, Language::English);
         assert_eq!(start.matches("<action ").count(), 1);
         assert_eq!(end.matches("<action ").count(), 2);
         assert!(!end.contains("Watch") && !end.contains("secret") && !end.contains("Movies"));
@@ -339,7 +354,7 @@ mod tests {
     #[test]
     fn a_waiting_torrent_opens_the_chooser_without_suggesting_playback() {
         let row = json!({"gid":"6164000000000001", "bittorrent":{"info":{"name":"Album"}}});
-        let body = single(Kind::Choice, &row);
+        let body = single(Kind::Choice, &row, Language::English);
         assert!(body.contains("Choose files for Album") && body.contains("choose:6164000000000001:"));
         assert_eq!(body.matches("<action ").count(), 1);
         assert!(!enabled(&json!({"hd-notify-started":"false"}), Kind::Choice, true));
@@ -349,7 +364,7 @@ mod tests {
     fn failure_explains_why_and_only_offers_retry() {
         let mut row = film();
         row["errorMessage"] = json!("Missing \"a&b\"\u{1}");
-        let body = single(Kind::Failed, &row);
+        let body = single(Kind::Failed, &row, Language::English);
         assert!(body.contains("Missing &quot;a&amp;b&quot;</text>"));
         assert!(body.contains("content=\"Retry\""));
         assert_eq!(body.matches("<action ").count(), 1);
@@ -359,18 +374,18 @@ mod tests {
     fn five_finishes_in_one_minute_replace_the_individual_notices() {
         let now = Instant::now();
         let mut batch = Batch::new(now);
-        let four = batch.push(now, Kind::Finished, &vec![film(); 4]);
-        let five = batch.push(now + Duration::from_secs(59), Kind::Finished, &[film()]);
+        let four = batch.push(now, Kind::Finished, &vec![film(); 4], Language::English);
+        let five = batch.push(now + Duration::from_secs(59), Kind::Finished, &[film()], Language::English);
         assert_eq!(five.len(), 1);
         assert!(five[0].replace_group && four.iter().all(|t| t.group == five[0].group));
         assert!(five[0].body.contains("5 downloads finished"));
         assert!(!five[0].body.contains("<action "));
-        let six = batch.push(now + Duration::from_secs(59), Kind::Finished, &[film()]);
+        let six = batch.push(now + Duration::from_secs(59), Kind::Finished, &[film()], Language::English);
         assert_eq!(six[0].tag, five[0].tag);
         assert!(six[0].quiet && six[0].body.contains("6 downloads finished"));
-        let next = batch.push(now + Duration::from_secs(60), Kind::Finished, &[film()]);
+        let next = batch.push(now + Duration::from_secs(60), Kind::Finished, &[film()], Language::English);
         assert!(!next[0].quiet && next[0].body.contains("Watch"));
-        let burst = Batch::new(now).push(now, Kind::Finished, &vec![film(); 5]);
+        let burst = Batch::new(now).push(now, Kind::Finished, &vec![film(); 5], Language::English);
         assert_eq!(burst.len(), 1);
         assert!(burst[0].body.contains("5 downloads finished"));
     }

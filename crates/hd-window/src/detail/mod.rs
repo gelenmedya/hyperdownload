@@ -1,6 +1,7 @@
 mod model;
 mod view;
 mod files;
+mod file_labels;
 
 use std::time::Instant;
 
@@ -11,6 +12,7 @@ use crate::client::Client;
 use crate::downloads::Downloads;
 use crate::tree::Tree;
 use model::{Connections, Peer, Peers, Tab};
+use file_labels::DetailMessage;
 
 pub use model::History;
 
@@ -28,10 +30,10 @@ pub struct Pane {
     peers: Peers,
     trackers: Option<Vec<String>>,
     loading: Option<Task<()>>,
-    error: Option<String>,
+    error: Option<DetailMessage>,
     saving: bool,
     launching: bool,
-    message: Option<String>,
+    message: Option<DetailMessage>,
 }
 
 enum Response {
@@ -40,17 +42,17 @@ enum Response {
     Trackers(Vec<String>),
 }
 
-fn fetch(client: Client, gid: String, tab: Tab) -> Result<Response, String> {
+fn fetch(client: Client, gid: String, tab: Tab) -> Result<Response, DetailMessage> {
     let args = vec![json!(gid)];
     match tab {
         Tab::Files => {
             let status = client.rpc("aria2.tellStatus", args)?;
-            Tree::parse(&status).map(Response::Files).ok_or_else(|| "File information is unavailable.".into())
+            Tree::parse(&status).map(Response::Files).ok_or(DetailMessage::Text("File information is unavailable."))
         }
         Tab::Peers => serde_json::from_value(client.rpc("hd.peers", args)?)
-            .map(Response::Peers).map_err(|_| "Could not read the peer list.".into()),
+            .map(Response::Peers).map_err(|_| DetailMessage::Text("Could not read the peer list.")),
         Tab::Trackers => serde_json::from_value(client.rpc("hd.trackers", args)?)
-            .map(Response::Trackers).map_err(|_| "Could not read the tracker list.".into()),
+            .map(Response::Trackers).map_err(|_| DetailMessage::Text("Could not read the tracker list.")),
         _ => unreachable!(),
     }
 }
@@ -158,13 +160,13 @@ impl Downloads {
                     match result {
                         Ok(_) => {
                             if let Some(tree) = &mut p.tree { tree.applied(); }
-                            if p.tab == Tab::Files { p.message = Some("Selection updated".into()); }
+                            if p.tab == Tab::Files { p.message = Some(DetailMessage::Text("Selection updated")); }
                         }
-                        Err(e) => p.error = Some(e),
+                        Err(e) => p.error = Some(e.into()),
                     }
                     v.fetch_tab(cx);
                 } else if let Err(e) = result {
-                    v.error = Some(e);
+                    v.error = Some(e.into());
                 }
                 cx.notify();
             });

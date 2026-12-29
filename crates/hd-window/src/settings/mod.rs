@@ -10,6 +10,7 @@ use serde_json::json;
 use crate::downloads::Downloads;
 use crate::launch::Page;
 use crate::view::button;
+use crate::ui_error::UiError;
 
 #[derive(Clone, Copy)]
 enum SettingAction {
@@ -132,7 +133,7 @@ impl Downloads {
 
     fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let result = cx.prompt_for_paths(PathPromptOptions {
-            files: false, directories: true, multiple: false, prompt: Some("Select download folder".into()),
+            files: false, directories: true, multiple: false, prompt: Some(self.look.palette.tr("Select download folder").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = result.await;
@@ -143,7 +144,7 @@ impl Downloads {
                     }
                 }
                 Ok(Ok(None)) => {}
-                _ => { v.error = Some("Could not open the folder picker.".into()); cx.notify(); }
+                _ => { v.error = Some(UiError::Text("Could not open the folder picker.")); cx.notify(); }
             });
         }).detach();
     }
@@ -157,7 +158,7 @@ impl Downloads {
             let _ = this.update(cx, |v, cx| {
                 v.busy = false;
                 v.settings.registered = status.is_ok_and(|s| s.success());
-                if !v.settings.registered { v.error = Some("Could not register hyperdownload with Windows.".into()); }
+                if !v.settings.registered { v.error = Some(UiError::Text("Could not register hyperdownload with Windows.")); }
                 cx.notify();
             });
         }).detach();
@@ -173,10 +174,10 @@ impl Downloads {
             Register => self.register_handlers(cx),
             Browser => {
                 let exe = self.places.rustyfiles.clone();
-                self.run_change(move |_| {
-                    let exe = exe.ok_or("Open Settings → Add-ons in rustyfiles to manage the extension.")?;
+                self.run_change_with_error(move |_| {
+                    let exe = exe.ok_or(UiError::Text("Open Settings → Add-ons in rustyfiles to manage the extension."))?;
                     Command::new(exe).arg("--settings=addons").spawn().map(|_| ())
-                        .map_err(|e| format!("Could not open rustyfiles. {e}"))
+                        .map_err(|e| UiError::WithDiagnostic("Could not open rustyfiles. {}", e.to_string()))
                 }, cx);
             }
             Repository => cx.open_url("https://github.com/gelenmedya/hyperdownload"),
@@ -189,14 +190,14 @@ impl Downloads {
     fn player_choices(&self, index: usize, cx: &Context<Self>) -> Div {
         let p = self.look.palette;
         let current = self.state.options["hd-player"].as_str().unwrap_or("built-in");
-        let mut players = vec![("built-in", "Built in")];
+        let mut players = vec![("built-in", p.tr("Built in"))];
         players.extend(self.state.players.as_array().into_iter().flatten()
             .filter_map(|v| Some((v["id"].as_str()?, v["name"].as_str()?))));
         let mut choices = h_flex().flex_wrap().gap(space::XS);
         for (i, (id, name)) in players.iter().copied().enumerate() {
             let selected = id == current;
             let value = id.to_owned();
-            choices = choices.child(button(("player", i), format!("Play in {name}"), p)
+            choices = choices.child(button(("player", i), p.tr_format("Play in {}", &[&name]), p)
                 .when(i == 0, |d| d.track_focus(&self.settings.controls[index]))
                 .aria_selected(selected).px(space::SM).h(rems(2.))
                 .when(selected, |d| d.bg(p.selection).text_color(p.accent)
@@ -206,8 +207,8 @@ impl Downloads {
                 })));
         }
         let note = if !players.iter().any(|(id, _)| *id == current) {
-            "Preferred player unavailable. Watch will use the built-in player."
-        } else if players.len() == 1 { "No external players found." } else { "" };
+            p.tr("Preferred player unavailable. Watch will use the built-in player.")
+        } else if players.len() == 1 { p.tr("No external players found.") } else { "" };
         v_flex().gap(space::XS).child(choices)
             .when(!note.is_empty(), |d| d.child(ty::CAPTION.apply(div()).text_color(p.secondary).child(note)))
     }
@@ -215,6 +216,8 @@ impl Downloads {
     fn setting(&self, index: usize, row: Row, compact: bool, cx: &Context<Self>) -> Div {
         let (action, label, hint) = row;
         let p = self.look.palette;
+        let label = p.tr(label);
+        let hint = p.tr(hint);
         let base = div().w_full().max_w(rems(42.)).flex_none();
         if let Heading(symbol) = action {
             return ty::LABEL.apply(base).flex().items_center().gap(space::SM)
@@ -231,29 +234,29 @@ impl Downloads {
             Edit(key) => {
                 let text = options[key].as_str().unwrap_or_default();
                 value = match (key, text) {
-                    ("split", "0") => "Automatic".into(),
-                    ("seed-time", "") => "Unlimited".into(),
-                    ("seed-time", "0") => "Off".into(),
-                    ("seed-time", _) => format!("{text} min"),
-                    ("seed-ratio", "0" | "0.0") => "Unlimited".into(),
+                    ("split", "0") => p.tr("Automatic").into(),
+                    ("seed-time", "") => p.tr("Unlimited").into(),
+                    ("seed-time", "0") => p.tr("Off").into(),
+                    ("seed-time", _) => p.tr_format("{} min", &[text]),
+                    ("seed-ratio", "0" | "0.0") => p.tr("Unlimited").into(),
                     ("hd-subtitle-language", _) => text.to_ascii_uppercase(),
                     _ => text.to_owned(),
                 };
                 "Edit"
             }
             Limits => {
-                let count = if state.concurrent == 0 { "Unlimited downloads".to_owned() }
-                    else { format!("{} at once", state.concurrent) };
+                let count = if state.concurrent == 0 { p.tr("Unlimited downloads").to_owned() }
+                    else { p.tr_format("{} at once", &[&state.concurrent.to_string()]) };
                 value = format!("{} · {count}", self.speed_summary());
                 "Edit"
             }
             Register => {
-                if self.settings.registered { description = "Registered. Choose hyperdownload in Windows Default apps.".into(); }
+                if self.settings.registered { description = p.tr("Registered. Choose hyperdownload in Windows Default apps.").into(); }
                 "Register"
             }
-            Browser => { description = state.browser.clone(); "Add-ons" }
+            Browser => { description = state.browser.label(p.language); "Add-ons" }
             Repository => {
-                description = format!("Window {} · Engine {} · Updates through rustyfiles", env!("CARGO_PKG_VERSION"), state.version);
+                description = p.tr_format("Window {} · Engine {} · Updates through rustyfiles", &[env!("CARGO_PKG_VERSION"), &state.version]);
                 "Repository"
             }
             Licence | TorrentLicence => "Licence",
@@ -281,10 +284,10 @@ impl Downloads {
                 v.save_setting(key, (!on).to_string(), cx);
             })).w(rems(4.)).border(px(2.)).when(!on, |d| d.bg(p.content).border_color(p.border))
                 .focus_visible(|s| s.border_color(p.accent))
-                .when(!self.busy, |d| d.cursor_pointer()).child(if on { "On" } else { "Off" })
+                .when(!self.busy, |d| d.cursor_pointer()).child(p.tr(if on { "On" } else { p.tr("Off") }))
         } else {
-            button(("setting", index), format!("{word} · {label}"), p).px(space::SM)
-                .bg(p.content).aria_disabled(self.busy).child(word)
+            button(("setting", index), format!("{} · {label}", p.tr(word)), p).px(space::SM)
+                .bg(p.content).aria_disabled(self.busy).child(p.tr(word))
                 .on_click(cx.listener(move |v, _, window, cx| v.settings_action(row, window, cx)))
         }.track_focus(focus).flex_shrink_0().h(rems(2.));
         if compact {
@@ -300,10 +303,10 @@ impl Downloads {
             .track_scroll(&self.settings.sections).p(space::SM).gap(space::XXS);
         for (index, &(action, label, _)) in ROWS.iter().enumerate() {
             let Heading(symbol) = action else { continue };
-            links = links.child(button(("jump", index), format!("Go to {label}"), p)
+            links = links.child(button(("jump", index), p.tr_format("Go to {}", &[p.tr(label)]), p)
                 .track_focus(&self.settings.controls[index]).w_full().h(rems(2.125))
                 .px(space::SM).gap(space::SM).justify_start()
-                .child(Icon::new(symbol).size(icon::MD).text_color(p.secondary)).child(label)
+                .child(Icon::new(symbol).size(icon::MD).text_color(p.secondary)).child(p.tr(label))
                 .on_click(cx.listener(move |v, _, window, cx| v.settings.jump(index, window, cx))));
         }
         v_flex().relative().w(rems(12.5)).flex_shrink_0().bg(p.sidebar)
@@ -318,8 +321,8 @@ impl Downloads {
         let page = v_flex().flex_1().min_h_0().relative().bg(p.content)
             .child(h_flex().flex_none().px(pad).h(rems(3.25)).gap(space::MD)
                 .border_b(BORDER).border_color(p.divider)
-                .child(ty::TITLE.apply(div()).child("Settings"))
-                .when(self.busy, |d| d.child(ty::CAPTION.apply(div()).text_color(p.secondary).child("Updating…"))))
+                .child(ty::TITLE.apply(div()).child(p.tr("Settings")))
+                .when(self.busy, |d| d.child(ty::CAPTION.apply(div()).text_color(p.secondary).child(p.tr("Updating…")))))
             .children(self.error_banner(cx));
         if self.loading || self.offline.is_some() { return page.child(self.empty(cx)); }
         let rows = v_flex().id("settings").flex_1().min_h_0().overflow_y_scroll()

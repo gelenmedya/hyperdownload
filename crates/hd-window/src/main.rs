@@ -8,12 +8,14 @@ mod downloads;
 mod glass;
 mod launch;
 mod limits;
+mod i18n;
 mod look;
 mod model;
 #[cfg(windows)]
 mod player;
 mod settings;
 mod tree;
+mod ui_error;
 mod view;
 
 use std::path::PathBuf;
@@ -122,28 +124,33 @@ fn launch_error(message: &str) {
 
 fn main() {
     let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)) else { return };
-    let places = client::Places::read(&dir);
+    let mut places = client::Places::read(&dir);
     let args = std::env::args_os().skip(1).map(|s| s.to_string_lossy().into_owned());
-    let (request, fallback) = match launch::parse(args) {
+    let (request, fallback, language) = match launch::parse(args) {
         Ok(args) => args,
         Err(e) => return launch_error(&format!("Could not open the player. {e}")),
     };
+    let host_look = std::fs::read(look::path(&dir)).ok();
+    let host_language = host_look.as_deref().and_then(|data| serde_json::from_slice::<serde_json::Value>(data).ok())
+        .filter(|v| v["version"] == 1 && v["theme"].is_string() && v["colors"].is_object());
+    let effective_language = i18n::Language::choose(host_language.as_ref().and_then(|value| value["language"].as_str()), language);
+    places.language = effective_language;
     let page = match request {
         #[cfg(windows)]
-        Request::Watch(watch) => return player::run(places, watch, fallback),
+        Request::Watch(watch) => return player::run(places, watch, fallback, effective_language),
         #[cfg(not(windows))]
-        Request::Watch(_) => return launch_error("Playback requires Windows."),
+        Request::Watch(_) => return launch_error(effective_language.tr("Playback requires Windows.")),
         Request::Show(page) => Some(page),
         Request::Choose(gid) => {
             if let Err(error) = add::deliver(&places.data, add::Inbox::Choose { gid }) {
-                return launch_error(&format!("Could not open the file list. {error}"));
+                return launch_error(&effective_language.format("Could not open the file list. {}", &[&error.to_string()]));
             }
             None
         }
         Request::Add(mut items) => {
             if items.is_empty() { items.push(String::new()); }
             if let Err(error) = add::deliver(&places.data, add::Inbox::Add(items)) {
-                return launch_error(&format!("Could not open the Add sheet. {error}"));
+                return launch_error(&effective_language.format("Could not open the Add sheet. {}", &[&error.to_string()]));
             }
             None
         }
@@ -151,7 +158,7 @@ fn main() {
     #[cfg(windows)]
     if already_open("window", "hyperdownload") {
         if let Some(page) = page && let Err(error) = add::deliver(&places.data, add::Inbox::Show(page)) {
-            launch_error(&format!("Could not switch pages. {error}"));
+            launch_error(&effective_language.format("Could not switch pages. {}", &[&error.to_string()]));
         }
         return;
     }
@@ -159,11 +166,11 @@ fn main() {
     gpui_platform_windows::dnd_hint::set_virtual_reader(add::read_drop);
     let path = places.data.join("window.json");
     let saved = client::read::<Placement>(&path);
-    let initial = std::fs::read(look::path(&dir)).ok();
+    let initial = host_look;
     gpui_platform::application().with_assets(rf_ui::IconAssets).run(move |cx| {
         rf_ui::init(cx, rf_ui::Interface::Workspace);
         let dark = rf_ui::theme::dark(cx.window_appearance());
-        let look = look::Look::resolve(initial.as_deref(), &fallback, dark, None);
+        let look = look::Look::resolve(initial.as_deref(), &fallback, language, dark, None);
         look.install(cx);
         let wide_detail = saved.as_ref().is_some_and(|s| s.wide_detail);
         let bounds = saved.and_then(|s| s.bounds(cx)).unwrap_or_else(|| {
@@ -180,7 +187,7 @@ fn main() {
             window.set_window_title("hyperdownload");
             cx.new(|cx| {
                 let placement = Placement::watch(path, window, cx);
-                let mut view = downloads::Downloads::new(places, look, dir, fallback, wide_detail, placement, window, cx);
+                let mut view = downloads::Downloads::new(places, look, dir, fallback, language, wide_detail, placement, window, cx);
                 if page == Some(Page::Settings) { view.navigate(Page::Settings, window, cx); }
                 view
             })
