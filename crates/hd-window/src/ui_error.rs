@@ -27,6 +27,18 @@ impl UiError {
 mod tests {
     use super::*;
     #[test]
+    fn native_settings_errors_follow_current_locale_without_reinterpreting_diagnostics() {
+        let error = UiError::Text("Could not register hyperdownload with Windows.");
+        assert_eq!(error.display(Language::English), "Could not register hyperdownload with Windows.");
+        assert_eq!(error.display(Language::Korean), "Windows에 hyperdownload를 등록할 수 없습니다.");
+        let detail = r"C:\rustyfiles{one}.exe: missing file";
+        let error = UiError::WithDiagnostic("Could not open rustyfiles. {}", detail.into());
+        assert_eq!(error.display(Language::Korean), format!("rustyfiles를 열 수 없습니다. {detail}"));
+        let raw = UiError::from("Could not register hyperdownload with Windows.".to_owned());
+        assert_eq!(raw.display(Language::Korean), "Could not register hyperdownload with Windows.");
+    }
+
+    #[test]
     fn add_error_uses_current_language_and_preserves_backend_detail() {
         let raw = r"C:\torrent{n}.torrent: access denied";
         let error = UiError::WithDiagnostic("Cannot open the torrent. {}", raw.into());

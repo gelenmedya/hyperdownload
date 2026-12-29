@@ -349,6 +349,11 @@ impl Language {
             "Open-ended stream" => "길이가 정해지지 않은 스트림",
             "Bytes {}–{}" => "바이트 {}–{}",
             "Waiting" => "대기 중",
+            "Select download folder" => "다운로드 폴더 선택",
+            "Could not open the folder picker." => "폴더 선택 창을 열 수 없습니다.",
+            "Could not register hyperdownload with Windows." => "Windows에 hyperdownload를 등록할 수 없습니다.",
+            "Open Settings → Add-ons in rustyfiles to manage the extension." => "확장 기능을 관리하려면 rustyfiles의 설정 → 추가 기능을 여세요.",
+            "Could not open rustyfiles. {}" => "rustyfiles를 열 수 없습니다. {}",
             _ => source,
         }
     }

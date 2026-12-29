@@ -15,6 +15,7 @@ mod model;
 mod player;
 mod settings;
 mod tree;
+mod ui_error;
 mod view;
 
 use std::path::PathBuf;

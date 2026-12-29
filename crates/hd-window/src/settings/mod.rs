@@ -10,6 +10,7 @@ use serde_json::json;
 use crate::downloads::Downloads;
 use crate::launch::Page;
 use crate::view::button;
+use crate::ui_error::UiError;
 
 #[derive(Clone, Copy)]
 enum SettingAction {
@@ -132,7 +133,7 @@ impl Downloads {
 
     fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let result = cx.prompt_for_paths(PathPromptOptions {
-            files: false, directories: true, multiple: false, prompt: Some("Select download folder".into()),
+            files: false, directories: true, multiple: false, prompt: Some(self.look.palette.tr("Select download folder").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = result.await;
@@ -143,7 +144,7 @@ impl Downloads {
                     }
                 }
                 Ok(Ok(None)) => {}
-                _ => { v.error = Some("Could not open the folder picker.".into()); cx.notify(); }
+                _ => { v.error = Some(UiError::Text("Could not open the folder picker.")); cx.notify(); }
             });
         }).detach();
     }
@@ -157,7 +158,7 @@ impl Downloads {
             let _ = this.update(cx, |v, cx| {
                 v.busy = false;
                 v.settings.registered = status.is_ok_and(|s| s.success());
-                if !v.settings.registered { v.error = Some("Could not register hyperdownload with Windows.".into()); }
+                if !v.settings.registered { v.error = Some(UiError::Text("Could not register hyperdownload with Windows.")); }
                 cx.notify();
             });
         }).detach();
@@ -173,10 +174,10 @@ impl Downloads {
             Register => self.register_handlers(cx),
             Browser => {
                 let exe = self.places.rustyfiles.clone();
-                self.run_change(move |_| {
-                    let exe = exe.ok_or("Open Settings → Add-ons in rustyfiles to manage the extension.")?;
+                self.run_change_with_error(move |_| {
+                    let exe = exe.ok_or(UiError::Text("Open Settings → Add-ons in rustyfiles to manage the extension."))?;
                     Command::new(exe).arg("--settings=addons").spawn().map(|_| ())
-                        .map_err(|e| format!("Could not open rustyfiles. {e}"))
+                        .map_err(|e| UiError::WithDiagnostic("Could not open rustyfiles. {}", e.to_string()))
                 }, cx);
             }
             Repository => cx.open_url("https://github.com/gelenmedya/hyperdownload"),

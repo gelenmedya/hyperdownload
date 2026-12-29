@@ -1,7 +1,6 @@
 pub mod batch;
 mod intake;
 mod transfer;
-mod error;
 mod torrent_file;
 pub(crate) mod view;
 
@@ -37,7 +36,7 @@ struct Entry {
     line: Line,
     gid: Option<String>,
     tree: Option<Tree>,
-    error: Option<error::UiError>,
+    error: Option<crate::ui_error::UiError>,
     length: Option<u64>,
     folder: Option<PathBuf>,
     available: Option<u64>,

@@ -10,6 +10,7 @@ use rf_ui::scrollbar::ScrollbarMode;
 use rf_ui::v_flex;
 
 use crate::client::{Client, Places};
+use crate::ui_error::UiError;
 use crate::launch::Page;
 use crate::look::Look;
 use crate::model::{Filter, Row, Snapshot, Sort, STATES};
@@ -39,7 +40,7 @@ pub struct Downloads {
     pub focus: FocusHandle,
     pub state: Snapshot,
     pub offline: Option<String>,
-    pub error: Option<String>,
+    pub error: Option<UiError>,
     pub busy: bool,
     revision: u64,
     pub dialog: Option<AnyView>,
@@ -295,6 +296,10 @@ impl Downloads {
     }
 
     pub fn run_change(&mut self, change: impl FnOnce(&Client) -> std::result::Result<(), String> + Send + 'static, cx: &mut Context<Self>) {
+        self.run_change_with_error(move |client| change(client).map_err(UiError::from), cx);
+    }
+
+    pub fn run_change_with_error(&mut self, change: impl FnOnce(&Client) -> std::result::Result<(), UiError> + Send + 'static, cx: &mut Context<Self>) {
         if self.busy { return; }
         let Some(client) = self.client.clone() else { return };
         self.busy = true;
@@ -461,7 +466,7 @@ impl Downloads {
             let result = cx.background_spawn(async move { client.watch(&gid, file, None, language) }).await;
             if let Err(message) = result {
                 let _ = this.update(cx, |v, cx| {
-                    v.error = Some(message);
+                    v.error = Some(message.into());
                     cx.notify();
                 });
             }

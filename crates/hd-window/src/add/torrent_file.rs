@@ -1,6 +1,6 @@
 use std::io::Read;
 use std::path::Path;
-use super::error::UiError;
+use crate::ui_error::UiError;
 
 /// Read no more than one byte above the preview limit, keeping OS errors as diagnostics.
 pub fn read(path: &Path, limit: u64) -> Result<Vec<u8>, UiError> {

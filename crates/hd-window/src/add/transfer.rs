@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::batch::{Kind, Line};
 use crate::client::Client;
-use super::error::UiError;
+use crate::ui_error::UiError;
 use super::torrent_file;
 use crate::tree::Tree;
 

@@ -166,7 +166,7 @@ impl Downloads {
                     }
                     v.fetch_tab(cx);
                 } else if let Err(e) = result {
-                    v.error = Some(e);
+                    v.error = Some(e.into());
                 }
                 cx.notify();
             });

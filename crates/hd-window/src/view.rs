@@ -398,7 +398,7 @@ impl Downloads {
     pub fn error_banner(&self, cx: &Context<Self>) -> Option<Div> {
         let p = self.look.palette;
         self.error.as_ref().map(|message| h_flex().px(space::LG).gap(space::SM)
-            .child(ty::CAPTION.apply(div()).flex_1().text_color(p.danger).child(message.clone()))
+            .child(ty::CAPTION.apply(div()).flex_1().text_color(p.danger).child(message.display(p.language)))
             .child(action(I::X, "Dismiss error", p).on_click(cx.listener(|v, _, _, cx| { v.error = None; cx.notify(); }))))
     }
 }
