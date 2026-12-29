@@ -456,8 +456,9 @@ impl Downloads {
 
     pub fn watch(&mut self, gid: String, file: usize, cx: &mut Context<Self>) {
         let Some(client) = self.client.clone() else { return };
+        let language = self.look.palette.language;
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { client.watch(&gid, file, None) }).await;
+            let result = cx.background_spawn(async move { client.watch(&gid, file, None, language) }).await;
             if let Err(message) = result {
                 let _ = this.update(cx, |v, cx| {
                     v.error = Some(message);

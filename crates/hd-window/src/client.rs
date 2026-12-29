@@ -154,16 +154,16 @@ impl Client {
         url
     }
 
-    pub fn watch(&self, gid: &str, file: usize, subtitle: Option<usize>) -> Result<(), String> {
+    pub fn watch(&self, gid: &str, file: usize, subtitle: Option<usize>, language: crate::i18n::Language) -> Result<(), String> {
         // Older installations treat any launch as a request to focus the list.
         let version = self.rpc("aria2.getVersion", vec![])?;
         if !has_player(&version) {
-            return Err("Playback isn’t available in this version.".into());
+            return Err(language.tr("Playback isn’t available in this version.").into());
         }
         let mut player = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-        player.arg("--watch").arg(gid).arg(file.to_string());
+        player.arg("--lang").arg(language.code()).arg("--watch").arg(gid).arg(file.to_string());
         if let Some(index) = subtitle { player.arg("--subtitle").arg(index.to_string()); }
-        player.spawn().map(|_| ()).map_err(|e| format!("Could not open the player. {e}"))
+        player.spawn().map(|_| ()).map_err(|e| language.format("Could not open the player. {}", &[&e.to_string()]))
     }
 
     pub fn change(&self, jobs: Vec<(&'static str, String)>) -> Result<(), String> {

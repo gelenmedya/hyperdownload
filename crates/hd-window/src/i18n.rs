@@ -9,6 +9,7 @@ impl Language {
     pub fn choose(host: Option<&str>, fallback: Self) -> Self {
         host.filter(|s| !s.trim().is_empty() && !s.trim().eq_ignore_ascii_case("system")).map_or(fallback, Self::from_code)
     }
+    pub fn code(self) -> &'static str { if self == Self::Korean { "ko" } else { "en" } }
     pub fn tr(self, source: &'static str) -> &'static str {
         if self != Self::Korean { return source; }
         match source {
@@ -256,6 +257,35 @@ impl Language {
             "{} s left" => "{}초 남음",
             "{} selected" => "{}개 선택됨",
             "{} · Space" => "{} · Space",
+            "Slow download" => "저속 다운로드",
+            "Slow upload" => "저속 업로드",
+            "Enter bytes/s, K for KB/s or M for MB/s. Use 0 for unlimited." => "바이트/초 단위로 입력하세요. KB/s는 K, MB/s는 M을 사용하며 0은 무제한입니다.",
+            "The overall speed limit still applies." => "전체 속도 제한은 계속 적용됩니다.",
+            "Example rates include 256K and 1M. Choose 1–10 downloads at once or 0 for unlimited." => "속도 입력 예: 256K, 1M. 동시 다운로드 수는 1~10개이며 0은 무제한입니다.",
+            "Use a whole number from 0 to 10 for downloads at once." => "동시 다운로드 수는 0~10 사이의 정수를 입력하세요.",
+            "Enter a rate up to 1,000,000,000 bytes/s, such as 512K or 2M." => "512K 또는 2M처럼 초당 최대 1,000,000,000바이트의 속도를 입력하세요.",
+            "Download limit" => "다운로드 제한",
+            "Downloads at once" => "동시 다운로드 수",
+            "Limit off" => "제한 없음",
+            "Turn off slow mode · Ctrl+L" => "저속 모드 끄기 · Ctrl+L",
+            "Turn on slow mode · Ctrl+L" => "저속 모드 켜기 · Ctrl+L",
+            "Slow mode on" => "저속 모드 사용 중",
+            "Limit · {}" => "제한 · {}",
+            "Move up · Alt+↑" => "위로 이동 · Alt+↑",
+            "Move down · Alt+↓" => "아래로 이동 · Alt+↓",
+            "The file list is still pending. Try Watch again." => "파일 목록을 아직 불러오는 중입니다. 다시 재생해 보세요.",
+            "The torrent is unavailable." => "토렌트를 사용할 수 없습니다.",
+            "Missing torrent ID." => "토렌트 ID가 없습니다.",
+            "This file is unavailable." => "이 파일을 사용할 수 없습니다.",
+            "Could not open the player. {}" => "플레이어를 열 수 없습니다. {}",
+            "hyperdownload · Player" => "hyperdownload · 플레이어",
+            "Check that the WebView2 Runtime is installed. {}" => "WebView2 런타임이 설치되어 있는지 확인하세요. {}",
+            "Playback requires Windows." => "재생하려면 Windows가 필요합니다.",
+            "Could not open the file list. {}" => "파일 목록을 열 수 없습니다. {}",
+            "Could not open the Add sheet. {}" => "추가 창을 열 수 없습니다. {}",
+            "Could not switch pages. {}" => "페이지를 전환할 수 없습니다. {}",
+            "Playback isn’t available in this version." => "이 버전에서는 재생 기능을 사용할 수 없습니다.",
+            "Opening player…" => "플레이어를 여는 중…",
             _ => source,
         }
     }

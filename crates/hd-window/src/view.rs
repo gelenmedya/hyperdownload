@@ -373,7 +373,7 @@ impl Downloads {
             .when(!small, |d| d.child(div().flex_1().truncate().child(status)))
             .when(small && width >= self.look.rem * 22., |d| d.child(self.rates()).child(div().flex_1()))
             .child(self.slow_button("slow-footer", !small, cx))
-            .child(button("speed-settings", format!(p.tr("Speed and queue · {}"), self.speed_summary()), p)
+            .child(button("speed-settings", p.tr_format("Speed and queue · {}", &[&self.speed_summary()]), p)
                 .h(rems(1.625)).px(space::XS).child(Icon::new(I::Gauge).size(icon::SM))
                 .when(!small || width < self.look.rem * 22., |d| d.child(self.speed_summary()))
                 .on_click(cx.listener(|v, _, window, cx| v.edit_limits(None, window, cx))))

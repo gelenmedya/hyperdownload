@@ -19,8 +19,8 @@ pub const RATES: [(&str, &str, u64); 4] = [
     ("hd-alt-upload-limit", "Slow upload", 256 << 10),
 ];
 
-fn display(n: u64) -> String {
-    if n == 0 { "Unlimited".into() } else { format!("{}/s", bytes(n)) }
+fn display(p: Palette, n: u64) -> String {
+    if n == 0 { p.tr("Unlimited").into() } else { format!("{}/s", bytes(n)) }
 }
 
 fn edit_value(n: u64) -> String {
@@ -58,10 +58,10 @@ impl Form for Editor {
         let intro = v_flex().flex_none().gap(space::XS)
             .children(self.name.clone().map(|name| ty::LABEL.apply(div()).truncate().child(name)))
             .child(ty::CAPTION.apply(div()).text_color(p.secondary)
-                .child("Enter bytes/s, K for KB/s or M for MB/s. Use 0 for unlimited."))
+                .child(p.tr("Enter bytes/s, K for KB/s or M for MB/s. Use 0 for unlimited.")))
             .child(ty::CAPTION.apply(div()).text_color(p.secondary).child(if self.gid.is_some() {
-                "The overall speed limit still applies."
-            } else { "Example rates include 256K and 1M. Choose 1–10 downloads at once or 0 for unlimited." }));
+                p.tr("The overall speed limit still applies.")
+            } else { p.tr("Example rates include 256K and 1M. Choose 1–10 downloads at once or 0 for unlimited.") }));
         let mut body = v_flex().gap(space::SM).child(intro);
         for f in &self.fields {
             let focused = f.input.focus_handle(cx).is_focused(window);
@@ -84,14 +84,14 @@ impl Form for Editor {
             let value = f.input.read(cx).value().trim().to_ascii_uppercase();
             if f.key == COUNT {
                 if !value.parse::<u32>().is_ok_and(|n| n <= 10) {
-                    return Err("Use a whole number from 0 to 10 for downloads at once.");
+                    return Err(self.palette.tr("Use a whole number from 0 to 10 for downloads at once."));
                 }
             } else {
                 let (digits, unit) = if let Some(n) = value.strip_suffix('K') { (n, 1024) }
                     else if let Some(n) = value.strip_suffix('M') { (n, 1 << 20) }
                     else { (value.as_str(), 1) };
                 if !digits.parse::<u32>().is_ok_and(|n| n <= 1_000_000_000 / unit) {
-                    return Err("Enter a rate up to 1,000,000,000 bytes/s, such as 512K or 2M.");
+                    return Err(self.palette.tr("Enter a rate up to 1,000,000,000 bytes/s, such as 512K or 2M."));
                 }
             }
             options[f.key] = json!(value);
@@ -104,7 +104,7 @@ impl Form for Editor {
                     None => client.rpc("aria2.changeGlobalOption", vec![options]),
                 }.map(|_| ())
             }, cx);
-        }).map_err(|_| "The window closed.")
+        }).map_err(|_| self.palette.tr("The window closed."))
     }
 }
 
@@ -128,6 +128,7 @@ impl Downloads {
         if self.busy || self.dialog.is_some() || self.client.is_none() { return; }
         let mut fields = vec![];
         let mut add = |key: &'static str, label: &'static str, value: u64| {
+            let label = self.look.palette.tr(label);
             let input = cx.new(|cx| {
                 let mut field = InputState::new(window, cx).placeholder(label);
                 field.set_context_menu_enabled(false);
@@ -149,7 +150,7 @@ impl Downloads {
         fields[0].input.update(cx, |s, cx| s.select_all(window, cx));
         let owner = cx.weak_entity();
         let form = Editor { fields, owner: owner.clone(), gid: gid.map(str::to_owned), name, palette: self.look.palette };
-        self.dialog = Some(Dialog::open(form, title, "Cancel", "Save", ScrollbarMode::Hover, window, cx, move |cx| {
+        self.dialog = Some(Dialog::open(form, self.look.palette.tr(title), self.look.palette.tr("Cancel"), self.look.palette.tr("Save"), ScrollbarMode::Hover, window, cx, move |cx| {
             let _ = owner.update(cx, |v, cx| { v.dialog = None; cx.notify(); });
         }));
         cx.notify();
@@ -164,19 +165,19 @@ impl Downloads {
     pub fn speed_summary(&self) -> String {
         let i = if self.state.slow { 2 } else { 0 };
         let [down, up] = [i, i + 1].map(|j| self.state.rates[j]);
-        if down == 0 && up == 0 { "Limit off".into() }
-        else { format!("↓ {}   ↑ {}", display(down), display(up)) }
+        if down == 0 && up == 0 { self.look.palette.tr("Limit off").into() }
+        else { format!("↓ {}   ↑ {}", display(self.look.palette, down), display(self.look.palette, up)) }
     }
 
     pub fn slow_button(&self, id: &'static str, text: bool, cx: &Context<Self>) -> Stateful<Div> {
         let p = self.look.palette;
         let on = self.state.slow;
-        let label = format!("Turn {} slow mode · Ctrl+L\n↓ {}   ↑ {}", if on { "off" } else { "on" },
-            display(self.state.rates[2]), display(self.state.rates[3]));
+        let label = format!("{}\n↓ {}   ↑ {}", p.tr(if on { "Turn off slow mode · Ctrl+L" } else { "Turn on slow mode · Ctrl+L" }),
+            display(p, self.state.rates[2]), display(p, self.state.rates[3]));
         button(id, label, p).occlude().aria_selected(on).px(space::XS)
             .h(if text { rems(1.625) } else { rems(1.875) })
             .when(on, |d| d.bg(p.selection).text_color(p.accent).border_color(p.accent.opacity(0.6)))
-            .child("🐢").when(text, |d| d.child(if on { "Slow mode on" } else { "Slow mode" }))
+            .child("🐢").when(text, |d| d.child(p.tr(if on { "Slow mode on" } else { "Slow mode" })))
             .on_click(cx.listener(|v, _, _, cx| v.slow_mode(cx)))
     }
 
@@ -188,7 +189,7 @@ impl Downloads {
 
     pub fn limit_button(&self, row: &Row, cx: &Context<Self>) -> Stateful<Div> {
         let gid = row.gid.clone();
-        let label = format!("Limit · {}", display(row.limit));
+        let label = self.look.palette.tr_format("Limit · {}", &[&display(self.look.palette, row.limit)]);
         button("limit", label.clone(), self.look.palette).h(rems(2.)).px(space::SM)
             .child(Icon::new(I::Gauge).size(icon::SM)).child(label)
             .on_click(cx.listener(move |v, _, window, cx| v.edit_limits(Some(&gid), window, cx)))
@@ -208,8 +209,8 @@ impl Downloads {
             for (name, symbol, delta) in [("Move up · Alt+↑", I::ArrowUp, -1), ("Move down · Alt+↓", I::ArrowDown, 1)] {
                 if (delta < 0 && pos == 0) || (delta > 0 && pos + 1 == count) { continue; }
                 let id = gid.clone();
-                menu = menu.child(button(name, name, p).justify_start().px(space::SM).h(rems(2.))
-                    .child(Icon::new(symbol).size(icon::SM)).child(name)
+                menu = menu.child(button(name, p.tr(name), p).justify_start().px(space::SM).h(rems(2.))
+                    .child(Icon::new(symbol).size(icon::SM)).child(p.tr(name))
                     .on_click(cx.listener(move |v, _, window, cx| {
                         v.more = None;
                         v.focus.focus(window, cx);
@@ -218,8 +219,8 @@ impl Downloads {
             }
             for (name, symbol, method) in [("Start now", I::Play, "aria2.forceStart"), ("Pause", I::Pause, "aria2.pause")] {
                 let id = gid.clone();
-                menu = menu.child(button(name, name, p).justify_start().px(space::SM).h(rems(2.))
-                    .child(Icon::new(symbol).size(icon::SM)).child(name)
+                menu = menu.child(button(name, p.tr(name), p).justify_start().px(space::SM).h(rems(2.))
+                    .child(Icon::new(symbol).size(icon::SM)).child(p.tr(name))
                     .on_click(cx.listener(move |v, _, window, cx| {
                         v.more = None;
                         v.focus.focus(window, cx);

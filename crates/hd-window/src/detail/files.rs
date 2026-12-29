@@ -28,9 +28,10 @@ impl Downloads {
         let gid = pane.gid.clone();
         let focus = pane.focus.clone();
         pane.launching = true;
-        pane.message = Some("Opening player…".into());
+        let language = self.look.palette.language;
+        pane.message = Some(language.tr("Opening player…").into());
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { client.watch(&gid, index, subtitle) }).await;
+            let result = cx.background_spawn(async move { client.watch(&gid, index, subtitle, language) }).await;
             let _ = this.update(cx, |v, cx| {
                 if let Some(pane) = &mut v.pane && pane.focus == focus {
                     pane.launching = false;
