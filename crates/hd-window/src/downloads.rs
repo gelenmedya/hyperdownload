@@ -58,12 +58,12 @@ pub struct Downloads {
 }
 
 impl Downloads {
-    pub fn new(places: Places, look: Look, dir: PathBuf, fallback: String, wide_detail: bool,
+    pub fn new(places: Places, look: Look, dir: PathBuf, fallback: String, language: crate::i18n::Language, wide_detail: bool,
         placement: std::sync::mpsc::Sender<crate::Placement>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus = cx.focus_handle().tab_stop(true);
         focus.focus(window, cx);
         let search = cx.new(|cx| {
-            let mut field = InputState::new(window, cx).placeholder("Search downloads");
+            let mut field = InputState::new(window, cx).placeholder(look.palette.tr("Search downloads"));
             field.set_context_menu_enabled(false);
             field
         });
@@ -80,7 +80,7 @@ impl Downloads {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
                 let Ok((old, dark)) = this.update_in(cx, |v, _, cx| (v.look.clone(), rf_ui::theme::dark(cx.window_appearance()))) else { break };
                 let (file, theme) = (crate::look::path(&dir), fallback.clone());
-                let next = cx.background_spawn(async move { Look::read(&file, &theme, dark, Some(&old)) }).await;
+                let next = cx.background_spawn(async move { Look::read(&file, &theme, language, dark, Some(&old)) }).await;
                 if this.update_in(cx, |v, window, cx| {
                     if v.look != next {
                         next.install(cx);
@@ -338,18 +338,18 @@ impl Downloads {
             Remove::Finished => r.state == Filter::Finished,
         }).collect();
         if rows.is_empty() { return; }
-        let subject = if rows.len() == 1 { rows[0].name.clone() } else { format!("{} downloads", rows.len()) };
-        let mut explanation = "Completed files stay on disk.".to_string();
-        if rows.iter().any(|r| r.state == Filter::Seeding) { explanation.push_str(" Sharing will stop."); }
+        let subject = if rows.len() == 1 { rows[0].name.clone() } else { self.look.palette.tr_format("{} downloads", &[&rows.len().to_string()]) };
+        let mut explanation = self.look.palette.tr("Completed files stay on disk.").to_string();
+        if rows.iter().any(|r| r.state == Filter::Seeding) { explanation.push_str(self.look.palette.tr(" Sharing will stop.")); }
         if rows.iter().any(|r| !r.torrent && !matches!(r.state, Filter::Finished | Filter::Failed)) {
-            explanation.push_str(" Unfinished HTTP files will be discarded.");
+            explanation.push_str(self.look.palette.tr(" Unfinished HTTP files will be discarded."));
         }
         let form = Confirmation {
             focus: cx.focus_handle().tab_stop(true), owner: cx.weak_entity(), subject, explanation,
             jobs: rows.iter().map(|r| (r.remove(), r.gid.clone())).collect(),
         };
         let owner = cx.weak_entity();
-        self.dialog = Some(Dialog::open(form, "Remove from list?", "Cancel", "Remove", ScrollbarMode::Hover,
+        self.dialog = Some(Dialog::open(form, self.look.palette.tr("Remove from list?"), self.look.palette.tr("Cancel"), self.look.palette.tr("Remove"), ScrollbarMode::Hover,
             window, cx, move |cx| {
                 let _ = owner.update(cx, |v, cx| { v.dialog = None; cx.notify(); });
             }));

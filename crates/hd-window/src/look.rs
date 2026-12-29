@@ -4,11 +4,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use gpui::{App, Hsla, WindowAppearance, WindowBackgroundAppearance, rgba};
 use rf_ui::{Theme, look::Material};
 use serde_json::Value;
+use crate::i18n::Language;
 
 static MOTION: AtomicBool = AtomicBool::new(true);
 
 #[derive(Clone, Copy, PartialEq)]
 pub struct Palette {
+    pub language: Language,
     pub window: Hsla,
     pub sidebar: Hsla,
     pub content: Hsla,
@@ -24,6 +26,11 @@ pub struct Palette {
     pub pressed: Hsla,
     pub selection: Hsla,
     pub danger: Hsla,
+}
+
+impl Palette {
+    pub fn tr(self, source: &'static str) -> &'static str { self.language.tr(source) }
+    pub fn tr_format(self, source: &'static str, args: &[&str]) -> String { self.language.format(source, args) }
 }
 
 #[derive(Clone, PartialEq)]
@@ -71,15 +78,15 @@ fn color(value: &Value) -> Option<Hsla> {
 }
 
 impl Look {
-    pub fn read(path: &Path, fallback: &str, system_dark: bool, last: Option<&Self>) -> Self {
+    pub fn read(path: &Path, fallback: &str, language: Language, system_dark: bool, last: Option<&Self>) -> Self {
         match std::fs::read(path) {
-            Ok(data) => Self::resolve(Some(&data), fallback, system_dark, last),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::resolve(None, fallback, system_dark, None),
-            Err(_) => Self::resolve(None, fallback, system_dark, last),
+            Ok(data) => Self::resolve(Some(&data), fallback, language, system_dark, last),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::resolve(None, fallback, language, system_dark, None),
+            Err(_) => Self::resolve(None, fallback, language, system_dark, last),
         }
     }
 
-    pub fn resolve(data: Option<&[u8]>, fallback: &str, system_dark: bool, last: Option<&Self>) -> Self {
+    pub fn resolve(data: Option<&[u8]>, fallback: &str, language: Language, system_dark: bool, last: Option<&Self>) -> Self {
         let parsed = data.and_then(|s| serde_json::from_slice::<Value>(s).ok())
             .filter(|v| v["version"] == 1 && v["theme"].is_string() && v["colors"].is_object());
         if parsed.is_none() && let Some(last) = last {
@@ -100,6 +107,7 @@ impl Look {
         let c = &v["colors"];
         let get = |key: &str, d, l| color(&c[key]).unwrap_or_else(|| rgba(if dark { d } else { l }).into());
         let mut palette = Palette {
+            language: Language::choose(v["language"].as_str(), language),
             window: get("window", 0x202020ff, 0xf3f3f3ff),
             sidebar: get("sidebar", 0, 0),
             content: get("content", 0x14141473, 0xffffff80),
@@ -206,7 +214,7 @@ mod tests {
                 "divider":"#FFFFFF12","accent":"#29F7FF","accent_text":"#000000E6","hover":"#FFFFFF0F",
                 "pressed":"#FFFFFF1A","selection":"#FFFFFF16","danger":"#FF99A4"}
         }"##;
-        let look = Look::resolve(Some(data), "light", false, None);
+        let look = Look::resolve(Some(data), "light", Language::English, false, None);
         assert!(look.dark);
         assert_eq!(look.appearance(), Some(WindowAppearance::Dark));
         assert_eq!(look.font, "Segoe UI Variable Text");
@@ -231,9 +239,9 @@ mod tests {
 
     #[test]
     fn missing_file_uses_the_launch_or_system_theme() {
-        assert!(Look::resolve(None, "system", true, None).dark);
-        assert_eq!(Look::resolve(None, "system", true, None).appearance(), None);
-        let look = Look::resolve(None, "light", true, None);
+        assert!(Look::resolve(None, "system", Language::English, true, None).dark);
+        assert_eq!(Look::resolve(None, "system", Language::English, true, None).appearance(), None);
+        let look = Look::resolve(None, "light", Language::English, true, None);
         assert_eq!(look.appearance(), Some(WindowAppearance::Light));
         assert!(!look.dark);
         assert_eq!(look.rem, 16.);
@@ -243,8 +251,18 @@ mod tests {
 
     #[test]
     fn incomplete_update_keeps_the_last_good_look() {
-        let last = Look::resolve(Some(br#"{"version":1,"theme":"dark","colors":{},"text_percent":125}"#), "", false, None);
+        let last = Look::resolve(Some(br#"{"version":1,"theme":"dark","colors":{},"text_percent":125}"#), "", Language::English, false, None);
         assert_eq!(last.rem, 20.);
-        assert!(Look::resolve(Some(b"{"), "light", false, Some(&last)) == last);
+        assert!(Look::resolve(Some(b"{"), "light", Language::English, false, Some(&last)) == last);
     }
+
+    #[test]
+    fn language_follows_valid_look_and_cli_fallback() {
+        let json = br#"{"version":1,"theme":"dark","colors":{},"language":"ko-KR"}"#;
+        let look = Look::resolve(Some(json), "system", Language::English, false, None);
+        assert_eq!(look.palette.language, Language::Korean);
+        assert_eq!(look.palette.tr("Settings"), "설정");
+        assert_eq!(Look::resolve(None, "system", Language::Korean, false, None).palette.language, Language::Korean);
+    }
+
 }

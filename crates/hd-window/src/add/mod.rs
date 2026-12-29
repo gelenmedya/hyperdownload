@@ -109,14 +109,15 @@ fn release(client: &Client, gid: String, existing: bool, cx: &App) {
 impl Sheet {
     fn new(owner: WeakEntity<Downloads>, text: String, existing: Option<String>, dir: String, limited: bool,
         window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let language = owner.upgrade().map(|v| v.read(cx).look.palette.language).unwrap_or_default();
         let links = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).rows(3).placeholder("Paste links, one per line");
+            let mut input = InputState::new(window, cx).rows(3).placeholder(language.tr("Paste links, one per line"));
             input.set_context_menu_enabled(false);
             input.set_value(text, window, cx);
             input
         });
         let folder = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("Download folder");
+            let mut input = InputState::new(window, cx).placeholder(language.tr("Download folder"));
             input.set_context_menu_enabled(false);
             input.set_value(dir, window, cx);
             input

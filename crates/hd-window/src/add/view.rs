@@ -18,9 +18,9 @@ pub(crate) fn middle(name: &str, limit: usize) -> String {
 }
 
 fn control(id: impl Into<ElementId>, label: &'static str, p: Palette, selected: bool) -> Stateful<Div> {
-    button(id, label, p).px(space::SM).h(rems(2.))
+    button(id, p.tr(label), p).px(space::SM).h(rems(2.))
         .when(selected, |d| d.bg(p.selection).child(Icon::new(I::Check).size(icon::SM).text_color(p.accent)))
-        .child(label)
+        .child(p.tr(label))
 }
 
 impl Sheet {
@@ -81,7 +81,7 @@ impl Sheet {
         let n = &tree.nodes[index];
         let depth = n.depth.min(5);
         let state = n.check();
-        let word = match state { Check::All => "Selected", Check::Some => "Partly selected", Check::None => "Not selected" };
+        let word = match state { Check::All => p.tr("Selected"), Check::Some => p.tr("Partly selected"), Check::None => p.tr("Not selected") };
         let name = n.label.clone();
         let count = (f32::from(window.viewport_size().width) / f32::from(window.rem_size())).min(35.);
         let label = middle(&name, ((count - 12. - depth as f32) * 1.7).max(6.) as usize);
@@ -133,12 +133,12 @@ impl Sheet {
         let symbol;
         match line.kind {
             Kind::Invalid => {
-                title = format!("Line {} · Invalid link or torrent path — {}", line.number, line.source);
+                title = p.tr_format("Line {} · Invalid link or torrent path — {}", &[&line.number.to_string(), &line.source]);
                 color = p.danger;
                 symbol = I::CircleAlert;
             }
             Kind::Duplicate => {
-                title = format!("Line {} · Duplicate skipped — {}", line.number, line.source);
+                title = p.tr_format("Line {} · Duplicate skipped — {}", &[&line.number.to_string(), &line.source]);
                 symbol = I::Minus;
             }
             Kind::Http => symbol = glyph(Filter::kind(&line.label())),
@@ -149,15 +149,15 @@ impl Sheet {
             .child(Icon::new(symbol).size(icon::SM))
             .child(div().flex_1().min_w_0().truncate().child(title))
             .when(line.valid() && (self.entries.len() > 1 || custom), |d| d
-                .child(button("options", "Change folder or start for this item", p).h(rems(1.75)).px(space::XS)
-                    .child(if custom { "Custom" } else { "Options" })
+                .child(button("options", p.tr("Change folder or start for this item"), p).h(rems(1.75)).px(space::XS)
+                    .child(if custom { p.tr("Custom") } else { p.tr("Options") })
                     .child(Icon::new(if e.expanded { I::ChevronDown } else { I::ChevronRight }).size(icon::XS))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if let Some(e) = s.entries.iter_mut().find(|e| e.id == id) { e.expanded ^= true; cx.notify(); }
                     })))));
         if e.expanded {
             let mut options = h_flex().flex_wrap().gap(space::XS)
-                .child(button("location", "Choose a folder for this item", p).size(rems(2.))
+                .child(button("location", p.tr("Choose a folder for this item"), p).size(rems(2.))
                     .child(Icon::new(I::FolderOpen).size(icon::MD))
                     .on_click(cx.listener(move |s, _, window, cx| s.browse(false, Some(id), window, cx))));
             for start in [Start::Now, Start::Queue, Start::Paused] {
@@ -166,7 +166,7 @@ impl Sheet {
                         if let Some(e) = s.entries.iter_mut().find(|e| e.id == id) { e.start = Some(start); cx.notify(); }
                     })));
             }
-            block = block.child(options.when(custom, |d| d.child(control("reset", "Reset", p, false)
+            block = block.child(options.when(custom, |d| d.child(control("reset", p.tr("Reset"), p, false)
                 .on_click(cx.listener(move |s, _, _, cx| {
                     if let Some(e) = s.entries.iter_mut().find(|e| e.id == id) {
                         e.folder = None;
@@ -176,7 +176,7 @@ impl Sheet {
                 })))));
         }
         if let Some(dir) = &e.folder {
-            let free = e.available.map(|n| format!("{} free", bytes(n))).unwrap_or_else(|| "Free space unknown".into());
+            let free = e.available.map(|n| p.tr_format("{} free", &[&bytes(n)])).unwrap_or_else(|| p.tr("Free space unknown").into());
             block = block.child(ty::CAPTION.apply(div()).truncate()
                 .text_color(if e.available.is_some_and(|n| n < e.size()) { p.danger } else { p.secondary })
                 .child(format!("{free} · {}", dir.display())));
@@ -202,7 +202,7 @@ impl Sheet {
                     |el, t| el.left(relative(t * 1.3 - 0.3))).into_any_element()
             } else { stripe.left(relative(0.35)).into_any_element() };
             return block.child(ty::CAPTION.apply(div()).text_color(p.secondary)
-                .child(if e.gid.is_some() && self.ask_files { "Getting the file list… Download now to choose files later." } else { "Getting the file list…" }))
+                .child(if e.gid.is_some() && self.ask_files { p.tr("Getting the file list… Download now to choose files later.") } else { p.tr("Getting the file list…") }))
                 .child(div().relative().h(px(4.)).rounded_full().overflow_hidden().bg(p.divider).child(stripe));
         };
         if !self.ask_files {
@@ -227,7 +227,7 @@ impl Sheet {
             range.map(|i| s.tree_row(id, i, p, window, cx)).collect::<Vec<_>>()
         })).track_scroll(&e.scroll).size_full();
         block.child(picks)
-            .child(v_flex().id("files").relative().role(Role::List).aria_label("Torrent files").track_focus(&e.focus)
+            .child(v_flex().id("files").relative().role(Role::List).aria_label(p.tr("Torrent files")).track_focus(&e.focus)
                 .h(rems(e.rows.len().min(6) as f32 * 1.875 + 0.3)).bg(p.content)
                 .border(px(2.)).rounded(radius::SMALL).border_color(p.border).focus_visible(|s| s.border_color(p.accent))
                 .child(list).child(Scrollbar::list("scroll", &e.scroll, ScrollbarMode::Hover)))
@@ -257,7 +257,7 @@ impl Render for Sheet {
         let link_border = if self.links.focus_handle(cx).is_focused(window) { p.accent } else if invalid { p.danger } else { p.border };
         let links = v_flex().flex_none().gap(space::XS).when(!existing, |d| d
             .child(h_flex().flex_wrap().gap(space::XS).justify_between()
-                .child(ty::LABEL.apply(div()).child("Links, one per line"))
+                .child(ty::LABEL.apply(div()).child(p.tr("Links, one per line")))
                 .child(control("browse", "Open .torrent", p, false).track_focus(&self.browse_focus)
                     .on_click(cx.listener(|s, _, window, cx| s.browse(true, None, window, cx)))))
             .child(div().rounded(radius::SMALL).border(BORDER).border_color(link_border)
@@ -268,28 +268,28 @@ impl Render for Sheet {
         let shared = self.entries.iter().filter(|e| e.folder.is_none()).fold(0u64, |n, e| n.saturating_add(e.size()));
         let short = self.free.is_some_and(|free| shared > free);
         let free = match self.free {
-            Some(n) if short => format!("Not enough space · {} free", bytes(n)),
-            Some(n) => format!("{} free", bytes(n)),
-            None if self.checking_disk => "Checking space…".into(),
-            None => "Free space unavailable".into(),
+            Some(n) if short => p.tr_format("Not enough space · {} free", &[&bytes(n)]),
+            Some(n) => p.tr_format("{} free", &[&bytes(n)]),
+            None if self.checking_disk => p.tr("Checking space…").into(),
+            None => p.tr("Free space unavailable").into(),
         };
         let directory = self.folder.read(cx).value();
         let absolute = std::path::Path::new(directory.as_str()).is_absolute();
         fields = fields.child(v_flex().flex_none().gap(space::XS).border_t(BORDER).border_color(p.divider).pt(space::SM)
             .child(h_flex().flex_wrap().gap(space::XS).justify_between()
-                .child(ty::LABEL.apply(div()).child("Save to"))
+                .child(ty::LABEL.apply(div()).child(p.tr("Save to")))
                 .child(ty::CAPTION.apply(div()).text_color(if short { p.danger } else { p.secondary }).child(free)))
             .when_else(existing, |d| d.child(div().truncate().child(directory)), |d| d
                 .child(h_flex().gap(space::XS)
                     .child(div().min_w_0().flex_1().child(Input::new(&self.folder, |_, _, _, _| {}).appearance(false)
                         .rounded(radius::SMALL).bg(p.content).h(rems(2.)).border(px(2.))
                         .border_color(if self.folder.focus_handle(cx).is_focused(window) { p.accent } else { p.border })))
-                    .child(button("folder", "Choose folder", p).size(rems(2.)).child(Icon::new(I::FolderOpen).size(icon::MD))
+                    .child(button("folder", p.tr("Choose folder"), p).size(rems(2.)).child(Icon::new(I::FolderOpen).size(icon::MD))
                         .on_click(cx.listener(|s, _, window, cx| s.browse(false, None, window, cx)))))
-                .when(!absolute, |d| d.child(ty::CAPTION.apply(div()).text_color(p.danger).child("Enter a full folder path.")))
-                .child(h_flex().child(button("kind", "Use subfolders by file type", p).h(rems(2.)).aria_selected(self.by_kind)
+                .when(!absolute, |d| d.child(ty::CAPTION.apply(div()).text_color(p.danger).child(p.tr("Enter a full folder path."))))
+                .child(h_flex().child(button("kind", p.tr("Use subfolders by file type"), p).h(rems(2.)).aria_selected(self.by_kind)
                     .child(Icon::new(if self.by_kind { I::SquareCheck } else { I::Square }).size(icon::MD))
-                    .child("Group by file type")
+                    .child(p.tr("Group by file type"))
                     .on_click(cx.listener(|s, _, _, cx| { s.by_kind ^= true; cx.notify(); }))))));
         let mut when = h_flex().flex_wrap().gap(space::XS);
         for start in [Start::Now, Start::Queue, Start::Paused] {
@@ -300,39 +300,39 @@ impl Render for Sheet {
         }
         fields = fields.child(when.flex_none()).when(self.start == Start::Queue, |d| d.child(
             ty::CAPTION.apply(div()).text_color(p.secondary).child(if self.limited {
-                "Starts when a slot opens. Watching starts immediately."
-            } else { "The queue is unlimited. Downloads can start immediately." })));
+                p.tr("Starts when a slot opens. Watching starts immediately.")
+            } else { p.tr("The queue is unlimited. Downloads can start immediately.") })));
         let intro = rf_ui::motion::fade(0., 1., self.opened.elapsed(), motion::STANDARD, animate);
         if intro < 1. { window.request_animation_frame(); }
         let count = self.entries.iter().filter(|e| e.line.valid()).count();
-        let mut summary = if count == 1 { "1 item".to_owned() } else { format!("{count} items") };
+        let mut summary = if count == 1 { p.tr("1 item").to_owned() } else { format!("{count} items") };
         if total > 0 { summary.push_str(&format!(" · {}", bytes(total))); }
         let card = tokens::raised(v_flex()).w(width).max_h(height).py(pad).gap(space::SM).bg(p.card).border_color(p.border)
             .child(h_flex().px(pad).flex_none().gap(space::SM)
                 .child(ty::TITLE.apply(div()).flex_1().truncate().child(title))
-                .child(button("close", "Close · Esc", p).track_focus(&self.first).size(rems(2.))
+                .child(button("close", p.tr("Close · Esc"), p).track_focus(&self.first).size(rems(2.))
                     .child(Icon::new(I::X).size(icon::MD)).on_click(cx.listener(|s, _, window, cx| s.close(window, cx)))))
             .child(v_flex().relative().min_h_0()
                 .child(fields.id("fields").min_h_0().px(pad).overflow_y_scroll().restrict_scroll_to_axis().track_scroll(&self.scroll))
                 .child(Scrollbar::vertical("sheet-scroll", &self.scroll, ScrollbarMode::Hover)))
-            .when(loading, |d| d.child(div().px(pad).text_color(p.secondary).child("Connecting to engine…")))
+            .when(loading, |d| d.child(div().px(pad).text_color(p.secondary).child(p.tr("Connecting to engine…"))))
             .when(offline, |d| d.child(h_flex().px(pad).gap(space::SM)
-                .child(div().flex_1().text_color(p.danger).child("Engine offline"))
+                .child(div().flex_1().text_color(p.danger).child(p.tr("Engine offline")))
                 .child(control("connect", "Retry", p, false).on_click(cx.listener(|s, _, _, cx| {
                     let _ = s.owner.update(cx, |v, cx| v.connect(cx));
                 })))))
             .children(self.message.clone().map(|msg| ty::CAPTION.apply(div()).px(pad).text_color(p.danger).child(msg)))
             .when(enabled && self.watch_target().is_some(), |d| d.child(h_flex().px(pad).justify_end()
-                .child(control("watch", "Download and watch", p, false)
+                .child(control("watch", p.tr("Download and watch"), p, false)
                     .on_click(cx.listener(|s, _, window, cx| s.submit_with_player(true, window, cx))))))
             .child(h_flex().flex_none().gap(space::XS).px(pad).pt(space::XS).justify_end()
                 .when(!compact && count > 0, |d| d.child(ty::CAPTION.apply(div()).flex_1().truncate().text_color(p.secondary).child(summary)))
-                .child(control("cancel", "Cancel", p, false).on_click(cx.listener(|s, _, window, cx| s.close(window, cx))))
-                .child(button("submit", "Download · Ctrl+Enter", p).track_focus(&self.submit_focus).h(rems(2.)).px(space::SM)
+                .child(control("cancel", p.tr("Cancel"), p, false).on_click(cx.listener(|s, _, window, cx| s.close(window, cx))))
+                .child(button("submit", p.tr("Download · Ctrl+Enter"), p).track_focus(&self.submit_focus).h(rems(2.)).px(space::SM)
                     .bg(p.accent).text_color(p.accent_text).focus_visible(|s| s.border_color(p.text))
                     .hover(|s| s.bg(p.accent.opacity(0.9))).active(|s| s.bg(p.accent.opacity(0.8)))
                     .when(!enabled, |d| d.opacity(0.5).cursor_default())
-                    .child(if self.busy { "Adding…" } else { "Download" })
+                    .child(if self.busy { p.tr("Adding…") } else { "Download" })
                     .on_click(cx.listener(|s, _, window, cx| s.submit(window, cx)))));
         v_flex().id("add-dialog").absolute().inset_0().occlude().items_center().justify_center()
             .role(Role::AlertDialog).aria_label(title).bg(dialog::VEIL).opacity(intro)

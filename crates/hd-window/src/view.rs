@@ -32,7 +32,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, p: Palet
 }
 
 fn action(icon: I, label: &'static str, p: Palette) -> Stateful<Div> {
-    button(label, label, p).size(rems(1.875)).child(Icon::new(icon).size(tokens::icon::MD).text_color(p.secondary))
+    button(label, p.tr(label), p).size(rems(1.875)).child(Icon::new(icon).size(tokens::icon::MD).text_color(p.secondary))
 }
 
 impl Downloads {
@@ -50,7 +50,7 @@ impl Downloads {
         TitleBar {
             height: caption::HEIGHT.max(px(46. * scale)),
             surface: Surface::Window { background: transparent_black(), text: p.text, hover: p.hover, pressed: p.pressed },
-            labels: Labels { minimize: "Minimize", maximize: "Maximize", restore: "Restore", close: "Close" },
+            labels: Labels { minimize: p.tr("Minimize"), maximize: p.tr("Maximize"), restore: p.tr("Restore"), close: p.tr("Close") },
             content: content.into_any_element(),
         }
     }
@@ -63,7 +63,7 @@ impl Downloads {
             .then(|| self.state.rows.iter().find(|r| Some(&r.gid) == self.cursor.as_ref())).flatten();
         let field = Input::new(&self.search, |_, _, _, _| {}).appearance(false)
             .prefix(Icon::new(I::Search).size(icon::MD).text_color(p.secondary))
-            .clear_button("Clear search").rounded(radius::SMALL).bg(p.card)
+            .clear_button(p.tr("Clear search")).rounded(radius::SMALL).bg(p.card)
             .h(rems(2.)).py(px(2.)).border(px(2.)).border_color(if focused { p.accent } else { p.border });
         let field = if width >= 850. * scale && !focused && self.search.read(cx).value().is_empty() {
             field.suffix(ty::CAPTION.apply(div()).whitespace_nowrap().text_color(p.secondary).child("Ctrl+F"))
@@ -76,7 +76,7 @@ impl Downloads {
                 .child(div().id("search-box").occlude().w_full().max_w(rems(23.)).min_w_0()
                     .on_action(|_: &rf_ui::input::NextField, window, cx| window.focus_next(cx))
                     .on_action(|_: &rf_ui::input::PreviousField, window, cx| window.focus_prev(cx))
-                    .tooltip(|_, cx| tooltip::label("Search by name, host or folder  ·  Ctrl+F", cx))
+                    .tooltip(move |_, cx| tooltip::label(p.tr("Search by name, host or folder  ·  Ctrl+F"), cx))
                     .child(field))))
             .when(width >= 675. * scale, |d| d.child(self.rates()))
             .when(self.client.is_some(), |d| d.child(self.slow_button("slow-title", false, cx)))
@@ -104,17 +104,17 @@ impl Downloads {
             if f == Filter::Videos {
                 filters = filters.child(div().h(BORDER).flex_shrink_0().mx(space::XS).my(space::SM).bg(p.divider))
                     .when(!compact, |d| d.child(ty::CAPTION.apply(div()).px(space::SM).pb(space::XS)
-                        .text_color(p.secondary).child("File types")));
+                        .text_color(p.secondary).child(p.tr("File types"))));
             }
             if count == 0 && !selected && ix > 0 && ix < STATES.len() { continue; }
-            let mut label = format!("{} · {count}", f.label());
+            let mut label = format!("{} · {count}", p.tr(f.label()));
             if ix < STATES.len() { label.push_str(&format!("   Ctrl+{}", ix + 1)); }
             filters = filters.child(button(("filter", ix), label, p).aria_selected(selected)
                 .w_full().h(rems(2.125)).relative()
                 .when(selected, |d| d.bg(p.selection).child(div().absolute().left_0().w(px(2.)).h(rems(1.)).rounded_full().bg(p.accent)))
                 .when(!compact, |d| d.px(space::SM).gap(space::SM).justify_start())
                 .child(Icon::new(glyph(f)).size(icon::MD).text_color(if selected { p.accent } else { p.secondary }))
-                .when(!compact, |d| d.child(div().flex_1().min_w_0().truncate().child(f.label()))
+                .when(!compact, |d| d.child(div().flex_1().min_w_0().truncate().child(p.tr(f.label())))
                     .child(ty::CAPTION.apply(div()).text_color(p.secondary).child(count.to_string())))
                 .on_click(cx.listener(move |v, _, window, cx| {
                     v.set_filter(f, cx);
@@ -123,11 +123,11 @@ impl Downloads {
         }
         v_flex().h_full().flex_shrink_0().bg(p.sidebar).border_r(BORDER).border_color(p.divider)
             .w(if compact { rems(3.5) } else { rems(12.5) })
-            .child(button("add", "Add downloads · Ctrl+N", p).mx(space::SM).mt(space::MD).mb(space::XS)
+            .child(button("add", p.tr("Add downloads · Ctrl+N"), p).mx(space::SM).mt(space::MD).mb(space::XS)
                 .h(rems(2.125)).bg(p.accent).text_color(p.accent_text)
                 .hover(|s| s.bg(p.accent.opacity(0.9))).active(|s| s.bg(p.accent.opacity(0.8)))
                 .focus_visible(|s| s.border_color(p.text)).child(Icon::new(I::Plus).size(icon::MD))
-                .when(!compact, |d| d.px(space::SM).child("Add").child(div().flex_1())
+                .when(!compact, |d| d.px(space::SM).child(p.tr("Add")).child(div().flex_1())
                     .child(ty::CAPTION.apply(div()).child("Ctrl+N")))
                 .on_click(cx.listener(|v, _, window, cx| v.add(crate::add::clipboard(cx).unwrap_or_default(), window, cx))))
             .child(v_flex().relative().min_h_0().flex_1().child(filters)
@@ -140,14 +140,14 @@ impl Downloads {
 
     fn toolbar(&self, cx: &Context<Self>) -> Stateful<Div> {
         let p = self.look.palette;
-        let label = if self.selected.len() > 1 { format!("{} selected", self.selected.len()) }
+        let label = if self.selected.len() > 1 { p.tr_format("{} selected", &[&self.selected.len().to_string()]) }
             else if self.filter == Filter::All { format!("Downloads · {}", self.visible.len()) }
-            else { format!("{} · {}", self.filter.label(), self.visible.len()) };
+            else { format!("{} · {}", p.tr(self.filter.label()), self.visible.len()) };
         h_flex().id("toolbar").flex_shrink_0().px(space::LG).h(rems(3.25)).gap(space::SM)
             .border_b(BORDER).border_color(p.divider)
             .child(ty::LABEL.apply(div()).min_w_0().flex_1().truncate().child(label))
-            .when(self.busy, |d| d.child(ty::CAPTION.apply(div()).text_color(p.secondary).child("Updating…")))
-            .when(!self.visible.is_empty(), |d| d.child(button("sort", "Sort downloads", p)
+            .when(self.busy, |d| d.child(ty::CAPTION.apply(div()).text_color(p.secondary).child(p.tr("Updating…"))))
+            .when(!self.visible.is_empty(), |d| d.child(button("sort", p.tr("Sort downloads"), p)
                 .px(space::SM).h(rems(2.)).text_color(p.secondary)
                 .child(Icon::new(I::ArrowDownWideNarrow).size(icon::SM))
                 .child(self.sort().label()).child(Icon::new(I::ChevronDown).size(icon::XS))
@@ -165,8 +165,8 @@ impl Downloads {
             .max_h((window.viewport_size().height - px(9. * self.look.rem)).max(px(100.))).overflow_y_scroll()
             .on_mouse_down_out(cx.listener(|v, _, _, cx| { v.sort_open = false; cx.notify(); }));
         for order in [Sort::Default, Sort::Name, Sort::Size, Sort::Progress, Sort::Speed] {
-            menu = menu.child(button(order.label(), order.label(), p).justify_start().px(space::SM).h(rems(2.))
-                .child(div().flex_1().child(order.label()))
+            menu = menu.child(button(order.label(), p.tr(order.label()), p).justify_start().px(space::SM).h(rems(2.))
+                .child(div().flex_1().child(p.tr(order.label())))
                 .when(self.sort() == order, |d| d.track_focus(&self.sort_focus)
                     .child(Icon::new(I::Check).size(icon::MD).text_color(p.accent)))
                 .on_click(cx.listener(move |v, _, window, cx| {
@@ -189,15 +189,15 @@ impl Downloads {
             clearable |= row.state == Filter::Finished;
             retryable |= row.state == Filter::Failed && row.toggle().is_some();
         }
-        let mut text = format!("{} · {count}", group.label());
+        let mut text = format!("{} · {count}", p.tr(group.label()));
         if group == Filter::Finished && total > 0 { text.push_str(&format!(" · {}", bytes(total))); }
         ty::CAPTION.apply(h_flex()).h(rems(2.5)).px(space::SM).gap(space::SM).text_color(p.secondary)
             .child(div().truncate().child(text)).child(div().h(BORDER).flex_1().bg(p.divider))
-            .when(clearable, |d| d.child(button("clear", "Remove finished entries and keep files", p)
-                .h(rems(1.75)).px(space::XS).child("Clear list")
+            .when(clearable, |d| d.child(button("clear", p.tr("Remove finished entries and keep files"), p)
+                .h(rems(1.75)).px(space::XS).child(p.tr("Clear list"))
                 .on_click(cx.listener(|v, _, window, cx| v.confirm(Remove::Finished, window, cx)))))
-            .when(retryable, |d| d.child(button("retry-all", "Retry failed downloads", p)
-                .h(rems(1.75)).px(space::XS).child("Retry all")
+            .when(retryable, |d| d.child(button("retry-all", p.tr("Retry failed downloads"), p)
+                .h(rems(1.75)).px(space::XS).child(p.tr("Retry all"))
                 .on_click(cx.listener(|v, _, _, cx| v.retry_failed(cx)))))
     }
 
@@ -208,7 +208,7 @@ impl Downloads {
         let show_header = first && matches!(self.filter, Filter::All | Filter::Finished | Filter::Failed);
         let selected = self.selected.contains(&r.gid);
         let cursor = self.cursor.as_ref() == Some(&r.gid) && self.focus.is_focused(window);
-        let caption = r.caption();
+        let caption = r.caption_for(p.language);
         let tint = if r.state == Filter::Failed { p.danger } else { p.secondary };
         let tip = format!("{}\n{caption}", if r.raw.is_empty() { &r.name } else { &r.raw });
         let tip = if r.position.is_some() { format!("{tip}\nDrag to reorder · Alt+↑ / Alt+↓") } else { tip };
@@ -225,9 +225,9 @@ impl Downloads {
         if let Some(file) = r.main_file && !r.choice {
             let gid = r.gid.clone();
             let narrow = f32::from(window.viewport_size().width) < self.look.rem * 28.;
-            actions = actions.child(button("watch", "Watch · Enter", p).h(rems(1.875)).px(space::SM)
+            actions = actions.child(button("watch", p.tr("Watch · Enter"), p).h(rems(1.875)).px(space::SM)
                 .text_color(p.accent).child(Icon::new(if narrow { I::FileVideoCamera } else { I::Play }).size(icon::SM))
-                .when(!narrow, |d| d.child("Watch"))
+                .when(!narrow, |d| d.child(p.tr("Watch")))
                 .on_click(cx.listener(move |v, _, _, cx| {
                     cx.stop_propagation();
                     v.watch(gid.clone(), file, cx);
@@ -241,7 +241,7 @@ impl Downloads {
                 _ => I::Pause,
             };
             let gid = r.gid.clone();
-            actions = actions.child(button(word, format!("{word} · Space"), p).size(rems(1.875))
+            actions = actions.child(button(word, p.tr_format("{} · Space", &[p.tr(word)]), p).size(rems(1.875))
                 .child(Icon::new(glyph).size(icon::MD).text_color(p.secondary))
                 .on_click(cx.listener(move |v, _, _, cx| { cx.stop_propagation(); v.toggle(Some(&gid), cx); })));
         }
@@ -308,17 +308,17 @@ impl Downloads {
     pub fn empty(&self, cx: &Context<Self>) -> Stateful<Div> {
         let p = self.look.palette;
         let (symbol, heading, hint) = if self.loading {
-            (I::LoaderCircle, "hyperdownload’s engine is starting…", String::new())
+            (I::LoaderCircle, p.tr("hyperdownload’s engine is starting…"), String::new())
         } else if let Some(message) = &self.offline {
-            (I::WifiOff, "Engine unavailable", message.clone())
+            (I::WifiOff, p.tr("Engine unavailable"), message.clone())
         } else if self.state.rows.is_empty() {
-            (I::Inbox, "Nothing is downloading", "Paste a link with Ctrl+V or drop a .torrent file here.".into())
+            (I::Inbox, p.tr("Nothing is downloading"), p.tr("Paste a link with Ctrl+V or drop a .torrent file here.").into())
         } else {
-            (I::SearchX, "No matching downloads", "Try another search or show all downloads.".into())
+            (I::SearchX, p.tr("No matching downloads"), p.tr("Try another search or show all downloads.").into())
         };
         let retry = self.offline.is_some();
         let add = self.state.rows.is_empty() && !retry;
-        let label = if retry { "Retry" } else if add { "Add" } else { "Show all" };
+        let label = if retry { p.tr("Retry") } else if add { p.tr("Add") } else { p.tr("Show all") };
         let symbol = if self.loading && self.look.animations && !cx.reduce_motion() {
             Icon::pulsing(symbol, px(36.), p.secondary).into_any_element()
         } else {
@@ -359,7 +359,7 @@ impl Downloads {
         let panel = v_flex().relative().h_full().min_w_0().flex_1().bg(p.content)
             .child(self.toolbar(cx))
             .children(self.error_banner(cx))
-            .child(v_flex().id("downloads").track_focus(&self.focus).role(Role::List).aria_label("Downloads")
+            .child(v_flex().id("downloads").track_focus(&self.focus).role(Role::List).aria_label(p.tr("Downloads"))
                 .relative().flex_1().min_h_0().overflow_hidden().border(px(2.)).border_color(transparent_black())
                 .when(self.cursor.is_none(), |d| d.focus_visible(|s| s.border_color(p.accent)))
                 .when_else(self.visible.is_empty(), |d| d.child(self.empty(cx)), |d| {
@@ -367,13 +367,13 @@ impl Downloads {
                 }))
             .when(self.sort_open, |d| d.child(self.sorts(window, cx)));
         let count = |f| self.state.rows.iter().filter(|r| r.matches(f)).count();
-        let status = format!("{} downloading · {} queued", count(Filter::Downloading), count(Filter::Queued));
+        let status = p.tr_format("{} downloading · {} queued", &[&count(Filter::Downloading).to_string(), &count(Filter::Queued).to_string()]);
         let footer = ty::CAPTION.apply(h_flex()).h(rems(1.875)).flex_shrink_0().px(space::MD).gap(space::SM)
             .text_color(p.secondary).border_t(BORDER).border_color(p.divider)
             .when(!small, |d| d.child(div().flex_1().truncate().child(status)))
             .when(small && width >= self.look.rem * 22., |d| d.child(self.rates()).child(div().flex_1()))
             .child(self.slow_button("slow-footer", !small, cx))
-            .child(button("speed-settings", format!("Speed and queue · {}", self.speed_summary()), p)
+            .child(button("speed-settings", format!(p.tr("Speed and queue · {}"), self.speed_summary()), p)
                 .h(rems(1.625)).px(space::XS).child(Icon::new(I::Gauge).size(icon::SM))
                 .when(!small || width < self.look.rem * 22., |d| d.child(self.speed_summary()))
                 .on_click(cx.listener(|v, _, window, cx| v.edit_limits(None, window, cx))))
@@ -382,8 +382,8 @@ impl Downloads {
             .children(self.banner.as_ref().filter(|_| !short).map(|text| {
                 let name = crate::add::batch::parse(text).iter().find(|l| l.valid()).map(|l| l.label()).unwrap_or_default();
                 h_flex().flex_none().gap(space::SM).px(space::MD).py(space::XS).bg(p.card)
-                    .child(div().flex_1().truncate().child(format!("A link is on the clipboard: {name}")))
-                    .child(button("clipboard", "Download", p).px(space::SM).h(rems(2.)).text_color(p.accent).child("Download")
+                    .child(div().flex_1().truncate().child(p.tr_format("A link is on the clipboard: {}", &[&name])))
+                    .child(button("clipboard", p.tr("Download"), p).px(space::SM).h(rems(2.)).text_color(p.accent).child(p.tr("Download"))
                         .on_click(cx.listener(|v, _, window, cx| {
                             if let Some(text) = v.banner.take() { v.add(text, window, cx); }
                         })))
@@ -440,6 +440,6 @@ impl Render for Downloads {
                 .on_file_drop_exit(cx.listener(|v, _, _, cx| { v.dragging = false; cx.notify(); }))
                 .bg(p.content.opacity(0.94)).border(px(2.)).border_color(p.accent).gap(space::SM)
                 .child(Icon::new(I::Download).size(icon::XL).text_color(p.accent))
-                .child(ty::TITLE.apply(div()).child("Drop to download"))))
+                .child(ty::TITLE.apply(div()).child(p.tr("Drop to download")))))
     }
 }

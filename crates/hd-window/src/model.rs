@@ -179,25 +179,27 @@ impl Row {
         else { (self.done as f32 / self.total as f32).min(1.) }
     }
 
-    pub fn caption(&self) -> String {
+    #[cfg(test)]
+    pub fn caption(&self) -> String { self.caption_for(crate::i18n::Language::English) }
+
+    pub fn caption_for(&self, language: crate::i18n::Language) -> String {
         match self.state {
-            Failed if self.error.is_empty() => return "Failed".into(),
-            Failed => return format!("Failed · {}", self.error),
-            Seeding => return format!("Seeding · {} · ratio {:.2} · {} sent", bytes(self.total),
-                self.uploaded as f64 / self.done.max(1) as f64, bytes(self.uploaded)),
+            Failed if self.error.is_empty() => return language.tr("Failed").into(),
+            Failed => return language.format("Failed · {}", &[&self.error]),
+            Seeding => return language.format("Seeding · {} · ratio {} · {} sent", &[&bytes(self.total), &format!("{:.2}", self.uploaded as f64 / self.done.max(1) as f64), &bytes(self.uploaded)]),
             Finished => {
-                let mut parts = vec![if self.deleted { "Deleted" } else { "Finished" }.to_string()];
+                let mut parts = vec![language.tr(if self.deleted { "Deleted" } else { "Finished" }).to_string()];
                 if self.total > 0 { parts.push(bytes(self.total)); }
                 if !self.folder.is_empty() { parts.push(leaf(&self.folder).to_string()); }
                 return parts.join(" · ");
             }
-            _ if self.bar == Bar::Searching => return "Looking for peers…".into(),
-            _ if self.choice => return "Choose files".into(),
+            _ if self.bar == Bar::Searching => return language.tr("Looking for peers…").into(),
+            _ if self.choice => return language.tr("Choose files").into(),
             _ => {}
         }
-        let mut parts = vec![self.state.label().to_owned()];
-        if let Some(i) = self.position { parts[0] = format!("Queued · #{}", i + 1); }
-        if self.limit > 0 { parts.push(format!("Limit {}/s", bytes(self.limit))); }
+        let mut parts = vec![language.tr(self.state.label()).to_owned()];
+        if let Some(i) = self.position { parts[0] = language.format("Queued · #{}", &[&(i + 1).to_string()]); }
+        if self.limit > 0 { parts.push(language.format("Limit {}/s", &[&bytes(self.limit)])); }
         if self.total > 0 {
             parts.push(format!("{:.0}% · {} / {}", self.fraction() * 100., bytes(self.done), bytes(self.total)));
         } else if self.done > 0 {
@@ -207,13 +209,16 @@ impl Row {
             parts.push(format!("{}/s", bytes(self.speed)));
             if let Some(t) = self.eta {
                 parts.push(match t {
-                    0..=59 => format!("{t} s left"),
-                    60..=3599 => format!("{} min left", t / 60),
-                    _ => format!("{} h {} min left", t / 3600, t / 60 % 60),
+                    0..=59 => language.format("{} s left", &[&t.to_string()]),
+                    60..=3599 => language.format("{} min left", &[&(t / 60).to_string()]),
+                    _ => language.format("{} h {} min left", &[&(t / 3600).to_string(), &(t / 60 % 60).to_string()]),
                 });
             }
-            let unit = if self.torrent { "peer" } else { "connection" };
-            parts.push(format!("{} {unit}{}", self.links, if self.links == 1 { "" } else { "s" }));
+            let unit = match (self.torrent, self.links == 1) {
+                (true, true) => "{} peer", (true, false) => "{} peers",
+                (false, true) => "{} connection", (false, false) => "{} connections",
+            };
+            parts.push(language.format(unit, &[&self.links.to_string()]));
         }
         parts.join(" · ")
     }
@@ -353,6 +358,7 @@ mod tests {
         })).unwrap();
         assert_eq!(r.name, "ubuntu.iso");
         assert_eq!(r.caption(), "Downloading · 40% · 400 B / 1000 B · 100 B/s · 6 s left · 8 connections");
+        assert_eq!(r.caption_for(crate::i18n::Language::Korean), "다운로드 중 · 40% · 400 B / 1000 B · 100 B/s · 6초 남음 · 연결 8개");
         assert_eq!(r.bar, Bar::Segments(vec![(0,500,300,true), (500,1000,100,false)]));
         assert_eq!(r.toggle().unwrap().1, "aria2.pause");
         let t = Row::parse(&json!({
@@ -385,6 +391,7 @@ mod tests {
         let r = Row::parse(&v).unwrap();
         assert_eq!(r.bar, Bar::None);
         assert_eq!(r.caption(), "Failed · no peers");
+        assert_eq!(r.caption_for(crate::i18n::Language::Korean), "실패 · no peers");
         assert_eq!(r.toggle(), Some(("Retry", "aria2.unpause")));
     }
 

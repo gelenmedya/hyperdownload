@@ -30,13 +30,13 @@ fn skyline(values: [u64; 60], p: Palette) -> Div {
 
 fn field(label: &'static str, value: String, p: Palette) -> Div {
     v_flex().min_w_0().flex_1()
-        .child(ty::CAPTION.apply(div()).text_color(p.secondary).child(label))
+        .child(ty::CAPTION.apply(div()).text_color(p.secondary).child(p.tr(label)))
         .child(ty::LABEL.apply(div()).id(label).truncate().child(value.clone())
             .tooltip(move |_, cx| tooltip::text(value.clone(), cx)))
 }
 
 fn note(label: &'static str, p: Palette) -> Div {
-    ty::BODY.apply(div()).p(space::LG).text_center().text_color(p.secondary).child(label)
+    ty::BODY.apply(div()).p(space::LG).text_center().text_color(p.secondary).child(p.tr(label))
 }
 
 impl Downloads {
@@ -71,7 +71,7 @@ impl Downloads {
         let mut actions = ty::CAPTION.apply(h_flex()).flex_wrap().gap(space::XS);
         if row.state == Filter::Failed && let Some((word, _)) = row.toggle() {
             let gid = row.gid.clone();
-            actions = actions.child(button("retry", format!("{word} · Space"), p).h(rems(2.)).px(space::SM)
+            actions = actions.child(button("retry", p.tr_format("{} · Space", &[p.tr(word)]), p).h(rems(2.)).px(space::SM)
                 .text_color(p.accent).child(Icon::new(I::RotateCw).size(icon::SM)).child(word)
                 .on_click(cx.listener(move |v, _, _, cx| v.toggle(Some(&gid), cx))));
         }
@@ -80,16 +80,16 @@ impl Downloads {
         }
         if row.group() == Filter::Finished && !row.deleted && (row.file.is_some() || !row.folder.is_empty()) {
             let gid = row.gid.clone();
-            actions = actions.child(button("open", "Open · Enter", p).h(rems(2.)).px(space::SM)
-                .child(Icon::new(I::ExternalLink).size(icon::SM)).child("Open")
+            actions = actions.child(button("open", p.tr("Open · Enter"), p).h(rems(2.)).px(space::SM)
+                .child(Icon::new(I::ExternalLink).size(icon::SM)).child(p.tr("Open"))
                 .on_click(cx.listener(move |v, _, _, cx| {
                     if let Some(row) = v.state.rows.iter().find(|r| r.gid == gid) { v.open_row(row, false, cx); }
                 })));
         }
         if !row.source.is_empty() {
             let link = model::link(row);
-            actions = actions.child(button("copy", if row.torrent { "Copy magnet link" } else { "Copy link" }, p)
-                .h(rems(2.)).px(space::SM).child(Icon::new(I::Copy).size(icon::SM)).child("Copy link")
+            actions = actions.child(button("copy", if row.torrent { p.tr("Copy magnet link") } else { p.tr("Copy link") }, p)
+                .h(rems(2.)).px(space::SM).child(Icon::new(I::Copy).size(icon::SM)).child(p.tr("Copy link"))
                 .on_click(cx.listener(move |v, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
                     if let Some(pane) = &mut v.pane { pane.message = Some("Link copied".into()); }
@@ -99,18 +99,18 @@ impl Downloads {
         if row.choice {
             let name = row.name.clone();
             let gid = row.gid.clone();
-            actions = actions.child(button("choose", "Choose files", p).h(rems(2.)).px(space::SM)
-                .child("Choose files").on_click(cx.listener(move |v, _, window, cx| {
+            actions = actions.child(button("choose", p.tr("Choose files"), p).h(rems(2.)).px(space::SM)
+                .child(p.tr("Choose files")).on_click(cx.listener(move |v, _, window, cx| {
                     v.show_sheet(name.clone(), Some(gid.clone()), window, cx);
                 })));
         }
         let mut body = v_flex().flex_none().gap(space::MD)
             .child(ty::CAPTION.apply(div()).text_color(if row.state == Filter::Failed { p.danger } else { p.secondary })
-                .child(row.caption()))
+                .child(row.caption_for(p.language)))
             .children(bars::sized(row, p.divider, animate, px(self.look.rem * 0.75)))
             .child(v_flex().gap(space::XS)
                 .child(ty::CAPTION.apply(h_flex()).justify_between().text_color(p.secondary)
-                    .child("Last minute").child(div().when(row.speed > 0, |d| d.text_color(bars::ember()))
+                    .child(p.tr("Last minute")).child(div().when(row.speed > 0, |d| d.text_color(bars::ember()))
                         .child(model::speed(Some(row.speed)))))
                 .child(skyline(self.history.minute(&row.gid, Instant::now()), p)))
             .child(grid);
@@ -138,11 +138,11 @@ impl Downloads {
             Tab::Peers => {
                 for (i, peer) in pane.peers.rows.iter().enumerate() {
                     let mut flags = peer.transport.clone().unwrap_or_default();
-                    if peer.progress == Some(1.) { flags.push_str(" · Seed"); }
-                    if peer.interested { flags.push_str(" · Interested"); }
+                    if peer.progress == Some(1.) { flags.push_str(p.tr(" · Seed")); }
+                    if peer.interested { flags.push_str(p.tr(" · Interested")); }
                     let progress = peer.progress.map_or_else(|| "—".into(), |f| format!("{:.1}%", f * 100.));
                     let address = peer.address.clone();
-                    let client = peer.client.clone().unwrap_or_else(|| "Unknown client".into());
+                    let client = peer.client.clone().unwrap_or_else(|| p.tr("Unknown client").into());
                     let tip = format!("{address}\n{client}\n{flags}");
                     body = body.child(ty::CAPTION.apply(v_flex()).id(("peer", i)).py(space::SM).flex_none()
                         .border_b(BORDER).border_color(p.divider)
@@ -157,7 +157,7 @@ impl Downloads {
             Tab::Trackers => {
                 let Some(urls) = &pane.trackers else { return note("Loading trackers…", p) };
                 if urls.is_empty() { return note("No trackers listed for this torrent.", p); }
-                body = body.child(ty::CAPTION.apply(div()).text_color(p.secondary).child("Configured trackers"));
+                body = body.child(ty::CAPTION.apply(div()).text_color(p.secondary).child(p.tr("Configured trackers")));
                 for (i, url) in urls.iter().enumerate() {
                     let scheme = url.split_once("://").map_or("", |(s, _)| s);
                     let label = format!("{scheme}://{}", model::source(url));
@@ -190,11 +190,11 @@ impl Downloads {
             let active = pane.tab == tab;
             tabs = tabs.child(button(tab.label(), tab.label(), p).aria_selected(active)
                 .h(rems(1.75)).px(space::XS).when(active, |d| d.bg(p.selection).text_color(p.accent))
-                .child(tab.label()).on_click(cx.listener(move |v, _, _, cx| v.tab(tab, cx))));
+                .child(p.tr(tab.label())).on_click(cx.listener(move |v, _, _, cx| v.tab(tab, cx))));
         }
         let tight = f32::from(window.viewport_size().height) < self.look.rem * 16.;
         let can_resize = f32::from(window.viewport_size().width) >= self.look.rem * 47.;
-        let close = || button("close-pane", "Close details · Esc or F9", p).size(rems(1.875))
+        let close = || button("close-pane", p.tr("Close details · Esc or F9"), p).size(rems(1.875))
             .child(Icon::new(I::X).size(icon::MD))
             .on_click(cx.listener(|v, _, window, cx| v.close_detail(window, cx)));
         if tight { tabs = tabs.child(div().flex_1()).child(close()); }
@@ -207,7 +207,7 @@ impl Downloads {
             .when(!tight, |d| d.child(h_flex().flex_none().pl(space::MD).pr(space::XS).gap(space::XS).h(rems(2.375))
                 .child(ty::LABEL.apply(div()).id("detail-name").flex_1().min_w_0().truncate().child(name.clone())
                     .tooltip(move |_, cx| tooltip::text(name.clone(), cx)))
-                .when(can_resize, |d| d.child(button("resize", if self.wide_detail { "Narrow pane" } else { "Widen pane" }, p)
+                .when(can_resize, |d| d.child(button("resize", if self.wide_detail { p.tr("Narrow pane") } else { p.tr("Widen pane") }, p)
                     .size(rems(1.875)).child(Icon::new(I::Columns2).size(icon::MD).text_color(p.secondary))
                     .on_click(cx.listener(|v, _, window, cx| {
                         v.wide_detail = !v.wide_detail;
@@ -221,7 +221,7 @@ impl Downloads {
                 .track_focus(&pane.focus).border(px(2.)).border_color(transparent_black())
                 .focus_visible(|s| s.border_color(p.accent))
                 .child(div().text_color(p.danger).child(error.clone()))
-                .child(button("retry-pane", "Retry", p).h(rems(2.)).child("Retry")
+                .child(button("retry-pane", p.tr("Retry"), p).h(rems(2.)).child(p.tr("Retry"))
                     .on_click(cx.listener(|v, _, _, cx| {
                         if let Some(pane) = &mut v.pane { pane.error = None; }
                         v.fetch_tab(cx);
@@ -237,7 +237,7 @@ impl Downloads {
             if pane.tab == Tab::Overview && !row.folder.is_empty() {
                 let folder = row.folder.clone();
                 let target = row.file.clone().filter(|_| !row.deleted && row.group() == Filter::Finished);
-                area = area.child(button("folder", format!("Show in folder · {folder}"), p)
+                area = area.child(button("folder", p.tr_format("Show in folder · {}", &[&folder]), p)
                     .mt(space::XS).h(rems(2.)).px(space::SM).justify_start()
                     .child(Icon::new(I::FolderOpen).size(icon::MD).text_color(p.secondary))
                     .child(ty::CAPTION.apply(div()).truncate().child(folder.clone()))

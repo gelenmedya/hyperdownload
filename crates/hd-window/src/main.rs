@@ -8,6 +8,7 @@ mod downloads;
 mod glass;
 mod launch;
 mod limits;
+mod i18n;
 mod look;
 mod model;
 #[cfg(windows)]
@@ -124,7 +125,7 @@ fn main() {
     let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)) else { return };
     let places = client::Places::read(&dir);
     let args = std::env::args_os().skip(1).map(|s| s.to_string_lossy().into_owned());
-    let (request, fallback) = match launch::parse(args) {
+    let (request, fallback, language) = match launch::parse(args) {
         Ok(args) => args,
         Err(e) => return launch_error(&format!("Could not open the player. {e}")),
     };
@@ -163,7 +164,7 @@ fn main() {
     gpui_platform::application().with_assets(rf_ui::IconAssets).run(move |cx| {
         rf_ui::init(cx, rf_ui::Interface::Workspace);
         let dark = rf_ui::theme::dark(cx.window_appearance());
-        let look = look::Look::resolve(initial.as_deref(), &fallback, dark, None);
+        let look = look::Look::resolve(initial.as_deref(), &fallback, language, dark, None);
         look.install(cx);
         let wide_detail = saved.as_ref().is_some_and(|s| s.wide_detail);
         let bounds = saved.and_then(|s| s.bounds(cx)).unwrap_or_else(|| {
@@ -180,7 +181,7 @@ fn main() {
             window.set_window_title("hyperdownload");
             cx.new(|cx| {
                 let placement = Placement::watch(path, window, cx);
-                let mut view = downloads::Downloads::new(places, look, dir, fallback, wide_detail, placement, window, cx);
+                let mut view = downloads::Downloads::new(places, look, dir, fallback, language, wide_detail, placement, window, cx);
                 if page == Some(Page::Settings) { view.navigate(Page::Settings, window, cx); }
                 view
             })
