@@ -221,6 +221,7 @@ pub async fn shutdown(hub: &Hub) {
         job.download.pause();
     }
     hub.torrent.shutdown().await;
+    hub.seeding.flush();
     // (each writes how far it is as it stops: ended before that, the last seconds were fetched again)
     let until = std::time::Instant::now() + Duration::from_secs(3);
     while std::time::Instant::now() < until && hub.http_jobs().iter().any(|j| matches!(j.download.phase(), Phase::Starting | Phase::Running)) {
