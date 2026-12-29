@@ -309,6 +309,15 @@ impl Language {
             "Last connected {} h ago" => "마지막 연결: {}시간 전",
             "Last connected {} d ago" => "마지막 연결: {}일 전",
             "{} min" => "{}분",
+            "Cannot open the torrent. {}" => "토렌트 파일을 열 수 없습니다. {}",
+            "Cannot fetch the torrent. {}" => "토렌트를 가져올 수 없습니다. {}",
+            "Expected a torrent up to 64 MiB." => "64 MiB 이하의 토렌트 파일이 필요합니다.",
+            "Missing preview ID." => "미리 보기 ID가 없습니다.",
+            "This file list is already open or has closed." => "이 파일 목록은 이미 열려 있거나 닫혔습니다.",
+            "The torrent has no readable files." => "토렌트에 읽을 수 있는 파일이 없습니다.",
+            "Review the remaining downloads and retry." => "남은 다운로드를 확인하고 다시 시도하세요.",
+            "Open torrent files" => "토렌트 파일 열기",
+            "Select folder" => "폴더 선택",
             _ => source,
         }
     }

@@ -183,7 +183,7 @@ impl Sheet {
         }
         if let Some(message) = &e.error {
             return block.child(h_flex().gap(space::SM)
-                .child(div().flex_1().text_color(p.danger).child(message.clone()))
+                .child(div().flex_1().text_color(p.danger).child(message.display(p.language)))
                 .child(control("retry", "Retry", p, false).on_click(cx.listener(move |s, _, _, cx| {
                     let Some(e) = s.entries.iter_mut().find(|e| e.id == id) else { return };
                     if let (Some(c), Some(gid)) = (&s.client, e.gid.take()) { release(c, gid, s.existing.is_some(), cx); }
@@ -321,7 +321,7 @@ impl Render for Sheet {
                 .child(control("connect", "Retry", p, false).on_click(cx.listener(|s, _, _, cx| {
                     let _ = s.owner.update(cx, |v, cx| v.connect(cx));
                 })))))
-            .children(self.message.clone().map(|msg| ty::CAPTION.apply(div()).px(pad).text_color(p.danger).child(msg)))
+            .children(self.message.map(|msg| ty::CAPTION.apply(div()).px(pad).text_color(p.danger).child(p.tr(msg))))
             .when(enabled && self.watch_target().is_some(), |d| d.child(h_flex().px(pad).justify_end()
                 .child(control("watch", p.tr("Download and watch"), p, false)
                     .on_click(cx.listener(|s, _, window, cx| s.submit_with_player(true, window, cx))))))
