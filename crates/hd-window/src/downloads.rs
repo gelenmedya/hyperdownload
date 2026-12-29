@@ -9,7 +9,7 @@ use rf_ui::input::{InputEvent, InputState};
 use rf_ui::scrollbar::ScrollbarMode;
 use rf_ui::v_flex;
 
-use crate::client::{Client, Places};
+use crate::client::{Client, Found, Places};
 use crate::launch::Page;
 use crate::look::Look;
 use crate::model::{Filter, Row, Snapshot, Sort, STATES};
@@ -39,6 +39,8 @@ pub struct Downloads {
     pub focus: FocusHandle,
     pub state: Snapshot,
     pub offline: Option<String>,
+    /// When a crashed engine was last started again without being asked to.
+    restarted: Option<std::time::Instant>,
     pub error: Option<String>,
     pub busy: bool,
     revision: u64,
@@ -101,7 +103,7 @@ impl Downloads {
             sheet: None, incoming: vec![], offer_clipboard: false, banner: None, seen: HashSet::new(), dragging: false,
             places, client: None, look, glass: crate::glass::Glass::new(window), glass_watch: None, focus, search,
             logo: Arc::new(Image::from_bytes(ImageFormat::PNG, include_bytes!("../../../assets/hyperdownload-256.png").to_vec())),
-            state: Snapshot::default(), offline: None, error: None, busy: false, revision: 0, dialog: None,
+            state: Snapshot::default(), offline: None, restarted: None, error: None, busy: false, revision: 0, dialog: None,
             filter: Filter::All, sorts: HashMap::new(), visible: vec![],
             list: ListState::new(0, ListAlignment::Top, px(160.)),
             selected: HashSet::new(), cursor: None, anchor: None, sort_open: false, more: None, loading: true,
@@ -113,10 +115,19 @@ impl Downloads {
             let mut delay = 500;
             loop {
                 cx.background_executor().timer(Duration::from_millis(delay)).await;
-                let Ok((client, revision)) = this.update_in(cx, |v, window, _| {
+                let Ok((client, revision, lost)) = this.update_in(cx, |v, window, _| {
                     delay = if window.is_visible() { 500 } else { 3000 };
-                    (v.client.clone().filter(|_| !v.busy), v.revision)
+                    (v.client.clone().filter(|_| !v.busy), v.revision, v.is_lost().then(|| v.places.clone()))
                 }) else { break };
+                if let Some(places) = lost {
+                    let found = cx.background_spawn(async move {
+                        let found = places.look();
+                        let state = if let Found::Running(client) = &found { client.snapshot().ok() } else { None };
+                        (found, state)
+                    }).await;
+                    if this.update_in(cx, |v, _, cx| v.found_again(found, cx)).is_err() { break; }
+                    continue;
+                }
                 let Some(client) = client else { continue };
                 let state = cx.background_spawn(async move { client.snapshot() }).await;
                 if this.update_in(cx, |v, _, cx| {
@@ -190,6 +201,28 @@ impl Downloads {
             });
         }).detach();
         cx.notify();
+    }
+
+    /// Without an engine, and nobody is connecting to one.
+    fn is_lost(&self) -> bool { self.client.is_none() && self.offline.is_some() && !self.loading }
+
+    /// The window went on asking the port of an engine that had crashed, until Retry was pressed. One that is there again is taken by
+    /// itself. One that crashed is started again, but not over and over; one that was closed stays closed.
+    fn found_again(&mut self, (found, state): (Found, Option<Snapshot>), cx: &mut Context<Self>) {
+        if !self.is_lost() { return; }
+        match (found, state) {
+            (Found::Running(client), Some(state)) => {
+                self.client = Some(client);
+                self.offline = None;
+                self.replace(state, cx);
+                cx.notify();
+            }
+            (Found::Crashed, _) if self.restarted.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) => {
+                self.restarted = Some(std::time::Instant::now());
+                self.connect(cx);
+            }
+            _ => {}
+        }
     }
 
     fn disconnected(&mut self, message: String, cx: &mut Context<Self>) {

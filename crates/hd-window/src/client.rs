@@ -16,6 +16,14 @@ pub struct Places {
     pub rustyfiles: Option<PathBuf>,
 }
 
+/// What became of an engine that no longer answers.
+pub enum Found {
+    Running(Client),
+    /// Its address is still there and nobody listens at it: it takes that away when it ends as it should.
+    Crashed,
+    Ended,
+}
+
 impl Places {
     pub fn read(dir: &Path) -> Self {
         let v: Value = read(&dir.join("host.json")).unwrap_or_default();
@@ -55,18 +63,23 @@ impl Places {
         Ok((client, snapshot))
     }
 
+    /// Looks for the engine without starting one. After a crash it has another port and another token.
+    pub fn look(&self) -> Found {
+        match read::<Endpoint>(&self.data.join("rpc.json")).filter(|e| e.port != 0 && !e.token.is_empty()) {
+            Some(e) if TcpStream::connect((Ipv4Addr::LOCALHOST, e.port)).is_ok() => Found::Running(Client::new(e, self.data.join("extension.version"))),
+            Some(_) => Found::Crashed,
+            None => Found::Ended,
+        }
+    }
+
     pub fn endpoint(&self) -> Result<Client, String> {
-        let path = self.data.join("rpc.json");
         let until = Instant::now() + Duration::from_secs(15);
         let mut started = false;
         loop {
             // A busy engine may miss a status deadline. Never replace its token
             // or start a second writer just because a request timed out.
-            if let Some(endpoint) = read::<Endpoint>(&path)
-                && endpoint.port != 0 && !endpoint.token.is_empty()
-                && TcpStream::connect((Ipv4Addr::LOCALHOST, endpoint.port)).is_ok()
-            {
-                return Ok(Client::new(endpoint, self.data.join("extension.version")));
+            if let Found::Running(client) = self.look() {
+                return Ok(client);
             }
             if !started {
                 self.start()?;
@@ -209,5 +222,25 @@ mod tests {
         assert!(!has_player(&json!({"enabledFeatures":["BitTorrent", "HTTPS", "HyperDownload"]})));
         assert!(!has_player(&json!({"enabledFeatures":["window"]})));
         assert!(has_player(&json!({"enabledFeatures":["window", "player"]})));
+    }
+}
+
+#[cfg(test)]
+mod look_tests {
+    use super::*;
+
+    #[test]
+    fn a_crashed_engine_is_told_from_one_that_ended() {
+        let data = std::env::temp_dir().join(format!("hd-look-{}", std::process::id()));
+        std::fs::create_dir_all(&data).unwrap();
+        let places = Places { data: data.clone(), downloads: data.clone(), engine: data.join("none.exe"), rustyfiles: None };
+        assert!(matches!(places.look(), Found::Ended));
+        let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::fs::write(data.join("rpc.json"), json!({"port": port, "token": "t"}).to_string()).unwrap();
+        assert!(matches!(places.look(), Found::Running(c) if c.endpoint.port == port));
+        drop(listener);
+        assert!(matches!(places.look(), Found::Crashed));
+        let _ = std::fs::remove_dir_all(&data);
     }
 }
