@@ -135,13 +135,13 @@ impl Downloads {
             .when(!compact, |d| d.children(self.state.disk.as_ref().map(|label|
                 ty::CAPTION.apply(h_flex()).gap(space::SM).p(space::MD).text_color(p.secondary)
                     .border_t(BORDER).border_color(p.divider).child(Icon::new(I::HardDrive).size(icon::MD))
-                    .child(div().truncate().child(label.clone())))))
+                    .child(div().truncate().child(label.label(p.language))))))
     }
 
     fn toolbar(&self, cx: &Context<Self>) -> Stateful<Div> {
         let p = self.look.palette;
         let label = if self.selected.len() > 1 { p.tr_format("{} selected", &[&self.selected.len().to_string()]) }
-            else if self.filter == Filter::All { format!("Downloads · {}", self.visible.len()) }
+            else if self.filter == Filter::All { format!("{} · {}", p.tr("Downloads"), self.visible.len()) }
             else { format!("{} · {}", p.tr(self.filter.label()), self.visible.len()) };
         h_flex().id("toolbar").flex_shrink_0().px(space::LG).h(rems(3.25)).gap(space::SM)
             .border_b(BORDER).border_color(p.divider)
@@ -377,7 +377,7 @@ impl Downloads {
                 .h(rems(1.625)).px(space::XS).child(Icon::new(I::Gauge).size(icon::SM))
                 .when(!small || width < self.look.rem * 22., |d| d.child(self.speed_summary()))
                 .on_click(cx.listener(|v, _, window, cx| v.edit_limits(None, window, cx))))
-            .when(compact, |d| d.children(self.state.disk.clone().map(|s| div().min_w_0().truncate().child(s))));
+            .when(compact, |d| d.children(self.state.disk.as_ref().map(|disk| div().min_w_0().truncate().child(disk.label(p.language)))));
         v_flex().flex_1().min_h_0()
             .children(self.banner.as_ref().filter(|_| !short).map(|text| {
                 let name = crate::add::batch::parse(text).iter().find(|l| l.valid()).map(|l| l.label()).unwrap_or_default();

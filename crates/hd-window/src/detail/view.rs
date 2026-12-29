@@ -5,7 +5,7 @@ use rf_ui::{FluentBuilder as _, Icon, IconName as I, h_flex, v_flex, tooltip};
 use rf_ui::scrollbar::{Scrollbar, ScrollbarMode};
 use rf_ui::tokens::{BORDER, icon, motion, space, typography as ty};
 
-use super::{Pane, Tab, model};
+use super::{Pane, Tab, model, file_labels::DetailMessage};
 use crate::bars;
 use crate::downloads::Downloads;
 use crate::look::Palette;
@@ -92,7 +92,7 @@ impl Downloads {
                 .h(rems(2.)).px(space::SM).child(Icon::new(I::Copy).size(icon::SM)).child(p.tr("Copy link"))
                 .on_click(cx.listener(move |v, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
-                    if let Some(pane) = &mut v.pane { pane.message = Some("Link copied".into()); }
+                    if let Some(pane) = &mut v.pane { pane.message = Some(DetailMessage::Text("Link copied")); }
                     cx.notify();
                 })));
         }
@@ -220,7 +220,7 @@ impl Downloads {
             panel = panel.child(v_flex().id("detail-error").flex_1().min_h_0().overflow_y_scroll().p(space::MD)
                 .track_focus(&pane.focus).border(px(2.)).border_color(transparent_black())
                 .focus_visible(|s| s.border_color(p.accent))
-                .child(div().text_color(p.danger).child(error.clone()))
+                .child(div().text_color(p.danger).child(error.label(p.language)))
                 .child(button("retry-pane", p.tr("Retry"), p).h(rems(2.)).child(p.tr("Retry"))
                     .on_click(cx.listener(|v, _, _, cx| {
                         if let Some(pane) = &mut v.pane { pane.error = None; }
@@ -251,7 +251,7 @@ impl Downloads {
         }
         if let Some(msg) = &pane.message && !(tight && pane.tab == Tab::Files) {
             panel = panel.child(ty::CAPTION.apply(div()).flex_none().px(space::MD).py(space::XS)
-                .text_color(p.secondary).child(msg.clone()));
+                .text_color(p.secondary).child(msg.label(p.language)));
         }
         Some(panel.relative().left(px((1. - intro) * self.look.rem)).opacity(intro).into_any_element())
     }

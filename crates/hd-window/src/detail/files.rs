@@ -3,20 +3,12 @@ use rf_ui::{FluentBuilder as _, Icon, IconName as I, h_flex, v_flex, tooltip};
 use rf_ui::scrollbar::{Scrollbar, ScrollbarMode};
 use rf_ui::tokens::{BORDER, icon, radius, space, typography as ty};
 
-use super::{Pane, view::meter};
+use super::{Pane, view::meter, file_labels::{self, DetailMessage, playback}};
 use crate::add::view::middle;
 use crate::downloads::Downloads;
 use crate::model::{Filter, bytes};
-use crate::tree::{Check, File, Pick};
+use crate::tree::{Check, Pick};
 use crate::view::{button, glyph};
-
-fn playback(file: &File, main: Option<usize>) -> Option<(&'static str, usize, Option<usize>)> {
-    match file.kind.as_str() {
-        "video" | "audio" => Some(("Play", file.index, None)),
-        "subtitle" => Some(("Use as subtitles", main?, Some(file.index))),
-        _ => None,
-    }
-}
 
 impl Downloads {
     pub(super) fn play_file(&mut self, i: usize, cx: &mut Context<Self>) {
@@ -29,13 +21,13 @@ impl Downloads {
         let focus = pane.focus.clone();
         pane.launching = true;
         let language = self.look.palette.language;
-        pane.message = Some(language.tr("Opening player…").into());
+        pane.message = Some(DetailMessage::Text("Opening player…"));
         cx.spawn(async move |this, cx| {
             let result = cx.background_spawn(async move { client.watch(&gid, index, subtitle, language) }).await;
             let _ = this.update(cx, |v, cx| {
                 if let Some(pane) = &mut v.pane && pane.focus == focus {
                     pane.launching = false;
-                    if pane.tab == super::Tab::Files { pane.message = result.err(); }
+                    if pane.tab == super::Tab::Files { pane.message = result.err().map(DetailMessage::Raw); }
                     cx.notify();
                 }
             });
@@ -52,7 +44,7 @@ impl Downloads {
         let main = self.state.rows.iter().find(|r| r.gid == pane.gid).and_then(|r| r.main_file);
         let p = self.look.palette;
         let state = n.check();
-        let status = match state { Check::All => "Included", Check::Some => "Partly included", Check::None => "Skipped" };
+        let status = file_labels::status(p.language, state);
         let full = file.map_or_else(|| n.label.clone(), |f| f.path.clone());
         let fraction = file.map_or(0., |f| f.done as f32 / n.bytes.max(1) as f32).min(1.);
         let detail = if n.folder { format!("{status} · {}", bytes(n.bytes)) }
@@ -92,8 +84,8 @@ impl Downloads {
             bottom = bottom.child(div().flex_1().child(meter(fraction, p)))
                 .child(format!("{:.0}%", fraction * 100.));
             if let Some((label, ..)) = playback(f, main) {
-                bottom = bottom.child(button("play", format!("{label} · Enter"), p).tab_stop(false)
-                    .h(rems(1.625)).px(space::XS).text_color(p.accent).child(label)
+                bottom = bottom.child(button("play", p.tr_format("{} · Enter", &[p.tr(label)]), p).tab_stop(false)
+                    .h(rems(1.625)).px(space::XS).text_color(p.accent).child(p.tr(label))
                     .on_click(cx.listener(move |v, _, _, cx| {
                         cx.stop_propagation();
                         v.play_file(i, cx);
@@ -124,12 +116,12 @@ impl Downloads {
     pub(super) fn files(&self, pane: &Pane, window: &Window, cx: &Context<Self>) -> Div {
         let p = self.look.palette;
         let Some(tree) = &pane.tree else {
-            return div().track_focus(&pane.focus).p(space::MD).text_color(p.secondary).child("Loading files…");
+            return div().track_focus(&pane.focus).p(space::MD).text_color(p.secondary).child(p.tr("Loading files…"));
         };
         let mut picks = ty::CAPTION.apply(h_flex()).px(space::XS).gap(space::XXS).flex_none().flex_wrap();
         for (label, pick) in [("Suggested", Pick::Suggested), ("Only videos", Pick::Videos),
             ("All", Pick::All), ("None", Pick::None)] {
-            picks = picks.child(button(label, label, p).px(space::XS).h(rems(1.75)).child(label)
+            picks = picks.child(button(label, p.tr(label), p).px(space::XS).h(rems(1.75)).child(p.tr(label))
                 .on_click(cx.listener(move |v, _, _, cx| {
                     if let Some(pane) = &mut v.pane && !pane.saving && let Some(t) = &mut pane.tree {
                         t.pick(pick);
@@ -144,12 +136,11 @@ impl Downloads {
             })).track_scroll(&pane.file_scroll).size_full();
         let enabled = !pane.saving && tree.selected > 0 && tree.changed();
         let tight = f32::from(window.viewport_size().height) < self.look.rem * 16.;
-        let summary = if tight && let Some(msg) = &pane.message { msg.clone() }
-            else if tree.selected == 0 { "Choose at least one file".into() }
-            else { format!("{} of {} files · {}", tree.selected, tree.len(), bytes(tree.bytes)) };
+        let summary = if tight && let Some(msg) = &pane.message { msg.label(p.language) }
+            else { file_labels::selection_summary(p.language, tree.selected, tree.len(), tree.bytes) };
         let tall = f32::from(window.viewport_size().height) > self.look.rem * 19.;
         v_flex().min_h_0().flex_1().child(picks)
-            .child(v_flex().id("detail-files").role(Role::List).aria_label("Files · Space to include or skip · Enter to play")
+            .child(v_flex().id("detail-files").role(Role::List).aria_label(p.tr("Files · Space to include or skip · Enter to play"))
                 .track_focus(&pane.focus).relative().flex_1().min_h_0().overflow_hidden()
                 .child(list).child(Scrollbar::list("file-scroll", &pane.file_scroll, ScrollbarMode::Hover)))
             .child(ty::CAPTION.apply(h_flex()).flex_none().border_t(BORDER).border_color(p.divider)
@@ -157,32 +148,13 @@ impl Downloads {
                 .child(v_flex().flex_1().min_w_0().text_color(if tree.selected == 0 { p.danger } else { p.secondary })
                     .child(div().id("file-summary").truncate().child(summary.clone())
                         .tooltip(move |_, cx| tooltip::text(summary.clone(), cx)))
-                    .when(tall, |d| d.children(self.state.disk.clone().map(|disk| div().truncate().child(disk)))))
-                .child(button("apply-files", "Apply selection · Ctrl+Enter", p).px(space::SM).h(rems(1.875))
+                    .when(tall, |d| d.children(self.state.disk.as_ref().map(|disk| div().truncate().child(disk.label(p.language))))))
+                .child(button("apply-files", p.tr("Apply selection · Ctrl+Enter"), p).px(space::SM).h(rems(1.875))
                     .aria_disabled(!enabled)
                     .when_else(enabled, |d| d.bg(p.accent).text_color(p.accent_text)
                         .focus_visible(|s| s.border_color(p.text)).hover(|s| s.bg(p.accent.opacity(0.9))),
                         |d| d.text_color(p.secondary).cursor_default())
-                    .child(if pane.saving { "Saving…" } else { "Apply" })
+                    .child(p.tr(if pane.saving { "Saving…" } else { "Apply" }))
                     .on_click(cx.listener(|v, _, _, cx| v.apply_files(cx)))))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::playback;
-    use serde_json::json;
-
-    #[test]
-    fn play_and_subtitle_actions_use_rpc_indices_after_path_sorting() {
-        let t = crate::tree::Tree::parse(&json!({"suggested":["1"],"files":[
-            {"index":"1","path":"z.mkv","kind":"video","length":"50"},
-            {"index":"2","path":"a.srt","kind":"subtitle","length":"1"},
-            {"index":"3","path":"b.mp3","kind":"audio","length":"4"}
-        ]})).unwrap();
-        assert_eq!(playback(t.file(0).unwrap(), Some(1)), Some(("Use as subtitles", 1, Some(2))));
-        assert_eq!(playback(t.file(0).unwrap(), None), None);
-        assert_eq!(playback(t.file(1).unwrap(), Some(1)), Some(("Play", 3, None)));
-        assert_eq!(playback(t.file(2).unwrap(), Some(1)), Some(("Play", 1, None)));
     }
 }

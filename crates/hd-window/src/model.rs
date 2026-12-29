@@ -262,6 +262,20 @@ impl BrowserContact {
     }
 }
 
+/// Drive and free bytes are data. Resolve the label with the current UI language.
+#[derive(Debug, PartialEq)]
+pub struct DiskSpace {
+    pub drive: String,
+    pub free: u64,
+}
+
+impl DiskSpace {
+    pub fn label(&self, language: crate::i18n::Language) -> String {
+        let free = language.format("{} free", &[&bytes(self.free)]);
+        if self.drive.is_empty() { free } else { format!("{} {free}", self.drive) }
+    }
+}
+
 #[derive(Default, PartialEq)]
 pub struct Snapshot {
     pub options: Value,
@@ -274,7 +288,7 @@ pub struct Snapshot {
     pub rows: Vec<Row>,
     pub down: u64,
     pub up: u64,
-    pub disk: Option<String>,
+    pub disk: Option<DiskSpace>,
     pub open_links: bool,
     pub offer_clipboard: bool,
     pub notify_started: bool,
@@ -286,8 +300,9 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn parse(v: &Value) -> Result<Self, String> {
         let downloads = v["downloads"].as_array().ok_or("The engine returned no download list.")?;
-        let disk = v["disk"]["free"].as_u64().map(|free| {
-            format!("{} {} free", v["disk"]["drive"].as_str().unwrap_or_default(), bytes(free))
+        let disk = v["disk"]["free"].as_u64().map(|free| DiskSpace {
+            drive: v["disk"]["drive"].as_str().unwrap_or_default().to_owned(),
+            free,
         });
         Ok(Self {
             options: v["options"].clone(),
@@ -433,7 +448,9 @@ mod tests {
             {"gid":"b", "status":"removed"}, {"gid":"c", "status":"active"}
         ], "stat":{"downloadSpeed":"20"}, "disk":{"drive":"C:", "free":1024}})).unwrap();
         assert_eq!(s.down, 20);
-        assert_eq!(s.disk.as_deref(), Some("C: 1.0 KB free"));
+        let disk = s.disk.as_ref().unwrap();
+        assert_eq!(disk.label(crate::i18n::Language::English), "C: 1.0 KB free");
+        assert_eq!(disk.label(crate::i18n::Language::Korean), "C: 1.0 KB 남음");
         assert_eq!(s.visible(All, "", Sort::Default), vec![1, 0]);
         for term in ["GUIDE", "Books", "Example"] {
             assert_eq!(s.visible(Documents, term, Sort::Default), vec![0]);
@@ -466,4 +483,15 @@ fn browser_contact_localizes_age_without_changing_version() {
     let contact = BrowserContact { age: ContactAge::Hours(3), version: "1.2+beta".into() };
     assert_eq!(contact.label(Language::Korean), "마지막 연결: 3시간 전 · v1.2+beta");
     assert_eq!(contact.label(Language::English), "Last connected 3 h ago · v1.2+beta");
+}
+
+#[cfg(test)]
+#[test]
+fn disk_space_keeps_drive_data_and_formats_with_active_language() {
+    use crate::i18n::Language;
+    let s = Snapshot::parse(&serde_json::json!({"downloads":[],"disk":{"drive":"D:{archive}","free":42}})).unwrap();
+    let disk = s.disk.as_ref().unwrap();
+    assert_eq!(disk.label(Language::English), "D:{archive} 42 B free");
+    assert_eq!(disk.label(Language::Korean), "D:{archive} 42 B 남음");
+    assert!(Snapshot::parse(&serde_json::json!({"downloads":[]})).unwrap().disk.is_none());
 }
