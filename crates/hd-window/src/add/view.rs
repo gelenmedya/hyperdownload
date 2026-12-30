@@ -123,7 +123,7 @@ impl Sheet {
         div().child(line)
     }
 
-    fn item(&self, e: &Entry, p: Palette, animate: bool, cx: &Context<Self>) -> Stateful<Div> {
+    fn item(&self, e: &Entry, p: Palette, animate: bool, ytdlp_ok: bool, ffmpeg_ok: bool, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
         let id = e.id;
         let mut block = v_flex().id(("source", id)).track_focus(&e.group).flex_none().gap(space::XS);
         let line = &e.line;
@@ -142,6 +142,7 @@ impl Sheet {
                 symbol = I::Minus;
             }
             Kind::Http => symbol = glyph(Filter::kind(&line.label())),
+            Kind::Video => { symbol = I::FileVideoCamera; color = p.text; }
             _ => { symbol = I::Magnet; color = p.text; }
         }
         let custom = e.folder.is_some() || e.start.is_some();
@@ -193,6 +194,12 @@ impl Sheet {
                     s.message = None;
                     cx.notify();
                 }))));
+        }
+        if line.kind == Kind::Video {
+            if let Some(yt) = &e.ytdlp && self.video_sites {
+                return block.child(super::ytdlp::render_ytdlp(id, yt, ytdlp_ok, ffmpeg_ok, animate, p, window, cx));
+            }
+            return block;
         }
         if !line.valid() || line.kind == Kind::Http { return block; }
         let Some(tree) = &e.tree else {
@@ -246,7 +253,10 @@ impl Render for Sheet {
         let loading = v.loading;
         let existing = self.existing.is_some();
         let enabled = self.can_submit(cx);
-        let title = if existing { "Choose files" } else { "Add downloads" };
+        let ytdlp_ok = v.state.ytdlp_available;
+        let ffmpeg_ok = v.state.ytdlp_ffmpeg;
+        let single_video = !existing && self.video_sites && self.entries.len() == 1 && self.entries[0].ytdlp.is_some();
+        let title = if existing { "Choose files" } else if single_video { "Download video (yt-dlp)" } else { "Add downloads" };
         let size = window.viewport_size();
         let inset = px(12.) + window.client_inset().unwrap_or_default();
         let width = (size.width - inset * 2.).min(rems(35.).to_pixels(window.rem_size()));
@@ -263,7 +273,7 @@ impl Render for Sheet {
             .child(div().rounded(radius::SMALL).border(BORDER).border_color(link_border)
                 .child(Textarea::dialog(&self.links, |_, _, _, _| {}, p.content, Some(link_border)))));
         let mut fields = v_flex().gap(space::SM).child(links);
-        for e in &self.entries { fields = fields.child(self.item(e, p, animate, cx)); }
+        for e in &self.entries { fields = fields.child(self.item(e, p, animate, ytdlp_ok, ffmpeg_ok, window, cx)); }
         let total = self.entries.iter().fold(0u64, |n, e| n.saturating_add(e.size()));
         let shared = self.entries.iter().filter(|e| e.folder.is_none()).fold(0u64, |n, e| n.saturating_add(e.size()));
         let short = self.free.is_some_and(|free| shared > free);

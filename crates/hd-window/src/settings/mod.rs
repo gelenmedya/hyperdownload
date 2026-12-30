@@ -52,7 +52,9 @@ const ROWS: &[Row] = &[
     #[cfg(windows)]
     (Switch("hd-directlook", false), "Open web videos in DirectLook", "Use DirectLook for completed web downloads. When off, use the Windows default app."),
     (Heading(I::Download), "Video sites", ""),
-    (Switch("hd-video-sites", false), "Use yt-dlp", "Allow video site downloads through rustyfiles when its video integration is available."),
+    (Switch("hd-video-sites", true), "Use yt-dlp", "Open quick yt-dlp settings automatically when pasting YouTube links."),
+    (Edit("hd-ytdlp-path"), "yt-dlp executable", "Full path to yt-dlp. Leave blank to detect automatically."),
+    (Edit("hd-ytdlp-cookies"), "Cookies from browser", "Default browser for video site cookies: chrome, edge, firefox, brave, or blank."),
     (Heading(I::AppWindow), "Browser", ""),
     (Browser, "Browser extension", ""),
     #[cfg(windows)]
@@ -237,6 +239,8 @@ impl Downloads {
                     ("seed-time", _) => format!("{text} min"),
                     ("seed-ratio", "0" | "0.0") => "Unlimited".into(),
                     ("hd-subtitle-language", _) => text.to_ascii_uppercase(),
+                    ("hd-ytdlp-path", "") => "Automatic".into(),
+                    ("hd-ytdlp-cookies", "") => "None".into(),
                     _ => text.to_owned(),
                 };
                 "Edit"
@@ -252,6 +256,15 @@ impl Downloads {
                 "Register"
             }
             Browser => { description = state.browser.clone(); "Add-ons" }
+            Switch("hd-video-sites", _) => {
+                let status = if state.ytdlp_available {
+                    if state.ytdlp_ffmpeg { "yt-dlp and ffmpeg detected." } else { "yt-dlp detected. Install ffmpeg for merging and audio extraction." }
+                } else {
+                    "yt-dlp not found. Install it or set its path below."
+                };
+                description = format!("{hint} {status}");
+                ""
+            }
             Repository => {
                 description = format!("Window {} · Engine {} · Updates through rustyfiles", env!("CARGO_PKG_VERSION"), state.version);
                 "Repository"

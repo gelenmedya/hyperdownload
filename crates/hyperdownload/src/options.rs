@@ -13,13 +13,16 @@ const SWITCHES: [(&str, bool); 18] = [
     ("hd-notify-torrents-only", false), ("hd-show-tray", false),
     (START, false), ("hd-sort-by-kind", false), ("hd-ask-files", true),
     ("hd-passthrough", false), ("hd-remember-position", true),
-    ("hd-directlook", false), ("hd-video-sites", false),
+    ("hd-directlook", false), ("hd-video-sites", true),
     ("enable-dht", true), ("bt-enable-lpd", true),
     ("hd-bt-listen", true), ("hd-enable-upnp", true),
 ];
 const PORT: &str = "listen-port";
 const SPLIT: &str = "split";
-const TEXT: [(&str, &str); 2] = [("hd-player", "built-in"), ("hd-subtitle-language", "tr")];
+const TEXT: [(&str, &str); 4] = [
+    ("hd-player", "built-in"), ("hd-subtitle-language", "tr"),
+    ("hd-ytdlp-path", ""), ("hd-ytdlp-cookies", ""),
+];
 const COUNT: &str = "max-concurrent-downloads";
 const RATES: [(&str, u32); 4] = [
     ("max-overall-download-limit", 0), ("max-overall-upload-limit", 0),
@@ -116,6 +119,16 @@ impl Options {
         boolean(&self.0.lock().unwrap()["hd-sort-by-kind"]) == Some(true)
     }
 
+    pub fn ytdlp_path(&self) -> Option<String> {
+        self.0.lock().unwrap()["hd-ytdlp-path"].as_str()
+            .map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+    }
+
+    pub fn ytdlp_cookies(&self) -> String {
+        self.0.lock().unwrap()["hd-ytdlp-cookies"].as_str()
+            .unwrap_or_default().trim().to_ascii_lowercase()
+    }
+
     pub fn apply(&self, engine: &hd_torrent::engine::Engine, seeding: &hd_torrent::seeding::Seeding) {
         let v = self.0.lock().unwrap();
         engine.apply_preferences(boolean(&v["hd-ask-files"]).unwrap_or(true),
@@ -200,6 +213,20 @@ impl Options {
             }
             next["hd-subtitle-language"] = json!(code.to_ascii_lowercase());
         }
+        if let Some(value) = changes.get("hd-ytdlp-path") {
+            let path = value.as_str().ok_or("Enter a valid path to yt-dlp.")?.trim();
+            if !path.is_empty() && (!Path::new(path).is_absolute() || path.contains('\0')) {
+                return Err("Enter a full path to yt-dlp, or leave blank to detect automatically.".into());
+            }
+            next["hd-ytdlp-path"] = json!(path);
+        }
+        if let Some(value) = changes.get("hd-ytdlp-cookies") {
+            let browser = value.as_str().ok_or("Choose a supported browser or leave blank.")?.trim().to_ascii_lowercase();
+            match browser.as_str() {
+                "" | "chrome" | "edge" | "firefox" | "brave" => next["hd-ytdlp-cookies"] = json!(browser),
+                _ => return Err("Use chrome, edge, firefox, brave, or leave blank.".into()),
+            }
+        }
         let mut seed = changes.clone();
         if seed.get("seed-time").is_some_and(|v| v.is_null() || v == "") {
             seed.as_object_mut().unwrap().remove("seed-time");
@@ -243,6 +270,7 @@ mod tests {
             json!({"split":17}), json!({"listen-port":0}), json!({"listen-port":65536}),
             json!({"dir":"relative"}), json!({"hd-player":"other.exe"}), json!({"hd-ask-files":"no"}),
             json!({"hd-subtitle-language":"123"}), json!({"seed-time":-1}), json!({"seed-ratio":"NaN"}),
+            json!({"hd-ytdlp-path":"relative/yt-dlp.exe"}), json!({"hd-ytdlp-cookies":"safari"}),
         ] {
             let mut change = change;
             change["hd-sort-by-kind"] = json!(true);

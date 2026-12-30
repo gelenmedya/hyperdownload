@@ -162,6 +162,10 @@ impl Downloads {
             if sheet.existing.is_none() {
                 sheet.by_kind = self.state.options["hd-sort-by-kind"] == "true";
                 sheet.ask_files = self.state.options["hd-ask-files"] != "false";
+                sheet.video_sites = self.state.options["hd-video-sites"] != "false";
+                sheet.default_sub_lang = self.state.options["hd-subtitle-language"].as_str().unwrap_or("en").to_owned();
+                sheet.default_cookies = self.state.options["hd-ytdlp-cookies"].as_str().unwrap_or_default().to_owned();
+                sheet.init_ytdlp(window, cx);
             }
             sheet
         }));

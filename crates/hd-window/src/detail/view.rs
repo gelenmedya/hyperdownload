@@ -57,6 +57,9 @@ impl Downloads {
                 ("Uploaded", bytes(row.uploaded)),
                 ("Ratio", if row.done > 0 { format!("{:.2}", row.uploaded as f64 / row.done as f64) } else { "—".into() }),
             ]);
+        } else if row.ytdlp {
+            facts.push(("Received", bytes(if row.group() == Filter::Finished { row.total } else { row.done })));
+            if let Some(phase) = &row.phase { facts.push(("Phase", phase.clone())); }
         } else if !row.torrent {
             facts.push(("Connections", row.links.to_string()));
             facts.push(("Received", bytes(if row.group() == Filter::Finished { row.total } else { row.done })));

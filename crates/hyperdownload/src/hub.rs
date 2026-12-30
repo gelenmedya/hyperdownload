@@ -18,6 +18,7 @@ use queue::Queue;
 /// its key. An HTTP download's GID is a plain counter.
 pub const TORRENT: u64 = 0x7470 << 48;
 pub const ADDING: u64 = 0x6164 << 48;
+pub const YTDLP: u64 = 0x7974 << 48;
 const KIND: u64 = 0xffff << 48;
 
 pub fn gid_text(gid: u64) -> String {
@@ -33,12 +34,14 @@ pub enum Named {
     Http(u64),
     Torrent(usize),
     Adding(u64),
+    Ytdlp(u64),
 }
 
 pub fn named(gid: u64) -> Named {
     match gid & KIND {
         TORRENT => Named::Torrent((gid & !KIND) as usize),
         ADDING => Named::Adding(gid & !KIND),
+        YTDLP => Named::Ytdlp(gid & !KIND),
         _ => Named::Http(gid),
     }
 }
@@ -73,6 +76,29 @@ struct Listed {
     error: Option<String>,
 }
 
+/// A line of `ytdlp.json`.
+#[derive(Serialize, Deserialize)]
+struct ListedYtdlp {
+    id: u64,
+    url: String,
+    dir: PathBuf,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    options: crate::ytdlp::YtdlpOptions,
+    #[serde(default)]
+    limit: u32,
+    #[serde(default)]
+    added: Option<u64>,
+    #[serde(default)]
+    finished: Option<u64>,
+    #[serde(default)]
+    target: Option<PathBuf>,
+    status: String,
+    #[serde(default)]
+    error: Option<String>,
+}
+
 pub struct Hub {
     #[cfg(windows)]
     pub notices: crate::notify::Tracker,
@@ -92,9 +118,12 @@ pub struct Hub {
     http: Mutex<Vec<HttpJob>>,
     /// HTTP downloads that ended in an earlier run (they have no `Download` any more): shown until cleared.
     ended: Mutex<Vec<EndedJob>>,
+    ytdlp: Mutex<Vec<crate::ytdlp::YtdlpJob>>,
     next: AtomicU64,
+    next_ytdlp: AtomicU64,
     /// What `jobs.json` was last written with: the same list is not written again (see [`Hub::save`]).
     saved: Mutex<Vec<u8>>,
+    saved_ytdlp: Mutex<Vec<u8>>,
 }
 
 /// Whether the list has to be written: it differs from what the file was last written with. Pure.
@@ -128,7 +157,9 @@ impl Hub {
             notices: Default::default(),
             admission: Default::default(), queue: Mutex::new(Queue::read(&data)), bandwidth: hd_engine::Limit::new(traffic.down),
             options, token, links: Default::default(), data, downloads, torrent, seeding, http: Mutex::new(Vec::new()),
-            ended: Mutex::new(Vec::new()), next: AtomicU64::new(1), saved: Mutex::new(Vec::new())
+            ended: Mutex::new(Vec::new()), ytdlp: Mutex::new(Vec::new()),
+            next: AtomicU64::new(1), next_ytdlp: AtomicU64::new(1),
+            saved: Mutex::new(Vec::new()), saved_ytdlp: Mutex::new(Vec::new())
         };
         hub.restore();
         hub.restore_queue();
@@ -137,6 +168,10 @@ impl Hub {
 
     fn jobs_file(&self) -> PathBuf {
         self.data.join("jobs.json")
+    }
+
+    fn ytdlp_file(&self) -> PathBuf {
+        self.data.join("ytdlp.json")
     }
 
     /// A network drive can take time to answer. Keep the engine's workers available for transfers.
@@ -188,6 +223,29 @@ impl Hub {
             }
         }
         self.next.store(top + 1, Ordering::SeqCst);
+        self.restore_ytdlp();
+    }
+
+    fn restore_ytdlp(&self) {
+        let Ok(bytes) = std::fs::read(self.ytdlp_file()) else { return };
+        let Ok(list) = serde_json::from_slice::<Vec<ListedYtdlp>>(&bytes) else {
+            let _ = std::fs::rename(self.ytdlp_file(), self.data.join("ytdlp.json.bad"));
+            return;
+        };
+        let mut top = 0u64;
+        for l in list {
+            top = top.max(l.id);
+            let phase = match l.status.as_str() {
+                "complete" => crate::ytdlp::YtdlpPhase::Done(l.target.clone().unwrap_or_default()),
+                "error" => crate::ytdlp::YtdlpPhase::Failed(l.error.unwrap_or_else(|| "the download was not finished".into())),
+                "removed" => continue,
+                _ => crate::ytdlp::YtdlpPhase::Paused,
+            };
+            self.ytdlp.lock().unwrap().push(crate::ytdlp::YtdlpJob::new(
+                YTDLP | l.id, l.url, l.dir, l.title, l.options, l.limit, l.added, l.finished, l.target, phase,
+            ));
+        }
+        self.next_ytdlp.store(top + 1, Ordering::SeqCst);
     }
 
     /// Writes `jobs.json` (after any change, and now and then while downloads run).
@@ -227,6 +285,102 @@ impl Hub {
                 *saved = bytes;
             }
         }
+        self.save_ytdlp();
+    }
+
+    fn save_ytdlp(&self) {
+        let list: Vec<ListedYtdlp> = self.ytdlp.lock().unwrap().iter().map(|job| {
+            let s = job.status();
+            let (status, error) = match &s.phase {
+                crate::ytdlp::YtdlpPhase::Done(_) => ("complete", None),
+                crate::ytdlp::YtdlpPhase::Failed(e) => ("error", Some(e.clone())),
+                crate::ytdlp::YtdlpPhase::Cancelled => ("removed", None),
+                _ => ("paused", None),
+            };
+            ListedYtdlp {
+                id: s.gid & !KIND,
+                url: s.url,
+                dir: s.dir,
+                title: s.title,
+                options: s.options,
+                limit: s.limit,
+                added: s.added,
+                finished: s.finished,
+                target: s.target,
+                status: status.into(),
+                error,
+            }
+        }).collect();
+        if let Ok(bytes) = serde_json::to_vec_pretty(&list) {
+            let mut saved = self.saved_ytdlp.lock().unwrap();
+            if !needs_writing(&saved, &bytes) {
+                return;
+            }
+            if hd_torrent::history::write_atomic(&self.ytdlp_file(), &bytes).is_ok() {
+                *saved = bytes;
+            }
+        }
+    }
+
+    pub fn add_ytdlp(
+        &self,
+        url: String,
+        dir: PathBuf,
+        title: String,
+        options: crate::ytdlp::YtdlpOptions,
+        paused: bool,
+        force: bool,
+        limit: u32,
+        from_sheet: bool,
+    ) -> u64 {
+        let id = self.next_ytdlp.fetch_add(1, Ordering::SeqCst);
+        let gid = YTDLP | id;
+        let added = Some(hd_torrent::history::now_unix());
+        let job = crate::ytdlp::YtdlpJob::new(
+            gid, url, dir, title, options, limit, added, None, None, crate::ytdlp::YtdlpPhase::Paused,
+        );
+        self.ytdlp.lock().unwrap().push(job);
+        self.note_start(gid, from_sheet);
+        if !paused {
+            self.enqueue(gid, force);
+        }
+        self.save();
+        gid
+    }
+
+    pub fn ytdlp(&self, id: u64) -> Option<crate::ytdlp::YtdlpJob> {
+        let target = YTDLP | id;
+        self.ytdlp.lock().unwrap().iter().find(|j| j.gid() == target).cloned()
+    }
+
+    pub fn ytdlp_jobs(&self) -> Vec<crate::ytdlp::YtdlpJob> {
+        self.ytdlp.lock().unwrap().clone()
+    }
+
+    pub fn forget_ytdlp(&self, id: u64) -> bool {
+        let target = YTDLP | id;
+        let mut list = self.ytdlp.lock().unwrap();
+        if let Some(i) = list.iter().position(|j| j.gid() == target) {
+            if matches!(
+                list[i].phase(),
+                crate::ytdlp::YtdlpPhase::Done(_)
+                    | crate::ytdlp::YtdlpPhase::Failed(_)
+                    | crate::ytdlp::YtdlpPhase::Cancelled
+            ) {
+                list.remove(i);
+                drop(list);
+                self.save();
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn start_ytdlp(&self, job: &crate::ytdlp::YtdlpJob) {
+        let custom = self.options.ytdlp_path();
+        let ytdlp = crate::ytdlp::find_ytdlp(custom.as_deref());
+        let ffmpeg = crate::ytdlp::find_ffmpeg(ytdlp.as_deref().and_then(Path::parent));
+        job.start(ytdlp, ffmpeg);
     }
 
     pub fn add_http(&self, req: Request, paused: bool, force: bool, rate: u32, from_sheet: bool) -> u64 {

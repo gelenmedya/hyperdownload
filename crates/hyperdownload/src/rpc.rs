@@ -103,6 +103,8 @@ const METHODS: &[&str] = &[
     "hd.choose",
     "hd.streamUrl",
     "hd.setUrl",
+    "hd.ytdlpInfo",
+    "hd.addYtdlp",
 ];
 
 fn param_gid(params: &[Value], i: usize) -> Result<u64, Fail> {
@@ -160,7 +162,7 @@ fn choice(p: &Pending) -> Value {
 }
 
 pub(crate) async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Value, Fail> {
-    if matches!(method, "aria2.addUri" | "aria2.addTorrent" | "hd.acceptPreview" | "hd.choose" |
+    if matches!(method, "aria2.addUri" | "aria2.addTorrent" | "hd.acceptPreview" | "hd.choose" | "hd.addYtdlp" |
         "aria2.pause" | "aria2.forcePause" | "aria2.unpause" | "aria2.forceStart" | "aria2.changePosition" |
         "aria2.remove" | "aria2.forceRemove" | "aria2.changeGlobalOption") {
         let _guard = hub.admission.lock().await;
@@ -186,7 +188,7 @@ fn add_torrent(hub: &Hub, source: AddSource, options: &Value) -> Result<Value, F
 async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Value, Fail> {
     let empty = json!({});
     match method {
-        "aria2.getVersion" => Ok(json!({ "version": env!("CARGO_PKG_VERSION"), "enabledFeatures": ["BitTorrent", "HTTPS", "HyperDownload", "window", "player"] })),
+        "aria2.getVersion" => Ok(json!({ "version": env!("CARGO_PKG_VERSION"), "enabledFeatures": ["BitTorrent", "HTTPS", "HyperDownload", "window", "player", "yt-dlp"] })),
         "aria2.addUri" => {
             let uris = params.first().and_then(Value::as_array).ok_or_else(|| bad("addUri needs a list of URIs"))?;
             let uri = uris.first().and_then(Value::as_str).ok_or_else(|| bad("no URI"))?.trim().to_string();
@@ -258,6 +260,7 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             let gid = param_gid(params, 0)?;
             match hub::named(gid) {
                 Named::Http(g) => hub.http(g).ok_or_else(|| bad("no such download"))?.pause(),
+                Named::Ytdlp(id) => hub.ytdlp(id).ok_or_else(|| bad("no such download"))?.pause(),
                 Named::Torrent(id) => hub.torrent.pause_torrent(id).await.map_err(|e| bad(e.to_string()))?,
                 Named::Adding(key) => match hub.torrent.resolved(key) {
                     Some(id) => hub.torrent.pause_torrent(id).await.map_err(|e| bad(e.to_string()))?,
@@ -276,6 +279,10 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
                 Named::Http(g) => {
                     let job = hub.http(g).or_else(|| hub.retry_http(g)).ok_or_else(|| bad("no such download"))?;
                     if job.can_resume() { hub.enqueue(g, force); }
+                }
+                Named::Ytdlp(id) => {
+                    let job = hub.ytdlp(id).ok_or_else(|| bad("no such download"))?;
+                    if job.can_resume() { hub.enqueue(actual, force); }
                 }
                 Named::Torrent(id) => {
                     let handle = hub.torrent.handle(id).map_err(|e| bad(e.to_string()))?;
@@ -301,6 +308,7 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             match hub::named(gid) {
                 // (an HTTP download's unfinished file goes; a finished file stays, as in aria2)
                 Named::Http(g) => hub.http(g).ok_or_else(|| bad("no such download"))?.cancel(),
+                Named::Ytdlp(id) => hub.ytdlp(id).ok_or_else(|| bad("no such download"))?.cancel(),
                 Named::Torrent(id) => {
                     hub.torrent.remove(id, false).await.map_err(|e| bad(e.to_string()))?;
                 }
@@ -316,7 +324,11 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
         }
         "aria2.removeDownloadResult" => {
             let gid = param_gid(params, 0)?;
-            if hub.forget(gid) { Ok(json!("OK")) } else { Err(bad("the download is still going")) }
+            let gone = match hub::named(gid) {
+                Named::Ytdlp(id) => hub.forget_ytdlp(id),
+                _ => hub.forget(gid),
+            };
+            if gone { Ok(json!("OK")) } else { Err(bad("the download is still going")) }
         }
         "aria2.changeOption" => {
             let gid = param_gid(params, 0)?;
@@ -371,7 +383,7 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             let id = match hub::named(param_gid(params, 0)?) {
                 Named::Torrent(id) => id,
                 Named::Adding(key) => hub.torrent.resolved(key).ok_or_else(|| bad("Waiting for torrent metadata."))?,
-                Named::Http(_) => return Err(bad("A torrent GID is required.")),
+                Named::Http(_) | Named::Ytdlp(_) => return Err(bad("A torrent GID is required.")),
             };
             if method == "hd.peers" {
                 Ok(json!(hub.torrent.peers(id).map_err(|_| bad("Torrent unavailable."))?))
@@ -386,6 +398,7 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             let mut snapshot = state(downloads(hub, true), options, disk);
             snapshot["version"] = json!(env!("CARGO_PKG_VERSION"));
             snapshot["players"] = json!(players.unwrap_or_default());
+            snapshot["ytdlp"] = crate::ytdlp::tooling_status(hub.options.ytdlp_path().as_deref());
             Ok(snapshot)
         }
         "hd.disk" => {
@@ -446,6 +459,52 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             let Named::Torrent(id) = hub::named(gid) else { return Err(bad("only a torrent's files stream")) };
             Ok(json!(format!("{}?token={}", hub.torrent.stream_url(id, file - 1), hub.token)))
         }
+        "hd.ytdlpInfo" => {
+            let url = params.first().and_then(Value::as_str).map(str::trim)
+                .filter(|u| crate::host::is_web(u))
+                .ok_or_else(|| bad("an http or https URL is needed"))?
+                .to_owned();
+            let cookies = params.get(1).and_then(Value::as_str).map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| {
+                    let c = hub.options.ytdlp_cookies();
+                    (!c.is_empty()).then_some(c)
+                });
+            let custom = hub.options.ytdlp_path();
+            let ytdlp = crate::ytdlp::find_ytdlp(custom.as_deref())
+                .ok_or_else(|| bad("yt-dlp was not found. Install yt-dlp or set its path in Settings."))?;
+            let ffmpeg = crate::ytdlp::find_ffmpeg(ytdlp.parent()).is_some();
+            crate::ytdlp::probe(ytdlp, ffmpeg, url, cookies).await.map_err(bad)
+        }
+        "hd.addYtdlp" => {
+            let url = params.first().and_then(Value::as_str).map(str::trim)
+                .filter(|u| crate::host::is_web(u))
+                .ok_or_else(|| bad("an http or https URL is needed"))?
+                .to_owned();
+            let options = params.get(1).unwrap_or(&empty);
+            let default_cookies = hub.options.ytdlp_cookies();
+            let ytdlp_opts = crate::ytdlp::YtdlpOptions::from_json(options, &default_cookies);
+            let add = destination(hub, options);
+            let mut dir = add.dir.unwrap_or_else(|| hub.downloads.clone());
+            if add.sort_by_kind {
+                dir.push(if ytdlp_opts.is_audio() { "Music" } else { "Videos" });
+            }
+            let _ = hub::ensure_dir(&dir);
+            let title = opt_str(options, "title").unwrap_or_default();
+            let rate = crate::options::job_rate(options).map_err(bad)?.unwrap_or(0);
+            let gid = hub.add_ytdlp(
+                url,
+                dir,
+                title,
+                ytdlp_opts,
+                flag(options, "pause"),
+                force_on_add(options),
+                rate,
+                flag(options, "hd-from-sheet"),
+            );
+            Ok(json!(gid_text(gid)))
+        }
         // Replaces the URL of a paused or failed HTTP download while keeping saved `.hdpart` progress.
         "hd.setUrl" => {
             let gid = param_gid(params, 0)?;
@@ -476,7 +535,7 @@ fn torrent_hash(hub: &Hub, gid: u64) -> Option<String> {
     let id = match hub::named(gid) {
         Named::Torrent(id) => id,
         Named::Adding(key) => hub.torrent.resolved(key)?,
-        Named::Http(_) => return None,
+        Named::Http(_) | Named::Ytdlp(_) => return None,
     };
     hub.torrent.view(id, false).map(|t| t.info_hash)
 }
@@ -568,6 +627,12 @@ fn downloads(hub: &Hub, maps: bool) -> Vec<Value> {
         let s = hd_engine::Status { phase: e.phase.clone(), name: e.target.as_ref().and_then(|t| t.file_name()).map(|n| n.to_string_lossy().into_owned()), total: None, done: 0, speed: 0, connections: 0, resumable: false, segments: Vec::new(), trying_again: None };
         out.push(http_status(e.gid, &s, &e.url, &e.dir, e.target.clone()));
     }
+    for j in hub.ytdlp_jobs() {
+        let row = ytdlp_row(&j.status());
+        if row["status"] != "removed" {
+            out.push(row);
+        }
+    }
     for t in hub.torrent.list() {
         out.push(torrent_status(hub, &t, maps));
     }
@@ -593,6 +658,7 @@ fn status_of(hub: &Hub, gid: u64) -> Option<Value> {
             Some(job) => Some(http_row(job)),
             None => all(hub).into_iter().find(|s| s["gid"] == gid_text(g)),
         },
+        Named::Ytdlp(id) => hub.ytdlp(id).map(|j| ytdlp_row(&j.status())),
         Named::Torrent(id) => hub.torrent.view(id, true).map(|t| torrent_status(hub, &t, true)),
         // (an addition that has become a torrent answers as that torrent: the caller follows one GID from the link to the end)
         Named::Adding(key) => match hub.torrent.resolved(key) {
@@ -602,6 +668,46 @@ fn status_of(hub: &Hub, gid: u64) -> Option<Value> {
     }?;
     hub.mark_waiting(std::slice::from_mut(&mut row));
     Some(row)
+}
+
+fn ytdlp_row(s: &crate::ytdlp::YtdlpStatus) -> Value {
+    use crate::ytdlp::YtdlpPhase;
+    let status = match &s.phase {
+        YtdlpPhase::Starting | YtdlpPhase::Running => "active",
+        YtdlpPhase::Paused => "paused",
+        YtdlpPhase::Done(_) => "complete",
+        YtdlpPhase::Failed(_) => "error",
+        YtdlpPhase::Cancelled => "removed",
+    };
+    let error = if let YtdlpPhase::Failed(e) = &s.phase { Some(e.clone()) } else { None };
+    let total = s.total.unwrap_or(if matches!(s.phase, YtdlpPhase::Done(_)) { s.done } else { 0 });
+    let path = s.target.as_ref().map(|t| t.display().to_string()).unwrap_or_default();
+    let title = if s.title.is_empty() {
+        s.target.as_ref().and_then(|t| t.file_stem()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    } else {
+        s.title.clone()
+    };
+    json!({
+        "gid": gid_text(s.gid),
+        "status": status,
+        "totalLength": total.to_string(),
+        "completedLength": s.done.to_string(),
+        "uploadLength": "0",
+        "downloadSpeed": s.speed.to_string(),
+        "uploadSpeed": "0",
+        "connections": "0",
+        "dir": s.dir.display().to_string(),
+        "errorCode": if error.is_some() { "1" } else { "0" },
+        "errorMessage": error.unwrap_or_default(),
+        "files": [{ "index": "1", "path": path, "length": total.to_string(), "completedLength": s.done.to_string(), "selected": "true", "uris": [{ "uri": s.url, "status": "used" }] }],
+        "hdKind": "ytdlp",
+        "hdTitle": title,
+        "hdPhase": s.phase_note,
+        "hdEta": s.eta,
+        "hdDownloadLimit": s.limit,
+        "hdAdded": s.added,
+        "hdFinished": s.finished,
+    })
 }
 
 fn http_row(job: hub::HttpJob) -> Value {

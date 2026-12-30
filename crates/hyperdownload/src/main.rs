@@ -30,6 +30,7 @@ mod player_routes;
 mod players;
 mod register;
 mod rpc;
+mod ytdlp;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -219,6 +220,9 @@ pub async fn shutdown(hub: &Hub) {
     hub.save();
     for job in hub.http_jobs() {
         job.download.pause();
+    }
+    for job in hub.ytdlp_jobs() {
+        job.pause();
     }
     hub.torrent.shutdown().await;
     // (each writes how far it is as it stops: ended before that, the last seconds were fetched again)

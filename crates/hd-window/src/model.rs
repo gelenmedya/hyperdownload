@@ -64,6 +64,8 @@ pub struct Row {
     pub file: Option<PathBuf>,
     pub deleted: bool,
     pub torrent: bool,
+    pub ytdlp: bool,
+    pub phase: Option<String>,
     pub state: Filter,
     pub kind: Filter,
     pub total: u64,
@@ -108,6 +110,8 @@ impl Row {
     fn parse(v: &Value) -> Option<Self> {
         let gid = v["gid"].as_str()?.to_owned();
         let torrent = v["hdKind"] == "torrent";
+        let ytdlp = v["hdKind"] == "ytdlp";
+        let phase = v["hdPhase"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
         let total = num(&v["totalLength"]);
         let done = num(&v["completedLength"]);
         let speed = num(&v["downloadSpeed"]);
@@ -137,15 +141,26 @@ impl Row {
             leaf(path)
         };
         let name = v["hdTitle"].as_str().filter(|s| !s.is_empty()).unwrap_or(raw);
-        let name = if name.is_empty() { if torrent { "Torrent" } else { "Download" } } else { name };
+        let name = if name.is_empty() {
+            if torrent { "Torrent" } else if ytdlp { "Video" } else { "Download" }
+        } else { name };
         let folder = v["dir"].as_str().unwrap_or_default().to_owned();
         let search = format!("{name}\n{raw}\n{host}\n{folder}").to_lowercase();
-        let kind = if torrent && num(&v["hdMainFile"]) > 0 { Videos } else { Filter::kind(raw) };
+        let kind = if torrent && num(&v["hdMainFile"]) > 0 {
+            Videos
+        } else if ytdlp {
+            let detected = Filter::kind(raw);
+            if detected == Other { Videos } else { detected }
+        } else {
+            Filter::kind(raw)
+        };
         let bar = match state {
             Finished | Seeding | Failed => Bar::None,
             Downloading if v["status"] == "waiting" => Bar::Searching,
+            Downloading if ytdlp && (total == 0 || phase.is_some()) => Bar::Searching,
             _ if choice => Bar::None,
             _ if torrent => Bar::Map(v["hdMap"].as_str().unwrap_or_default().to_owned()),
+            _ if ytdlp => Bar::Segments(vec![]),
             _ => Bar::Segments(v["hdSegments"].as_array().into_iter().flatten().filter_map(|s| {
                 Some((s[0].as_u64()?, s[1].as_u64()?, s[2].as_u64()?, s[3].as_bool()?))
             }).collect()),
@@ -154,7 +169,7 @@ impl Row {
             position, limit: num(&v["hdDownloadLimit"]),
             gid, name: name.into(), raw: raw.into(), folder, deleted: false,
             file: (!torrent && !path.is_empty()).then(|| PathBuf::from(path)),
-            torrent, state, kind, total, done, speed, links: num(&v["connections"]),
+            torrent, ytdlp, phase, state, kind, total, done, speed, links: num(&v["connections"]),
             up: num(&v["uploadSpeed"]), seen: num(&v["hdSeenPeers"]),
             source: if torrent { v["infoHash"].as_str().unwrap_or_default() } else { uri }.into(),
             sha256: v["hdSha256"].as_str().map(str::to_owned),
@@ -191,7 +206,9 @@ impl Row {
                 if !self.folder.is_empty() { parts.push(leaf(&self.folder).to_string()); }
                 return parts.join(" · ");
             }
-            _ if self.bar == Bar::Searching => return "Looking for peers…".into(),
+            Downloading if self.phase.is_some() => return self.phase.clone().unwrap_or_default(),
+            _ if self.bar == Bar::Searching && !self.ytdlp => return "Looking for peers…".into(),
+            _ if self.bar == Bar::Searching && self.ytdlp => return "Starting yt-dlp…".into(),
             _ if self.choice => return "Choose files".into(),
             _ => {}
         }
@@ -212,15 +229,17 @@ impl Row {
                     _ => format!("{} h {} min left", t / 3600, t / 60 % 60),
                 });
             }
-            let unit = if self.torrent { "peer" } else { "connection" };
-            parts.push(format!("{} {unit}{}", self.links, if self.links == 1 { "" } else { "s" }));
+            if !self.ytdlp {
+                let unit = if self.torrent { "peer" } else { "connection" };
+                parts.push(format!("{} {unit}{}", self.links, if self.links == 1 { "" } else { "s" }));
+            }
         }
         parts.join(" · ")
     }
 
     pub fn toggle(&self) -> Option<(&'static str, &'static str)> {
         match self.state {
-            Downloading if self.bar != Bar::Searching => Some(("Pause", "aria2.pause")),
+            Downloading if self.bar != Bar::Searching || self.ytdlp => Some(("Pause", "aria2.pause")),
             Seeding => Some(("Stop sharing", "aria2.pause")),
             Paused => Some(("Resume", "aria2.unpause")),
             Failed if !self.choice => Some(("Retry", "aria2.unpause")),
@@ -257,6 +276,9 @@ pub struct Snapshot {
     pub notify_finished: bool,
     pub torrents_only: bool,
     pub show_tray: bool,
+    pub ytdlp_available: bool,
+    pub ytdlp_ffmpeg: bool,
+    pub ytdlp_path: Option<String>,
 }
 
 impl Snapshot {
@@ -280,6 +302,9 @@ impl Snapshot {
             notify_finished: v["options"]["hd-notify-finished"] != "false",
             torrents_only: v["options"]["hd-notify-torrents-only"] == "true",
             show_tray: v["options"]["hd-show-tray"] == "true",
+            ytdlp_available: v["ytdlp"]["available"] == true,
+            ytdlp_ffmpeg: v["ytdlp"]["ffmpeg"] == true,
+            ytdlp_path: v["ytdlp"]["path"].as_str().map(str::to_owned),
             down: num(&v["stat"]["downloadSpeed"]), up: num(&v["stat"]["uploadSpeed"]), disk,
         })
     }
@@ -430,5 +455,37 @@ mod tests {
         assert_eq!(s.visible(Downloading, "", Sort::Progress), vec![2, 1]);
         assert_eq!(s.visible(Downloading, "", Sort::Speed), vec![1, 2]);
         assert_eq!(s.visible(Downloading, "", Sort::Size), vec![1, 2]);
+    }
+
+    #[test]
+    fn ytdlp_rows_track_phase_and_allow_pause_while_starting() {
+        let s = Snapshot::parse(&json!({
+            "ytdlp": { "available": true, "path": "C:\\bin\\yt-dlp.exe", "ffmpeg": true },
+            "downloads": [
+                {
+                    "gid": "7974000000000001", "status": "active", "hdKind": "ytdlp",
+                    "hdTitle": "Demo Video", "totalLength": "0", "completedLength": "0",
+                    "downloadSpeed": "0", "connections": "0", "dir": "C:\\Videos"
+                },
+                {
+                    "gid": "7974000000000002", "status": "active", "hdKind": "ytdlp",
+                    "hdTitle": "Merging Clip", "hdPhase": "Merging formats…",
+                    "totalLength": "1000", "completedLength": "1000", "downloadSpeed": "0",
+                    "dir": "C:\\Videos"
+                }
+            ]
+        })).unwrap();
+        assert!(s.ytdlp_available && s.ytdlp_ffmpeg);
+        assert_eq!(s.ytdlp_path.as_deref(), Some(r"C:\bin\yt-dlp.exe"));
+        let r0 = &s.rows[0];
+        assert!(r0.ytdlp);
+        assert_eq!(r0.kind, Videos);
+        assert_eq!(r0.bar, Bar::Searching);
+        assert_eq!(r0.caption(), "Starting yt-dlp…");
+        assert_eq!(r0.toggle(), Some(("Pause", "aria2.pause")));
+        assert_eq!(r0.remove(), "aria2.remove");
+        let r1 = &s.rows[1];
+        assert_eq!(r1.caption(), "Merging formats…");
+        assert_eq!(r1.bar, Bar::Searching);
     }
 }

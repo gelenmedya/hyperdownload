@@ -72,11 +72,19 @@ pub struct Job {
     pub files: Option<Vec<usize>>,
     pub existing: bool,
     pub options: Value,
+    pub ytdlp: Option<Value>,
 }
 
 impl Job {
     pub fn send(self, client: &Client) -> Result<(), String> {
-        if self.existing {
+        if let Some(mut ytdlp_opts) = self.ytdlp {
+            if let (Some(dst), Some(src)) = (ytdlp_opts.as_object_mut(), self.options.as_object()) {
+                for (k, v) in src {
+                    dst.insert(k.clone(), v.clone());
+                }
+            }
+            client.rpc("hd.addYtdlp", vec![json!(self.line.source), ytdlp_opts])?;
+        } else if self.existing {
             client.rpc("hd.choose", vec![json!(self.gid), json!(self.files), json!(owner())])?;
         } else if let Some(gid) = self.gid {
             client.rpc("hd.acceptPreview", vec![json!(gid), json!(self.files), self.options])?;

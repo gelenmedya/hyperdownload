@@ -118,10 +118,20 @@ impl Client {
     }
 
     pub fn rpc(&self, method: &str, args: Vec<Value>) -> Result<Value, String> {
+        self.rpc_with(&self.agent, method, args)
+    }
+
+    pub fn rpc_timeout(&self, method: &str, args: Vec<Value>, timeout: Duration) -> Result<Value, String> {
+        let agent: ureq::Agent = ureq::Agent::config_builder().proxy(None).max_redirects(0)
+            .timeout_global(Some(timeout)).build().into();
+        self.rpc_with(&agent, method, args)
+    }
+
+    fn rpc_with(&self, agent: &ureq::Agent, method: &str, args: Vec<Value>) -> Result<Value, String> {
         let mut params = vec![json!(format!("token:{}", self.endpoint.token))];
         params.extend(args);
         let request = json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params});
-        let body = self.agent.post(&format!("http://127.0.0.1:{}/jsonrpc", self.endpoint.port))
+        let body = agent.post(&format!("http://127.0.0.1:{}/jsonrpc", self.endpoint.port))
             .header("Content-Type", "application/json").send(request.to_string())
             .map_err(|e| format!("Could not reach the engine. {e}"))?
             .into_body().with_config().limit(64 * 1024 * 1024).read_to_string().map_err(|e| e.to_string())?;

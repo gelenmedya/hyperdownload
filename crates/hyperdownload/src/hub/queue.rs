@@ -104,6 +104,7 @@ impl Hub {
         queue.waiting.retain(|&gid| match named(gid) {
             Named::Http(g) => self.http(g).is_some(),
             Named::Torrent(id) => self.torrent.handle(id).is_ok_and(|h| hashes.get(&gid) == Some(&h.info_hash().as_string())),
+            Named::Ytdlp(id) => self.ytdlp(id).is_some(),
             Named::Adding(_) => false,
         });
         self.torrent.session.with_torrents(|it| {
@@ -198,6 +199,7 @@ impl Hub {
             Named::Http(g) => self.http(g).map(|d| d.limit()),
             Named::Torrent(id) => self.torrent.handle(id).ok()
                 .and_then(|h| h.shared().ratelimits.get_download_bps()).map(|r| r.get()),
+            Named::Ytdlp(id) => self.ytdlp(id).map(|j| j.limit()),
             Named::Adding(key) => self.queue.lock().unwrap().pending.get(&key).and_then(|a| a.limit),
         }.unwrap_or(0)
     }
@@ -215,6 +217,10 @@ impl Hub {
                 if rate == 0 { q.limits.remove(&hash); } else { q.limits.insert(hash, rate); }
                 q.dirty = true;
                 q.save(&self.data);
+            }
+            Named::Ytdlp(id) => {
+                self.ytdlp(id).ok_or("No such download.")?.set_limit(rate);
+                self.save();
             }
             Named::Adding(key) => {
                 let mut q = self.queue.lock().unwrap();
@@ -253,6 +259,11 @@ impl Hub {
             if matches!(j.download.phase(), Phase::Starting | Phase::Running) {
                 active += 1;
                 http += demand(j.download.limit());
+            }
+        }
+        for j in self.ytdlp.lock().unwrap().iter() {
+            if j.is_active() {
+                active += 1;
             }
         }
         let (active_torrents, mut torrents, initializing) = self.torrent.session.with_torrents(|it| {
@@ -303,6 +314,12 @@ impl Hub {
                     #[cfg(windows)]
                     self.notices.resumed(gid);
                     torrents += demand(self.limit(gid));
+                }
+                Named::Ytdlp(id) => {
+                    let Some(job) = self.ytdlp(id) else { continue };
+                    self.start_ytdlp(&job);
+                    #[cfg(windows)]
+                    self.notices.resumed(gid);
                 }
                 Named::Adding(_) => continue,
             }

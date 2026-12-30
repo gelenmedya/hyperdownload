@@ -27,6 +27,10 @@ fn validate(key: &str, value: &str) -> std::result::Result<(), &'static str> {
             Err("Enter a number of 0 or more."),
         "hd-subtitle-language" if !(2..=3).contains(&value.len()) || !value.bytes().all(|b| b.is_ascii_alphabetic()) =>
             Err("Use a two or three letter language code, such as tr or en."),
+        "hd-ytdlp-path" if !value.is_empty() && !std::path::Path::new(value).is_absolute() =>
+            Err("Enter a full path to yt-dlp, or leave blank for automatic."),
+        "hd-ytdlp-cookies" if !matches!(value.to_ascii_lowercase().as_str(), "" | "chrome" | "edge" | "firefox" | "brave") =>
+            Err("Use chrome, edge, firefox, brave, or leave blank."),
         _ => Ok(()),
     }
 }
