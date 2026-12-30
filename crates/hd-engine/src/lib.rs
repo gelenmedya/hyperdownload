@@ -11,8 +11,11 @@ pub mod pieces;
 mod job;
 mod limit;
 mod net;
+mod proxy;
 
 pub use limit::Limit;
+pub use net::test_proxy;
+pub use proxy::{ProxyConfig, ProxyMode, check as check_proxy, proxy, set_proxy, split_credentials};
 pub use job::{Download, Phase, Segment, Status, part_of, state_of};
 
 use std::path::PathBuf;

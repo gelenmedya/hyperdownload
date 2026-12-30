@@ -588,7 +588,7 @@ fn write_at(f: &File, buf: &[u8], at: u64) -> std::io::Result<()> {
 /// Normalized `(scheme, host, non_default_port)` tuple for cookie scope comparisons.
 /// Default ports (`:80` for `http`, `:443` for `https`) normalize to `None` so an
 /// `http://host/a` -> `https://host/b` upgrade keeps matching.
-fn url_scope(url: &str) -> Option<(String, String, Option<u16>)> {
+pub(crate) fn url_scope(url: &str) -> Option<(String, String, Option<u16>)> {
     let (scheme, rest) = url.trim().split_once("://")?;
     let scheme = scheme.to_ascii_lowercase();
     let default_port = match scheme.as_str() {
@@ -619,7 +619,7 @@ fn url_scope(url: &str) -> Option<(String, String, Option<u16>)> {
 /// Returns whether a cookie obtained from `from_url` may be sent to `to_url`.
 /// Allows same host and port with the same scheme or an `http` -> `https` upgrade;
 /// rejects `https` -> `http` downgrades, different hosts, and different ports.
-fn cookie_allowed(from_url: &str, to_url: &str) -> bool {
+pub(crate) fn cookie_allowed(from_url: &str, to_url: &str) -> bool {
     let (Some((s1, h1, p1)), Some((s2, h2, p2))) = (url_scope(from_url), url_scope(to_url)) else {
         return false;
     };

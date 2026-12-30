@@ -28,6 +28,7 @@ mod win {
 mod options;
 mod player_routes;
 mod players;
+mod proxy;
 mod register;
 mod rpc;
 
