@@ -95,6 +95,7 @@ const METHODS: &[&str] = &[
     "hd.peers",
     "hd.trackers",
     "hd.setFilePriorities",
+    "hd.setSequential",
     "hd.choices",
     "hd.claimChoice",
     "hd.previewStatus",
@@ -368,6 +369,12 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             Ok(json!("OK"))
         }
         // ---- HyperDownload's own
+        "hd.setSequential" => {
+            let Named::Torrent(id) = hub::named(hub.canonical(param_gid(params, 0)?)) else { return Err(bad("Only a torrent has pieces to put in order.")) };
+            let on = params.get(1).and_then(Value::as_bool).ok_or_else(|| bad("Expected true or false."))?;
+            hub.torrent.set_sequential(id, on).map_err(|e| bad(e.to_string()))?;
+            Ok(json!({ "sequential": on }))
+        }
         "hd.setFilePriorities" => {
             // [[file, priority], …]: files count from 1; 0 is not downloaded, 1 normal, 2 before the others
             let pairs = params.get(1).and_then(Value::as_array).ok_or_else(|| bad("Expected a list of [file, priority]."))?;
@@ -712,6 +719,7 @@ fn torrent_status(hub: &Hub, t: &TorrentView, map: bool) -> Value {
     let mut row = torrent_row(t, seeding, limits, have.as_deref());
     row["uploadLength"] = json!(hub.seeding.uploaded(&t.info_hash, t.uploaded).to_string());
     row["hdDownloadLimit"] = json!(hub.limit(TORRENT | t.id as u64));
+    row["hdSequential"] = json!(hub.torrent.is_sequential(&t.info_hash));
     row
 }
 

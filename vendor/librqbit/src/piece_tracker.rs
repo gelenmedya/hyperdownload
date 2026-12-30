@@ -78,6 +78,8 @@ where
 /// - State transitions maintain invariants
 pub struct PieceTracker {
     chunks: ChunkTracker,
+    /// hyperdownload patch: nothing is picked far ahead of the first missing pieces.
+    pub(crate) sequential: bool,
     inflight: HashMap<ValidPieceIndex, InflightPiece>,
 }
 
@@ -88,6 +90,7 @@ impl PieceTracker {
     pub fn new(chunks: ChunkTracker) -> Self {
         Self {
             chunks,
+            sequential: false,
             inflight: HashMap::new(),
         }
     }
@@ -144,15 +147,18 @@ impl PieceTracker {
 
         // Then check naturally ordered queued pieces
         // Note: iter_queued_pieces only returns pieces in queue_pieces (not in-flight)
-        let queued: Vec<_> = self
-            .chunks
-            .iter_queued_pieces(req.file_priorities, req.file_infos)
-            .collect();
-
-        for piece in queued {
-            if (req.peer_has_piece)(piece) {
-                return self.reserve_piece(piece, req.peer);
-            }
+        // (hyperdownload patch: only as far as the first one the peer has, not a list of them all for every request)
+        let next = if self.sequential {
+            self.chunks
+                .iter_next_queued_pieces(req.file_priorities, req.file_infos)
+                .find(|piece| (req.peer_has_piece)(*piece))
+        } else {
+            self.chunks
+                .iter_queued_pieces(req.file_priorities, req.file_infos)
+                .find(|piece| (req.peer_has_piece)(*piece))
+        };
+        if let Some(piece) = next {
+            return self.reserve_piece(piece, req.peer);
         }
 
         // 3. Try steal with 3x threshold (moderately slow peer)

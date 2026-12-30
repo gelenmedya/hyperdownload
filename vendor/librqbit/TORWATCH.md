@@ -28,3 +28,6 @@ already; storage/filesystem/ (fs.rs, opened_file.rs) reopens the file, and opens
 
 hyperdownload patch (file priorities): `ManagedTorrent::set_first_files` puts files before the others in the order pieces are
 picked (`first_files` in the shared state, `file_order` in torrent_state/live/mod.rs). The selection does not change.
+
+hyperdownload patch (sequential): `ManagedTorrent::set_sequential` limits picking to the next missing pieces
+(`iter_next_queued_pieces` in chunk_tracker.rs). Picking no longer lists every queued piece for each request (piece_tracker.rs).
