@@ -184,6 +184,8 @@ pub struct ManagedTorrentShared {
     pub info_hash: Id20,
     pub(crate) spawner: BlockingSpawner,
     pub trackers: HashSet<url::Url>,
+    /// hyperdownload patch: the files to get before the others, through pause and resume.
+    pub(crate) first_files: RwLock<HashSet<usize>>,
     pub peer_id: Id20,
     pub span: tracing::Span,
     pub(crate) options: ManagedTorrentOptions,
@@ -303,6 +305,21 @@ impl ManagedTorrent {
             }
             ManagedTorrentState::Paused(p) => p.set_selected_pieces(selected),
             _ => bail!("torrent is neither live nor paused"),
+        }
+    }
+
+    /// hyperdownload patch: these files are fetched before the others. What is selected does not change.
+    pub fn set_first_files(&self, files: HashSet<usize>) {
+        // (the lock a torrent goes live under: it takes either the new order or the call below)
+        let g = self.locked.write();
+        *self.shared.first_files.write() = files;
+        let live = match &g.state {
+            ManagedTorrentState::Live(l) => Some(l.clone()),
+            _ => None,
+        };
+        drop(g);
+        if let Some(live) = live {
+            live.reorder_files();
         }
     }
 
