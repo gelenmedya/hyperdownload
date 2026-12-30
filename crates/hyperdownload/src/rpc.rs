@@ -103,6 +103,9 @@ const METHODS: &[&str] = &[
     "hd.choose",
     "hd.streamUrl",
     "hd.setUrl",
+    "hd.getProxy",
+    "hd.setProxy",
+    "hd.testProxy",
 ];
 
 fn param_gid(params: &[Value], i: usize) -> Result<u64, Fail> {
@@ -466,6 +469,25 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             } else {
                 Err(bad("pause or stop the download before changing its URL"))
             }
+        }
+        "hd.getProxy" => Ok(crate::proxy::to_show(&hub.options.proxy())),
+        "hd.setProxy" => {
+            let cfg = crate::proxy::from_params(params.first().unwrap_or(&Value::Null), &hub.options.proxy()).map_err(bad)?;
+            hub.options.set_proxy(&hub.data, &cfg).map_err(bad)?;
+            hd_engine::set_proxy(cfg);
+            Ok(json!("OK"))
+        }
+        // (the settings in the call, before they are saved; without any, the ones in use)
+        "hd.testProxy" => {
+            let asked = params.first().unwrap_or(&empty);
+            let now = hub.options.proxy();
+            let cfg = if asked.get("mode").is_some() { crate::proxy::from_params(asked, &now).map_err(bad)? } else { now };
+            let url = opt_str(asked, "testUrl").unwrap_or_else(|| "https://example.com/".into());
+            let tried = tokio::task::spawn_blocking(move || hd_engine::test_proxy(&cfg, &url)).await.map_err(|e| bad(e.to_string()))?;
+            Ok(match tried {
+                Ok((status, ms, through)) => json!({ "ok": true, "status": status, "elapsedMs": ms, "effectiveProxy": through }),
+                Err(e) => json!({ "ok": false, "error": e }),
+            })
         }
         _ => Err((1, format!("No such method: {method}"))),
     }
