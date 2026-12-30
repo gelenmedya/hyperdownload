@@ -111,6 +111,7 @@ struct Book {
 
 struct Shared {
     global: std::sync::OnceLock<crate::Limit>,
+    on_place: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
     limit: crate::Limit,
     req: Request,
     book: Mutex<Book>,
@@ -128,6 +129,7 @@ impl Shared {
     fn new(req: Request) -> Shared {
         Shared {
             global: Default::default(),
+            on_place: Default::default(),
             limit: crate::Limit::new(0),
             book: Mutex::new(Book::new(req.url.clone(), req.cookie.clone(), req.referer.clone())),
             req,
@@ -336,6 +338,12 @@ impl Download {
     /// Attach the shared budget before the first resume. Later changes use the same handle.
     pub fn share_limit(&self, global: crate::Limit) {
         let _ = self.shared.global.set(global);
+    }
+
+    /// Called on the download's own thread each time it has its file: `own_target` says which. Whoever keeps a list writes it down
+    /// then, or the file is nobody's when the program is ended a moment later.
+    pub fn on_place(&self, tell: impl Fn() + Send + Sync + 'static) {
+        let _ = self.shared.on_place.set(Box::new(tell));
     }
 
     pub fn set_limit(&self, rate: u32) { self.shared.limit.set(rate); }
@@ -1019,6 +1027,7 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
         b.phase = Phase::Running;
         shared.changed.notify_all();
     }
+    if let Some(tell) = shared.on_place.get() { tell(); }
 
     // ---- no ranges: the first answer is the download, in one stream
     if !probe.ranges {

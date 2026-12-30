@@ -158,7 +158,7 @@ fn serve(args: &[String]) {
         let saver = hub.clone();
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                let _ = tokio::time::timeout(Duration::from_secs(5), saver.placed.notified()).await;
                 saver.save();
                 // (removed by a program that took this one for dead: it was only busy)
                 if !saver.data.join("rpc.json").exists() {
