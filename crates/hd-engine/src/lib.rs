@@ -13,7 +13,7 @@ mod limit;
 mod net;
 
 pub use limit::Limit;
-pub use job::{Download, Phase, Segment, Status, part_of, state_of};
+pub use job::{Download, Phase, Segment, Status, part_of, same_link, state_of};
 
 use std::path::PathBuf;
 

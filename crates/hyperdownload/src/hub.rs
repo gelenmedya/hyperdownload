@@ -49,6 +49,8 @@ pub struct HttpJob {
     pub added: Option<u64>,
     pub download: Download,
     pub dir: PathBuf,
+    /// The link as it was asked for: the download's own address is where that led to.
+    link: String,
 }
 
 /// A line of `jobs.json`.
@@ -64,6 +66,8 @@ struct Listed {
     limit: u32,
     gid: u64,
     url: String,
+    #[serde(default)]
+    link: String,
     dir: PathBuf,
     /// The finished file, or the file it will be.
     target: Option<PathBuf>,
@@ -110,6 +114,7 @@ pub struct EndedJob {
     limit: u32,
     pub gid: u64,
     pub url: String,
+    link: String,
     pub dir: PathBuf,
     pub target: Option<PathBuf>,
     pub phase: Phase,
@@ -159,28 +164,31 @@ impl Hub {
         let mut top = 0;
         for l in list {
             top = top.max(l.gid);
+            // (a list from before the link was kept)
+            let link = if l.link.is_empty() { l.url.clone() } else { l.link };
             let resumable = l.target.as_deref().map(state_of).filter(|s| s.exists());
             match (l.status.as_str(), resumable) {
                 ("paused", None) if l.target.is_none() => {
                     let download = Download::paused(Request { url: l.url, dir: l.dir.clone(), name: l.name, sha256: l.sha256, connections: self.options.connections(), ..Default::default() });
                     download.set_limit(l.limit);
                     download.share_limit(self.bandwidth.clone());
-                    self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download, dir: l.dir });
+                    self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download, dir: l.dir, link });
                 }
                 ("paused" | "active", Some(state)) => {
                     if let Ok(d) = Download::paused_from(&state, Request { dir: l.dir.clone(), name: l.name, sha256: l.sha256, connections: self.options.connections(), ..Default::default() }) {
                         d.set_limit(l.limit);
                         d.share_limit(self.bandwidth.clone());
-                        self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download: d, dir: l.dir });
+                        self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download: d, dir: l.dir, link });
                     }
                 }
                 ("complete", _) => self.ended.lock().unwrap().push(EndedJob { name: l.name, sha256: l.sha256, limit: l.limit,
-                    gid: l.gid, url: l.url, dir: l.dir, target: l.target.clone(), phase: Phase::Done(l.target.unwrap_or_default()) }),
+                    gid: l.gid, url: l.url, link, dir: l.dir, target: l.target.clone(), phase: Phase::Done(l.target.unwrap_or_default()) }),
                 ("removed", _) => {}
                 _ => self.ended.lock().unwrap().push(EndedJob {
                     name: l.name, sha256: l.sha256, limit: l.limit,
                     gid: l.gid,
                     url: l.url,
+                    link,
                     dir: l.dir,
                     target: l.target,
                     phase: Phase::Failed(l.error.unwrap_or_else(|| "the download was not finished".into())),
@@ -203,7 +211,7 @@ impl Hub {
             };
             list.push(Listed {
                 name: j.download.requested_name().map(str::to_owned), sha256: j.download.expected_sha256().map(str::to_owned),
-                limit: j.download.limit(), gid: j.gid, url: j.download.url(), dir: j.dir.clone(), target: j.download.target(), status: status.into(), error
+                limit: j.download.limit(), gid: j.gid, url: j.download.url(), link: j.link.clone(), dir: j.dir.clone(), target: j.download.target(), status: status.into(), error
             });
         }
         for e in self.ended.lock().unwrap().iter() {
@@ -213,7 +221,7 @@ impl Hub {
                 _ => ("removed", None),
             };
             list.push(Listed { name: e.name.clone(), sha256: e.sha256.clone(), limit: e.limit,
-                gid: e.gid, url: e.url.clone(), dir: e.dir.clone(), target: e.target.clone(), status: status.into(), error });
+                gid: e.gid, url: e.url.clone(), link: e.link.clone(), dir: e.dir.clone(), target: e.target.clone(), status: status.into(), error });
         }
         if let Ok(bytes) = serde_json::to_vec_pretty(&list) {
             // The timer asks every five seconds, also while nothing is being downloaded: the same list was written over the file
@@ -229,14 +237,41 @@ impl Hub {
         }
     }
 
+    /// The unfinished download that `req` asks for once more: the same link, into the same folder, under the same name. One that
+    /// failed in an earlier run becomes a download again.
+    fn asked_before(&self, req: &Request) -> Option<(u64, Download)> {
+        let same = |link: &str, dir: &Path, name: Option<&str>, sha256: Option<&str>| {
+            hd_engine::same_link(link, &req.url) && same_folder(dir, &req.dir) && name == req.name.as_deref()
+                && (req.sha256.is_none() || sha256 == req.sha256.as_deref())
+        };
+        let listed = self.http.lock().unwrap().iter()
+            .find(|j| same(&j.link, &j.dir, j.download.requested_name(), j.download.expected_sha256())
+                && !matches!(j.download.phase(), Phase::Done(_) | Phase::Cancelled))
+            .map(|j| (j.gid, j.download.clone()));
+        if listed.is_some() {
+            return listed;
+        }
+        let failed = self.ended.lock().unwrap().iter()
+            .find(|e| matches!(e.phase, Phase::Failed(_)) && same(&e.link, &e.dir, e.name.as_deref(), e.sha256.as_deref())).map(|e| e.gid)?;
+        self.retry_http(failed).map(|d| (failed, d))
+    }
+
+    /// Adds a download, or goes on with the one that is there: a link clicked twice was fetched twice, side by side.
     pub fn add_http(&self, req: Request, paused: bool, force: bool, rate: u32, from_sheet: bool) -> u64 {
+        if let Some((gid, download)) = self.asked_before(&req) {
+            download.ask_again(&req);
+            if !paused && download.can_resume() { self.enqueue(gid, force); }
+            self.save();
+            return gid;
+        }
+        let link = req.url.clone();
         let gid = self.next.fetch_add(1, Ordering::SeqCst);
         let dir = req.dir.clone();
         let added = Some(hd_torrent::history::now_unix());
         let download = Download::paused(req);
         download.share_limit(self.bandwidth.clone());
         download.set_limit(rate);
-        self.http.lock().unwrap().push(HttpJob { gid, added, download, dir });
+        self.http.lock().unwrap().push(HttpJob { gid, added, download, dir, link });
         self.note_start(gid, from_sheet);
         if !paused { self.enqueue(gid, force); }
         self.save();
@@ -270,7 +305,7 @@ impl Hub {
         let mut ended = self.ended.lock().unwrap();
         let index = ended.iter().position(|e| e.gid == gid)?;
         ended.remove(index);
-        http.push(HttpJob { gid, added: None, download: download.clone(), dir: failed.dir });
+        http.push(HttpJob { gid, added: None, download: download.clone(), dir: failed.dir, link: failed.link });
         self.note_start(gid, true);
         Some(download)
     }
@@ -318,8 +353,12 @@ impl Hub {
             let _ = self.retry_http(gid);
         }
         let ok = {
-            let list = self.http.lock().unwrap();
-            list.iter().find(|j| j.gid == gid).is_some_and(|j| j.download.replace_url(url))
+            let mut list = self.http.lock().unwrap();
+            list.iter_mut().find(|j| j.gid == gid).is_some_and(|j| {
+                let ok = j.download.replace_url(url.clone());
+                if ok { j.link = url; }
+                ok
+            })
         };
         if ok {
             self.save();
@@ -336,6 +375,12 @@ pub fn default_data_dir() -> PathBuf {
 /// The user's Downloads folder.
 pub fn default_downloads() -> PathBuf {
     std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join("Downloads")
+}
+
+/// Windows' names are the same in capitals, and written with either slash.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let plain = |p: &Path| p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    plain(a) == plain(b)
 }
 
 pub fn ensure_dir(p: &Path) -> std::io::Result<()> {
