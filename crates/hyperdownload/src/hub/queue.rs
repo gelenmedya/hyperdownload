@@ -120,6 +120,11 @@ impl Hub {
         tokio::spawn(async move {
             loop {
                 {
+                    #[cfg(windows)]
+                    {
+                        let (minute, day) = crate::options::local_time();
+                        if let Err(e) = hub.options.follow_schedule(&hub.data, minute, day) { eprintln!("options.json: {e}"); }
+                    }
                     let _guard = hub.admission.lock().await;
                     hub.advance().await;
                 }
