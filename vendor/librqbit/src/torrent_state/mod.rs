@@ -184,6 +184,10 @@ pub struct ManagedTorrentShared {
     pub info_hash: Id20,
     pub(crate) spawner: BlockingSpawner,
     pub trackers: HashSet<url::Url>,
+    /// hyperdownload patch: the files to get before the others, through pause and resume.
+    pub(crate) first_files: RwLock<HashSet<usize>>,
+    /// hyperdownload patch: the pieces come in order, whatever the peers have.
+    pub(crate) sequential: std::sync::atomic::AtomicBool,
     pub peer_id: Id20,
     pub span: tracing::Span,
     pub(crate) options: ManagedTorrentOptions,
@@ -303,6 +307,30 @@ impl ManagedTorrent {
             }
             ManagedTorrentState::Paused(p) => p.set_selected_pieces(selected),
             _ => bail!("torrent is neither live nor paused"),
+        }
+    }
+
+    /// hyperdownload patch: these files are fetched before the others. What is selected does not change.
+    pub fn set_first_files(&self, files: HashSet<usize>) {
+        self.change_order(|shared| *shared.first_files.write() = files);
+    }
+
+    /// hyperdownload patch: pieces far ahead of the first missing ones are left alone, even if a peer has nothing else.
+    pub fn set_sequential(&self, on: bool) {
+        self.change_order(|shared| shared.sequential.store(on, std::sync::atomic::Ordering::Relaxed));
+    }
+
+    fn change_order(&self, change: impl FnOnce(&ManagedTorrentShared)) {
+        // (the lock a torrent goes live under: it takes either the new order or the call below)
+        let g = self.locked.write();
+        change(&self.shared);
+        let live = match &g.state {
+            ManagedTorrentState::Live(l) => Some(l.clone()),
+            _ => None,
+        };
+        drop(g);
+        if let Some(live) = live {
+            live.take_order();
         }
     }
 

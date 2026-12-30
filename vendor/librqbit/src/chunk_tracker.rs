@@ -248,6 +248,34 @@ impl ChunkTracker {
             .filter_map(|id| self.lengths.validate_piece_index(id))
     }
 
+    /// hyperdownload patch: the queued ones among the next missing pieces, in the same order. (`iter_queued_pieces` goes in order too,
+    /// but a peer that has only later pieces is given those.)
+    pub(crate) fn iter_next_queued_pieces<'a>(
+        &'a self,
+        file_priorities: &'a FilePriorities,
+        file_infos: &'a FileInfos,
+    ) -> impl Iterator<Item = ValidPieceIndex> + 'a {
+        // at least this many pieces, so that several peers have something to do
+        const PIECES: usize = 4;
+        const BYTES: u64 = 16 * 1024 * 1024;
+        let (mut pieces, mut bytes) = (0usize, 0u64);
+        file_priorities
+            .iter()
+            .filter_map(|p| Some((*p, file_infos.get(*p)?)))
+            .filter(|(id, f)| self.per_file_bytes[*id] != f.len)
+            .flat_map(|(_id, f)| f.iter_piece_priorities())
+            .filter(|id| self.selected[*id] && !self.have.as_slice()[*id])
+            .take_while(move |_| {
+                let within = pieces < PIECES || bytes < BYTES;
+                pieces += 1;
+                bytes += self.lengths.default_piece_length() as u64;
+                within
+            })
+            .filter(|id| self.queue_pieces[*id])
+            .filter_map(|id| id.try_into().ok())
+            .filter_map(|id| self.lengths.validate_piece_index(id))
+    }
+
     pub(crate) fn is_piece_have(&self, id: ValidPieceIndex) -> bool {
         self.have.as_slice()[id.get() as usize]
     }

@@ -121,6 +121,13 @@ fn make_piece_bitfield(lengths: &Lengths) -> BF {
     BF::from_boxed_slice(vec![0; lengths.piece_bitfield_bytes()].into_boxed_slice())
 }
 
+/// The order files are downloaded in: `first` before the others, each by filename, cause many torrents have random sort order.
+fn file_order(file_infos: &crate::type_aliases::FileInfos, first: &HashSet<usize>) -> FilePriorities {
+    let mut pri = (0..file_infos.len()).collect::<Vec<usize>>();
+    pri.sort_unstable_by_key(|id| (!first.contains(id), file_infos.get(*id).map(|fi| fi.relative_filename.as_path())));
+    pri
+}
+
 pub(crate) struct TorrentStateLocked {
     // Coordinates piece state: what chunks we have, need, and what pieces are in-flight.
     // If this is None, the torrent was paused, and this live state is useless, and needs to be dropped.
@@ -242,18 +249,10 @@ impl TorrentStateLive {
         let lengths = *paused.chunk_tracker.get_lengths();
 
         // TODO: make it configurable
-        let file_priorities = {
-            let mut pri = (0..paused.metadata.file_infos.len()).collect::<Vec<usize>>();
-            // sort by filename, cause many torrents have random sort order.
-            pri.sort_unstable_by_key(|id| {
-                paused
-                    .metadata
-                    .file_infos
-                    .get(*id)
-                    .map(|fi| fi.relative_filename.as_path())
-            });
-            pri
-        };
+        let file_priorities = file_order(&paused.metadata.file_infos, &paused.shared.first_files.read());
+
+        let mut pieces = PieceTracker::new(paused.chunk_tracker);
+        pieces.sequential = paused.shared.sequential.load(Ordering::Relaxed);
 
         let (have_broadcast_tx, _) = tokio::sync::broadcast::channel(128);
 
@@ -272,7 +271,7 @@ impl TorrentStateLive {
                 live_outgoing_peers: Default::default(),
             },
             _locked: RwLock::new(TorrentStateLocked {
-                pieces: Some(PieceTracker::new(paused.chunk_tracker)),
+                pieces: Some(pieces),
                 file_priorities,
                 fatal_errors_tx: Some(fatal_errors_tx),
                 unflushed_bitv_bytes: 0,
@@ -805,6 +804,19 @@ impl TorrentStateLive {
         Err(res)
     }
 
+    /// hyperdownload patch: takes over the shared `first_files` and `sequential`.
+    pub(crate) fn take_order(&self) {
+        let order = file_order(&self.metadata.file_infos, &self.shared.first_files.read());
+        let mut g = self.lock_write("take_order");
+        g.file_priorities = order;
+        if let Some(pieces) = &mut g.pieces {
+            pieces.sequential = self.shared.sequential.load(Ordering::Relaxed);
+        }
+        drop(g);
+        // a peer that had nothing to give may have now
+        self.new_pieces_notify.notify_waiters();
+    }
+
     pub(crate) fn update_only_files(&self, only_files: &HashSet<usize>) -> anyhow::Result<()> {
         let hns = self
             .lock_write("update_only_files")
@@ -908,8 +920,13 @@ impl TorrentStateLive {
 
             disconnect_full_peers = !self.has_active_streams_unfinished_files(locked);
         }
+        let sequential = locked.pieces.as_ref().is_some_and(|p| p.sequential);
         // prevent deadlocks, and don't hold the state while files are opened.
         drop(g);
+        if sequential {
+            // the pieces that may be picked have moved on
+            self.new_pieces_notify.notify_waiters();
+        }
         if disconnect_full_peers {
             // There is not point being connected to peers that have all the torrent, when
             // we don't need anything from them, and they don't need anything from us.

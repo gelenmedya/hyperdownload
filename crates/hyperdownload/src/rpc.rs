@@ -94,6 +94,8 @@ const METHODS: &[&str] = &[
     "hd.state",
     "hd.peers",
     "hd.trackers",
+    "hd.setFilePriorities",
+    "hd.setSequential",
     "hd.choices",
     "hd.claimChoice",
     "hd.previewStatus",
@@ -367,6 +369,33 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             Ok(json!("OK"))
         }
         // ---- HyperDownload's own
+        "hd.setSequential" => {
+            let Named::Torrent(id) = hub::named(hub.canonical(param_gid(params, 0)?)) else { return Err(bad("Only a torrent has pieces to put in order.")) };
+            let on = params.get(1).and_then(Value::as_bool).ok_or_else(|| bad("Expected true or false."))?;
+            hub.torrent.set_sequential(id, on).map_err(|e| bad(e.to_string()))?;
+            Ok(json!({ "sequential": on }))
+        }
+        "hd.setFilePriorities" => {
+            // [[file, priority], …]: files count from 1; 0 is not downloaded, 1 normal, 2 before the others
+            let pairs = params.get(1).and_then(Value::as_array).ok_or_else(|| bad("Expected a list of [file, priority]."))?;
+            let updates = pairs.iter().map(|pair| {
+                let n = |i: usize| pair.get(i).and_then(|v| v.as_u64().or_else(|| v.as_str()?.trim().parse().ok()));
+                match (n(0), n(1)) {
+                    (Some(file @ 1..), Some(priority @ 0..=2)) => Ok((file as usize - 1, priority as u8)),
+                    _ => Err(bad("Expected a file number from 1 and a priority of 0, 1 or 2.")),
+                }
+            }).collect::<Result<Vec<_>, _>>()?;
+            let actual = hub.canonical(param_gid(params, 0)?);
+            let Named::Torrent(id) = hub::named(actual) else { return Err(bad("Only a torrent has files to choose from.")) };
+            let before = hub.torrent.view(id, false).ok_or_else(|| bad("Torrent unavailable."))?;
+            hub.torrent.set_file_priorities(id, &updates).await.map_err(|e| bad(e.to_string()))?;
+            // more files of a torrent that was done and had stopped: there is something to download again
+            if before.finished && before.state == "paused" && hub.torrent.view(id, false).is_some_and(|v| !v.finished) {
+                hub.seeding.resume(&before.info_hash);
+                hub.enqueue(actual, false);
+            }
+            Ok(json!("OK"))
+        }
         "hd.peers" | "hd.trackers" => {
             let id = match hub::named(param_gid(params, 0)?) {
                 Named::Torrent(id) => id,
@@ -690,6 +719,7 @@ fn torrent_status(hub: &Hub, t: &TorrentView, map: bool) -> Value {
     let mut row = torrent_row(t, seeding, limits, have.as_deref());
     row["uploadLength"] = json!(hub.seeding.uploaded(&t.info_hash, t.uploaded).to_string());
     row["hdDownloadLimit"] = json!(hub.limit(TORRENT | t.id as u64));
+    row["hdSequential"] = json!(hub.torrent.is_sequential(&t.info_hash));
     row
 }
 
@@ -705,7 +735,7 @@ fn torrent_row(t: &TorrentView, seeding: bool, limits: Limits, have: Option<&[bo
     let files: Vec<Value> = t
         .files
         .as_ref()
-        .map(|fs| fs.iter().map(|f| json!({ "index": (f.idx + 1).to_string(), "path": f.path, "kind": f.kind, "length": f.len.to_string(), "completedLength": f.progress.to_string(), "selected": f.included.to_string() })).collect())
+        .map(|fs| fs.iter().map(|f| json!({ "index": (f.idx + 1).to_string(), "path": f.path, "kind": f.kind, "length": f.len.to_string(), "completedLength": f.progress.to_string(), "selected": f.included.to_string(), "hdPriority": f.priority })).collect())
         .unwrap_or_default();
     let mut row = json!({
         "gid": gid_text(TORRENT | t.id as u64),
