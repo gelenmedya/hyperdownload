@@ -32,6 +32,9 @@ pub struct Downloads {
     pub seen: HashSet<String>,
     pub dragging: bool,
     pub look: Look,
+    /// The look chosen for this window, as it is in its file, and where rustyfiles' own look is read from.
+    pub own_look: serde_json::Value,
+    look_files: (PathBuf, String),
     glass: crate::glass::Glass,
     glass_watch: Option<Task<()>>,
     pub logo: Arc<Image>,
@@ -78,19 +81,7 @@ impl Downloads {
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
-                let Ok((old, dark)) = this.update_in(cx, |v, _, cx| (v.look.clone(), rf_ui::theme::dark(cx.window_appearance()))) else { break };
-                let (file, theme) = (crate::look::path(&dir), fallback.clone());
-                let next = cx.background_spawn(async move { Look::read(&file, &theme, dark, Some(&old)) }).await;
-                if this.update_in(cx, |v, window, cx| {
-                    if v.look != next {
-                        next.install(cx);
-                        v.look = next;
-                        v.follow_glass(window, cx);
-                        v.list.remeasure();
-                        window.refresh();
-                        cx.notify();
-                    }
-                }).is_err() { break; }
+                if this.update_in(cx, |v, window, cx| v.look_again(window, cx)).is_err() { break; }
             }
         }).detach();
 
@@ -99,6 +90,7 @@ impl Downloads {
             page: Page::Downloads, settings: crate::settings::Settings::new(window, cx),
             placement, wide_detail, pane: None, history: Default::default(),
             sheet: None, incoming: vec![], offer_clipboard: false, banner: None, seen: HashSet::new(), dragging: false,
+            own_look: crate::own_look::read(&places.data), look_files: (dir, fallback),
             places, client: None, look, glass: crate::glass::Glass::new(window), glass_watch: None, focus, search,
             logo: Arc::new(Image::from_bytes(ImageFormat::PNG, include_bytes!("../../../assets/hyperdownload-256.png").to_vec())),
             state: Snapshot::default(), offline: None, error: None, busy: false, revision: 0, dialog: None,
@@ -130,6 +122,31 @@ impl Downloads {
             }
         }).detach();
         view
+    }
+
+    /// Reads the look: rustyfiles, or this window's settings, may have changed it.
+    pub fn look_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (old, data) = (self.look.clone(), self.places.data.clone());
+        let dark = rf_ui::theme::dark(cx.window_appearance());
+        let (dir, theme) = self.look_files.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let (own, next) = cx.background_spawn(async move {
+                let own = crate::own_look::read(&data);
+                let next = Look::read(&crate::look::path(&dir), &own, &theme, dark, Some(&old));
+                (own, next)
+            }).await;
+            let _ = this.update_in(cx, |v, window, cx| {
+                if v.own_look != own { v.own_look = own; cx.notify(); }
+                if v.look != next {
+                    next.install(cx);
+                    v.look = next;
+                    v.follow_glass(window, cx);
+                    v.list.remeasure();
+                    window.refresh();
+                    cx.notify();
+                }
+            });
+        }).detach();
     }
 
     /// HyperGlass goes on and off with the look's material, and the window's background follows what the glass is doing.

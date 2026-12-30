@@ -14,7 +14,7 @@ use crate::view::button;
 #[derive(Clone, Copy)]
 enum SettingAction {
     Heading(I), Switch(&'static str, bool), Edit(&'static str), Folder, Limits, Player,
-    Register, Browser, Repository, Licence, TorrentLicence,
+    Register, Browser, Repository, Licence, TorrentLicence, Own(&'static str),
 }
 
 use SettingAction::*;
@@ -29,6 +29,10 @@ const ROWS: &[Row] = &[
     (Switch("hd-offer-clipboard", false), "Offer links from the clipboard", "Show a suggestion when you return to the window."),
     #[cfg(windows)]
     (Switch("hd-start-with-windows", false), "Start with Windows", "Start the engine in the background when you sign in."),
+    (Heading(I::Palette), "Appearance", ""),
+    (Own("theme"), "Theme", "Without a choice this window looks as rustyfiles does."),
+    (Own("accent"), "Accent color", ""),
+    (Own("background"), "Window background", ""),
     (Heading(I::Gauge), "Connections", ""),
     (Edit("split"), "Connections per file", "Use 1–16 connections per web download or 0 for automatic."),
     (Limits, "Speed and queue", "Set downloads at once, download and upload limits, and slow mode speeds."),
@@ -270,6 +274,9 @@ impl Downloads {
             .border(BORDER).border_color(p.border).bg(p.card);
         if matches!(action, Player) {
             return card.flex_col().child(text).child(self.player_choices(index, cx));
+        }
+        if let Own(key) = action {
+            return card.flex_col().child(text).child(self.look_choices(key, focus, cx));
         }
         let control = if let Switch(key, default) = action {
             let on = options[key].as_str().map_or(default, |v| v == "true");
