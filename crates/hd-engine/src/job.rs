@@ -112,6 +112,7 @@ struct Book {
 struct Shared {
     global: std::sync::OnceLock<crate::Limit>,
     on_place: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+    on_claim: std::sync::OnceLock<Box<dyn Fn(&Path) + Send + Sync>>,
     limit: crate::Limit,
     req: Request,
     book: Mutex<Book>,
@@ -130,6 +131,7 @@ impl Shared {
         Shared {
             global: Default::default(),
             on_place: Default::default(),
+            on_claim: Default::default(),
             limit: crate::Limit::new(0),
             book: Mutex::new(Book::new(req.url.clone(), req.cookie.clone(), req.referer.clone())),
             req,
@@ -344,6 +346,11 @@ impl Download {
     /// then, or the file is nobody's when the program is ended a moment later.
     pub fn on_place(&self, tell: impl Fn() + Send + Sync + 'static) {
         let _ = self.shared.on_place.set(Box::new(tell));
+    }
+
+    /// Calls `tell` with the file it is about to begin, before anything of it is on the disk.
+    pub fn on_claim(&self, tell: impl Fn(&Path) + Send + Sync + 'static) {
+        let _ = self.shared.on_claim.set(Box::new(tell));
     }
 
     pub fn set_limit(&self, rate: u32) { self.shared.limit.set(rate); }
@@ -910,11 +917,12 @@ fn probe_or_stop(shared: &Shared, agent: &ureq::Agent, req: Request) -> Option<R
 }
 
 /// A name in `dir` that is free, and its unfinished file, made for this download alone. (Two that started at once saw the same name
-/// free, wrote into one file, and both said they were complete.)
-fn claim(dir: &Path, name: &str) -> Result<(PathBuf, File), (PathBuf, std::io::Error)> {
+/// free, wrote into one file, and both said they were complete.) `tell` hears the name before the file is made.
+fn claim(dir: &Path, name: &str, tell: impl Fn(&Path)) -> Result<(PathBuf, File), (PathBuf, std::io::Error)> {
     let since = Instant::now();
     loop {
         let target = names::free_path(dir, name, |p| p.exists() || part_of(p).exists());
+        tell(&target);
         match OpenOptions::new().create_new(true).write(true).open(part_of(&target)) {
             // (the other one got its whole file between the look and the claim)
             Ok(file) if target.exists() => {
@@ -988,7 +996,7 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
             let target = req.dir.join(&name);
             OpenOptions::new().create(true).write(true).truncate(false).open(part_of(&target)).map_err(|e| (target.clone(), e)).map(|f| (target, f))
         }
-        false => claim(&req.dir, &name),
+        false => claim(&req.dir, &name, |target| if let Some(tell) = shared.on_claim.get() { tell(target); }),
     };
     let (target, file) = match place {
         Ok((target, file)) => (target, Arc::new(file)),
@@ -2091,7 +2099,7 @@ mod claim_tests {
         let since = Instant::now();
         let mut refused = Vec::new();
         while since.elapsed() < Duration::from_secs(1) {
-            match claim(&dir, "f.bin") {
+            match claim(&dir, "f.bin", |_| {}) {
                 Ok((target, file)) => {
                     drop(file);
                     let _ = std::fs::remove_file(part_of(&target));

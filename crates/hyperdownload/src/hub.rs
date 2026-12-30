@@ -2,6 +2,7 @@
 //! by a GID as aria2 names them (16 hex digits). The HTTP downloads are listed in `jobs.json` so that a program started again goes on
 //! with those that ran and shows the paused and the finished ones until they are cleared; the torrents keep their own session.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -102,6 +103,10 @@ pub struct Hub {
     closing: AtomicBool,
     /// A download has its file now: the list is to be written soon.
     pub placed: Arc<tokio::sync::Notify>,
+    /// The files that downloads are beginning and `jobs.json` does not name yet. Each is in `beginning/<gid>` too: the program could
+    /// be killed before the list was written, and then nobody knew whose the unfinished file was. It stayed, and the download that
+    /// started again became "f (1).bin".
+    beginning: Arc<Mutex<HashMap<u64, PathBuf>>>,
 }
 
 /// Whether the list has to be written: it differs from what the file was last written with. Pure.
@@ -136,7 +141,7 @@ impl Hub {
             notices: Default::default(),
             admission: Default::default(), queue: Mutex::new(Queue::read(&data)), bandwidth: hd_engine::Limit::new(traffic.down),
             options, token, links: Default::default(), data, downloads, torrent, seeding, http: Mutex::new(Vec::new()),
-            ended: Mutex::new(Vec::new()), next: AtomicU64::new(1), saved: Mutex::new(Vec::new()), closing: AtomicBool::new(false), placed: Default::default()
+            ended: Mutex::new(Vec::new()), next: AtomicU64::new(1), saved: Mutex::new(Vec::new()), closing: AtomicBool::new(false), placed: Default::default(), beginning: Default::default()
         };
         let going = hub.restore();
         hub.restore_queue(going);
@@ -160,12 +165,20 @@ impl Hub {
     /// that were running when the program ended: they go on.
     fn restore(&self) -> Vec<u64> {
         let mut going = Vec::new();
+        let begun = self.take_beginning();
         let Ok(bytes) = std::fs::read(self.jobs_file()) else { return going };
-        let Ok(list) = serde_json::from_slice::<Vec<Listed>>(&bytes) else {
+        let Ok(mut list) = serde_json::from_slice::<Vec<Listed>>(&bytes) else {
             // (kept aside: the next save would write an empty list over it)
             let _ = std::fs::rename(self.jobs_file(), self.data.join("jobs.json.bad"));
             return going;
         };
+        for l in list.iter_mut().filter(|l| matches!(l.status.as_str(), "paused" | "active")) {
+            // (one that has a state is known, and goes on)
+            if !l.target.as_deref().is_some_and(|t| state_of(t).exists())
+                && let Some(target) = begun.get(&l.gid).filter(|t| t.parent().is_some_and(|p| same_folder(p, &l.dir))) {
+                l.target = Some(target.clone());
+            }
+        }
         // (in a list of another build two may name one file: neither may then remove it)
         let targets: Vec<PathBuf> = list.iter().filter_map(|l| l.target.clone()).collect();
         let mut top = 0;
@@ -193,7 +206,7 @@ impl Hub {
                     match unfinished(l.target.as_deref(), req, sole) {
                         Ok(download) => {
                             download.set_limit(l.limit);
-                            self.adopt(&download);
+                            self.adopt(l.gid, &download);
                             self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download, dir: l.dir });
                             if l.status == "active" { going.push(l.gid); }
                         }
@@ -215,10 +228,30 @@ impl Hub {
     }
 
     /// What every download in the list shares.
-    fn adopt(&self, download: &Download) {
+    fn adopt(&self, gid: u64, download: &Download) {
         download.share_limit(self.bandwidth.clone());
         let placed = self.placed.clone();
         download.on_place(move || placed.notify_one());
+        let (beginning, dir) = (self.beginning.clone(), self.beginning_dir());
+        download.on_claim(move |target| {
+            // (held while it is written: `save` takes away only what the list names)
+            let mut beginning = beginning.lock().unwrap();
+            beginning.insert(gid, target.to_path_buf());
+            if let Ok(bytes) = serde_json::to_vec(target) {
+                let _ = std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(dir.join(gid_text(gid)), bytes));
+            }
+        });
+    }
+
+    fn beginning_dir(&self) -> PathBuf { self.data.join("beginning") }
+
+    /// What the last run was beginning when it ended. Taken away as it is read: a GID can come back for another download.
+    fn take_beginning(&self) -> HashMap<u64, PathBuf> {
+        let dir = self.beginning_dir();
+        let files = std::fs::read_dir(&dir).into_iter().flatten().flatten();
+        let begun = files.filter_map(|f| Some((gid_of(f.file_name().to_str()?)?, serde_json::from_slice(&std::fs::read(f.path()).ok()?).ok()?))).collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        begun
     }
 
     /// The program ends: the list keeps saying which downloads ran, and they go on when it is started again.
@@ -266,6 +299,12 @@ impl Hub {
             }
             if hd_torrent::history::write_atomic(&self.jobs_file(), &bytes).is_ok() {
                 *saved = bytes;
+                let dir = self.beginning_dir();
+                self.beginning.lock().unwrap().retain(|gid, target| {
+                    let known = list.iter().find(|l| l.gid == *gid).is_none_or(|l| l.target.as_ref() == Some(&*target));
+                    if known { let _ = std::fs::remove_file(dir.join(gid_text(*gid))); }
+                    !known
+                });
             }
         }
     }
@@ -275,7 +314,7 @@ impl Hub {
         let dir = req.dir.clone();
         let added = Some(hd_torrent::history::now_unix());
         let download = Download::paused(req);
-        self.adopt(&download);
+        self.adopt(gid, &download);
         download.set_limit(rate);
         self.http.lock().unwrap().push(HttpJob { gid, added, download, dir });
         self.note_start(gid, from_sheet);
@@ -314,7 +353,7 @@ impl Hub {
             }
             Err(_) => Download::paused(req),
         };
-        self.adopt(&download);
+        self.adopt(gid, &download);
         download.set_limit(failed.limit);
         let mut http = self.http.lock().unwrap();
         let mut ended = self.ended.lock().unwrap();
@@ -406,6 +445,12 @@ fn unfinished(target: Option<&Path>, req: Request, sole: bool) -> std::io::Resul
     }
     if sole { hd_engine::discard_left(target); }
     Ok(Download::paused(req))
+}
+
+/// Windows' names are the same in capitals, and written with either slash.
+fn same_folder(a: &Path, b: &Path) -> bool {
+    let plain = |p: &Path| p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_lowercase();
+    plain(a) == plain(b)
 }
 
 pub fn ensure_dir(p: &Path) -> std::io::Result<()> {
@@ -577,6 +622,42 @@ mod tests {
         assert!(std::fs::read(down.join("early.bin")).unwrap() == *file);
         let left: Vec<_> = std::fs::read_dir(&down).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().contains("early")).collect();
         assert_eq!(left, ["early.bin"]);
+        engine.shutdown().await;
+    }
+
+    /// Killed after its file was made and before the list named it: the file stayed, and the download became "f (1).bin".
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_download_killed_as_it_begins_keeps_its_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (data, down) = (tmp.path().to_path_buf(), tmp.path().join("down"));
+        let engine = engine(&data).await;
+        let hub = || Hub::new("t".into(), data.clone(), down.clone(), engine.clone());
+        let (at, file) = serve("\"v1\"");
+        let begun = |gid| data.join("beginning").join(gid_text(gid));
+        let first = hub();
+        let add = |hub: &Hub, name: &str, paused| hub.add_http(Request { url: format!("{at}/{name}"), dir: down.clone(), connections: 2, ..Default::default() }, paused, false, 0, false);
+        let (gid, waits) = (add(&first, "f.bin", false), add(&first, "waits.bin", true));
+        first.advance().await;
+        until("its file", || first.http(gid).unwrap().own_target().is_some()).await;
+        assert!(listed(&data)[0]["target"].is_null() && begun(gid).exists(), "the list does not name it yet");
+        first.http(gid).unwrap().pause();
+        until("stopped", || first.http(gid).unwrap().phase() == Phase::Paused).await;
+        std::fs::remove_file(state_of(&down.join("f.bin"))).unwrap();
+        first.closing.store(true, Ordering::SeqCst);
+        // (a file in another folder is not what this download was beginning)
+        let other = data.join("other.bin.hdpart");
+        std::fs::write(&other, "mine").unwrap();
+        std::fs::write(begun(waits), serde_json::to_vec(&data.join("other.bin")).unwrap()).unwrap();
+
+        let second = hub();
+        assert!(!data.join("beginning").exists());
+        second.advance().await;
+        until("all of it", || matches!(second.http(gid).unwrap().phase(), Phase::Done(_))).await;
+        second.save();
+        assert!(!begun(gid).exists(), "the list names it now");
+        assert!(std::fs::read(down.join("f.bin")).unwrap() == *file);
+        assert_eq!(std::fs::read_dir(&down).unwrap().count(), 1, "nothing beside it");
+        assert_eq!(std::fs::read(&other).unwrap(), b"mine");
         engine.shutdown().await;
     }
 
