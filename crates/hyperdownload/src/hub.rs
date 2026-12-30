@@ -159,6 +159,15 @@ impl Hub {
         let mut top = 0;
         for l in list {
             top = top.max(l.gid);
+            // (it was finished, and the program ended before the list said so: the file has its name and nothing unfinished is
+            // beside it. It was lost from the list, or shown as failed and fetched a second time)
+            if matches!(l.status.as_str(), "paused" | "active")
+                && let Some(target) = l.target.clone().filter(|t| t.is_file() && !hd_engine::part_of(t).exists()) {
+                let _ = std::fs::remove_file(state_of(&target));
+                self.ended.lock().unwrap().push(EndedJob { name: l.name, sha256: l.sha256, limit: l.limit,
+                    gid: l.gid, url: l.url, dir: l.dir, target: Some(target.clone()), phase: Phase::Done(target) });
+                continue;
+            }
             let resumable = l.target.as_deref().map(state_of).filter(|s| s.exists());
             match (l.status.as_str(), resumable) {
                 ("paused", None) if l.target.is_none() => {
@@ -340,6 +349,40 @@ pub fn default_downloads() -> PathBuf {
 
 pub fn ensure_dir(p: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(p)
+}
+
+#[cfg(test)]
+mod restored_list_tests {
+    use super::*;
+
+    /// Ended in the seconds between the end of a download and the next save of the list: the file is there, the list says "paused".
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_download_that_was_finished_is_not_fetched_again() {
+        use hd_torrent::engine::{Engine, EngineConfig, StorageMode};
+        let tmp = tempfile::tempdir().unwrap();
+        let (data, down) = (tmp.path().to_path_buf(), tmp.path().join("down"));
+        std::fs::create_dir_all(&down).unwrap();
+        let engine = Engine::start(EngineConfig {
+            data_dir: data.join("torrent"), default_download_dir: down.clone(), storage: StorageMode::Disk, listen_port: 0,
+            ..Default::default()
+        }, std::sync::Arc::new(|_| {})).await.unwrap();
+        let job = |gid: u64, name: &str| serde_json::json!({ "gid": gid, "url": format!("http://127.0.0.1:9/{name}"), "dir": down, "target": down.join(name), "status": "paused", "error": null });
+        std::fs::write(data.join("jobs.json"), serde_json::json!([job(1, "whole.bin"), job(2, "half.bin")]).to_string()).unwrap();
+        // (ended between giving the file its name and taking the state away)
+        std::fs::write(down.join("whole.bin"), b"all of it").unwrap();
+        std::fs::write(state_of(&down.join("whole.bin")), b"{}").unwrap();
+        // an unfinished one whose name another file has is not finished
+        std::fs::write(down.join("half.bin"), b"another file").unwrap();
+        std::fs::write(hd_engine::part_of(&down.join("half.bin")), b"half").unwrap();
+
+        let hub = Hub::new("t".into(), data, down.clone(), engine.clone());
+        let phase = |gid| hub.ended().into_iter().find(|e| e.gid == gid).map(|e| e.phase);
+        assert_eq!(phase(1), Some(Phase::Done(down.join("whole.bin"))));
+        assert!(matches!(phase(2), Some(Phase::Failed(_))));
+        assert!(!state_of(&down.join("whole.bin")).exists());
+        assert_eq!(std::fs::read(down.join("whole.bin")).unwrap(), b"all of it");
+        engine.shutdown().await;
+    }
 }
 
 #[cfg(test)]
