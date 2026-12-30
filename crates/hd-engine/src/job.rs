@@ -930,7 +930,7 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
         return Phase::Failed(format!("{}: {e}", req.dir.display()));
     }
     if !same && (saved.is_none() || probe.ranges) {
-        // It starts again: what an earlier run left is no use, and it kept its own name from the new file ("f (2).bin").
+        // It starts again: what an earlier run left is no use, and it kept its own name from the new file ("f (1).bin").
         // (An answer without ranges where there were some may be a sign-in page: for that nothing already fetched is thrown away.)
         shared.discard_part();
     }
