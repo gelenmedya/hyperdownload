@@ -310,6 +310,31 @@ fn added_paused_makes_no_request_until_resumed() {
 }
 
 #[test]
+fn a_look_at_a_paused_download_gives_its_name_and_size_and_starts_nothing() {
+    let len = 300_000;
+    let s = serve(len, Rules { ranges: true, ..Default::default() });
+    let dir = folder("look");
+    let d = Download::paused(Request { url: url(&s, "/get?id=1"), dir: dir.clone(), ..Default::default() });
+    d.look();
+    let st = d.status();
+    assert_eq!((st.phase.clone(), st.total), (Phase::Paused, Some(len as u64)));
+    assert!(st.name.is_some_and(|n| !n.is_empty()));
+    assert!(d.target().is_none());
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing is written");
+    let asked = s.answers.load(Ordering::SeqCst);
+    d.look();
+    assert_eq!(s.answers.load(Ordering::SeqCst), asked, "what is known is not asked for again");
+    d.resume();
+    assert!(matches!(d.wait().phase, Phase::Done(_)));
+    assert_eq!(std::fs::read(done_path(&d)).unwrap(), body(len));
+
+    // a server that is not there: the download is as it was
+    let d = Download::paused(Request { url: "http://127.0.0.1:9/x.bin".into(), dir, ..Default::default() });
+    d.look();
+    assert_eq!((d.status().phase, d.status().total), (Phase::Paused, None));
+}
+
+#[test]
 fn a_file_comes_in_pieces_through_several_connections_and_takes_the_servers_name() {
     let s = serve(9 * MB + 123, Rules { ranges: true, disposition: Some(r#"attachment; filename="büyük dosya.bin""#.into()), ..Default::default() });
     let dir = folder("ranges");

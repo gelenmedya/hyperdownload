@@ -103,6 +103,7 @@ const METHODS: &[&str] = &[
     "hd.choose",
     "hd.streamUrl",
     "hd.setUrl",
+    "hd.probe",
 ];
 
 fn param_gid(params: &[Value], i: usize) -> Result<u64, Fail> {
@@ -367,6 +368,13 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             Ok(json!("OK"))
         }
         // ---- HyperDownload's own
+        "hd.probe" => {
+            let gid = param_gid(params, 0)?;
+            if let Named::Http(g) = hub::named(gid) && let Some(d) = hub.http(g) {
+                tokio::task::spawn_blocking(move || d.look()).await.map_err(|e| bad(e.to_string()))?;
+            }
+            status_of(hub, gid).ok_or_else(|| bad("no such download"))
+        }
         "hd.peers" | "hd.trackers" => {
             let id = match hub::named(param_gid(params, 0)?) {
                 Named::Torrent(id) => id,
@@ -606,7 +614,10 @@ fn status_of(hub: &Hub, gid: u64) -> Option<Value> {
 
 fn http_row(job: hub::HttpJob) -> Value {
     let d = job.download;
-    let mut row = http_status(job.gid, &d.status(), &d.url(), &job.dir, d.target());
+    let status = d.status();
+    // (one that was only looked at has a name and no file yet)
+    let target = d.target().or_else(|| status.name.as_ref().map(|n| job.dir.join(n)));
+    let mut row = http_status(job.gid, &status, &d.url(), &job.dir, target);
     row["hdDownloadLimit"] = json!(d.limit());
     row["hdAdded"] = json!(job.added);
     row["hdFinished"] = json!(d.finished().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()));
@@ -1073,6 +1084,37 @@ mod state_tests {
         assert_eq!(files[1]["selected"], "true");
         assert_eq!(files[1]["index"], "2");
         assert!(files[1]["kind"].is_string());
+        e.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_paused_link_says_its_name_and_size() {
+        use hd_torrent::engine::{Engine, EngineConfig, StorageMode};
+        let dir = tempfile::tempdir().unwrap();
+        let (data, downloads) = (dir.path().join("data"), dir.path().join("out"));
+        std::fs::create_dir_all(&data).unwrap();
+        let e = Engine::start(EngineConfig {
+            data_dir: data.clone(), default_download_dir: downloads.clone(), storage: StorageMode::Disk, listen_port: 0,
+            ..Default::default()
+        }, Arc::new(|_| {})).await.unwrap();
+        async fn add(hub: &Arc<Hub>, url: &str, options: Value) -> String {
+            let mut options = options;
+            options["pause"] = json!(true);
+            let reply = handle(hub, json!({"id":1,"method":"aria2.addUri","params":["token:test",[url],options]})).await;
+            reply["result"].as_str().unwrap_or_else(|| panic!("{reply}")).to_string()
+        }
+        let file = axum::Router::new().fallback(|| async { ([("content-disposition", "attachment; filename=\"report.pdf\"")], "payload") });
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let asked = format!("http://{}/get", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, file).await.unwrap(); });
+        let hub = Arc::new(Hub::new("test".into(), data.clone(), downloads.clone(), e.clone()));
+        let looked = add(&hub, &asked, json!({})).await;
+        let row = dispatch(&hub, "hd.probe", &[json!(looked)]).await.unwrap();
+        assert_eq!((&row["status"], &row["totalLength"]), (&json!("paused"), &json!("7")));
+        assert_eq!(row["files"][0]["path"], json!(downloads.join("report.pdf")));
+        assert!(!downloads.join("report.pdf").exists());
+        dispatch(&hub, "aria2.remove", &[json!(looked)]).await.unwrap();
+        server.abort();
         e.shutdown().await;
     }
 
