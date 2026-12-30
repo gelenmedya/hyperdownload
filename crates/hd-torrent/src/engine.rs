@@ -220,6 +220,9 @@ pub struct Engine {
     times: Mutex<HashMap<usize, (u64, Option<u64>)>>,
     choosers: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<Vec<usize>>>>,
     pending_seq: AtomicU64,
+    /// One torrent is taken into the session at a time: the session's next number is the highest saved one and one more, so two that
+    /// came together got the same number, and the second was taken for the first and was gone.
+    adding: tokio::sync::Mutex<()>,
     focus_seq: AtomicU64,
     focus_id: Mutex<Option<usize>>,
     pub restart_needed: std::sync::atomic::AtomicBool,
@@ -412,6 +415,7 @@ impl Engine {
             times: Mutex::new(HashMap::new()),
             choosers: Mutex::new(HashMap::new()),
             pending_seq: AtomicU64::new(1),
+            adding: tokio::sync::Mutex::new(()),
             focus_seq: AtomicU64::new(0),
             focus_id: Mutex::new(None),
             restart_needed: Default::default(),
@@ -810,6 +814,7 @@ impl Engine {
         folder: Option<PathBuf>, paused: bool, key: Option<u64>) -> anyhow::Result<usize> {
         let window = self.storage == StorageMode::Window;
         let admission = key.zip(self.admissions.get());
+        let one_at_a_time = self.adding.lock().await;
         let res = self
             .session
             .add_torrent(
@@ -824,6 +829,7 @@ impl Engine {
                 }),
             )
             .await?;
+        drop(one_at_a_time);
         match res {
             AddTorrentResponse::Added(id, h) => {
                 self.times.lock().unwrap().insert(id, (crate::history::now_unix(), None));

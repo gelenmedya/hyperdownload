@@ -105,3 +105,29 @@ async fn a_torrent_of_two_files_waits_for_the_choice_and_downloads_only_the_chos
     assert!(a_len == 0 || v.files.unwrap()[0].progress < files[0].1.len() as u64, "the file not chosen was not downloaded");
     e.shutdown().await;
 }
+
+/// Several torrents that are opened together all arrive: two at the same moment got the same number, and one of them was gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn torrents_added_at_the_same_moment_all_arrive() {
+    let _g = engine_lock().await;
+    let data = tempfile::tempdir().unwrap();
+    let cfg = EngineConfig { data_dir: data.path().join("data"), default_download_dir: data.path().join("dl"), storage: StorageMode::Disk, listen_port: 0, ..Default::default() };
+    let e = Engine::start(cfg, Arc::new(|_| {})).await.unwrap();
+    e.apply_preferences(false, false);
+    let keys: Vec<(String, u64)> = (0..12)
+        .map(|n| {
+            let name = format!("f{n:02}.bin");
+            let mut file = format!("d4:infod6:lengthi1000e4:name{}:{name}12:piece lengthi16384e6:pieces20:", name.len()).into_bytes();
+            file.extend([n as u8; 20]);
+            file.extend(b"ee");
+            let options = AddOptions { paused: true, ..Default::default() };
+            (name, e.add_with(AddSource::Bytes { name: "t.torrent".into(), data: file.into() }, options))
+        })
+        .collect();
+    assert!(wait_for(30, || keys.iter().all(|(_, k)| e.resolved(*k).is_some())).await);
+    for (name, key) in &keys {
+        assert_eq!(&e.view(e.resolved(*key).unwrap(), false).unwrap().name, name, "taken for another one");
+    }
+    assert_eq!(e.list().len(), keys.len());
+    e.shutdown().await;
+}
