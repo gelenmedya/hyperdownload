@@ -37,6 +37,8 @@ impl SerializedTorrent {
         &self.info_hash
     }
     pub fn into_add_torrent(self) -> anyhow::Result<(AddTorrent<'static>, AddTorrentOptions)> {
+        // hyperdownload patch: trackers that were added are not in the torrent's own file
+        let trackers = self.trackers.iter().cloned().collect();
         let add_torrent = if !self.torrent_bytes.is_empty() {
             AddTorrent::TorrentFileBytes(self.torrent_bytes)
         } else {
@@ -58,6 +60,7 @@ impl SerializedTorrent {
                     .to_owned(),
             ),
             only_files: self.only_files,
+            trackers: Some(trackers),
             overwrite: true,
             ..Default::default()
         };
