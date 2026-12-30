@@ -98,8 +98,12 @@ impl Hub {
         self.queue.lock().unwrap().pending.get(&key).is_some_and(|a| a.from_sheet)
     }
 
-    pub(super) fn restore_queue(&self) {
+    /// The queue of the last run, and before it the downloads that were `going` when it ended.
+    pub(super) fn restore_queue(&self, going: Vec<u64>) {
         let mut queue = self.queue.lock().unwrap();
+        queue.dirty |= !going.is_empty();
+        queue.waiting.retain(|gid| !going.contains(gid));
+        queue.waiting.splice(0..0, going);
         let hashes = queue.hashes.clone();
         queue.waiting.retain(|&gid| match named(gid) {
             Named::Http(g) => self.http(g).is_some(),
@@ -283,6 +287,7 @@ impl Hub {
                 self.queue.lock().unwrap().remove(gid);
             }
         }
+        let mut started = false;
         loop {
             let next = self.queue.lock().unwrap().next(active, traffic.count, |g| !initializing.contains(&g));
             let Some(gid) = next else { break };
@@ -295,6 +300,7 @@ impl Hub {
                     self.bandwidth.set(down);
                     self.torrent.set_rates(up_to, traffic.up);
                     d.resume();
+                    started = true;
                     #[cfg(windows)]
                     self.notices.resumed(gid);
                 }
@@ -311,6 +317,8 @@ impl Hub {
         let (down, torrent_down) = split(traffic.down, http, torrents);
         self.bandwidth.set(down);
         self.torrent.set_rates(torrent_down, traffic.up);
+        // (what left the queue is written as running first: ended in between, it was a paused one, or an error)
+        if started { self.save(); }
         self.queue.lock().unwrap().save(&self.data);
     }
 }

@@ -300,7 +300,12 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             }
             match hub::named(gid) {
                 // (an HTTP download's unfinished file goes; a finished file stays, as in aria2)
-                Named::Http(g) => hub.http(g).ok_or_else(|| bad("no such download"))?.cancel(),
+                Named::Http(g) => match hub.http(g) {
+                    Some(d) => d.cancel(),
+                    // (one from before the program was started again: only listed, and it could not be taken off)
+                    None if hub.forget(g) => {}
+                    None => return Err(bad("no such download")),
+                },
                 Named::Torrent(id) => {
                     hub.torrent.remove(id, false).await.map_err(|e| bad(e.to_string()))?;
                 }
@@ -930,7 +935,9 @@ mod state_tests {
         assert_eq!(dispatch(&hub, "aria2.tellWaiting", &[]).await.unwrap()[0]["gid"], ids[2]);
         dispatch(&hub, "aria2.changeOption", &[ids[2].clone(), json!({"max-download-limit":"128K"})]).await.unwrap();
         let restored = Arc::new(Hub::new("test".into(), data, downloads, engine.clone()));
-        assert_eq!(dispatch(&restored, "aria2.tellWaiting", &[]).await.unwrap()[0]["gid"], ids[2]);
+        // (the one that ran comes first)
+        let waiting = dispatch(&restored, "aria2.tellWaiting", &[]).await.unwrap();
+        assert_eq!((&waiting[0]["gid"], &waiting[1]["gid"]), (&ids[0], &ids[2]));
         assert_eq!(dispatch(&restored, "aria2.getOption", &ids[2..3]).await.unwrap()["max-download-limit"], "131072");
         drop(restored);
         dispatch(&hub, "aria2.pause", &ids[1..2]).await.unwrap();
