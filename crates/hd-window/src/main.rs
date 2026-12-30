@@ -10,6 +10,7 @@ mod launch;
 mod limits;
 mod look;
 mod model;
+mod own_look;
 #[cfg(windows)]
 mod player;
 mod settings;
@@ -160,10 +161,11 @@ fn main() {
     let path = places.data.join("window.json");
     let saved = client::read::<Placement>(&path);
     let initial = std::fs::read(look::path(&dir)).ok();
+    let own_look = own_look::read(&places.data);
     gpui_platform::application().with_assets(rf_ui::IconAssets).run(move |cx| {
         rf_ui::init(cx, rf_ui::Interface::Workspace);
         let dark = rf_ui::theme::dark(cx.window_appearance());
-        let look = look::Look::resolve(initial.as_deref(), &fallback, dark, None);
+        let look = look::Look::resolve(own_look::over(initial, &own_look, &fallback, dark).as_deref(), &fallback, dark, None);
         look.install(cx);
         let wide_detail = saved.as_ref().is_some_and(|s| s.wide_detail);
         let bounds = saved.and_then(|s| s.bounds(cx)).unwrap_or_else(|| {

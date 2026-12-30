@@ -71,10 +71,12 @@ fn color(value: &Value) -> Option<Hsla> {
 }
 
 impl Look {
-    pub fn read(path: &Path, fallback: &str, system_dark: bool, last: Option<&Self>) -> Self {
+    /// `own`: the look chosen for this window (see `own_look`), over rustyfiles' own.
+    pub fn read(path: &Path, own: &Value, fallback: &str, system_dark: bool, last: Option<&Self>) -> Self {
+        let over = |data| crate::own_look::over(data, own, fallback, system_dark);
         match std::fs::read(path) {
-            Ok(data) => Self::resolve(Some(&data), fallback, system_dark, last),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::resolve(None, fallback, system_dark, None),
+            Ok(data) => Self::resolve(over(Some(data)).as_deref(), fallback, system_dark, last),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::resolve(over(None).as_deref(), fallback, system_dark, None),
             Err(_) => Self::resolve(None, fallback, system_dark, last),
         }
     }
