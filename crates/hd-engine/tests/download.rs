@@ -469,6 +469,21 @@ fn an_address_that_expired_is_asked_of_the_link_again() {
     assert!(seen.lock().unwrap().len() < 10);
 }
 
+#[test]
+fn whoever_keeps_the_list_hears_when_a_download_has_its_file() {
+    let s = serve(4 * MB, steady());
+    let d = Download::paused(Request { url: url(&s, "p.bin"), dir: folder("place"), ..Default::default() });
+    let (tx, rx) = std::sync::mpsc::channel();
+    let of = d.clone();
+    d.on_place(move || tx.send((of.own_target(), of.status().done)).unwrap());
+    assert_eq!(d.own_target(), None);
+    d.resume();
+    let (target, done) = rx.recv_timeout(Duration::from_secs(10)).unwrap();
+    assert!(target.is_some_and(|t| t.ends_with("p.bin")));
+    assert!(done < MB as u64, "at the start of it");
+    done_path(&d);
+}
+
 /// Started again, the address a link led to has expired: the link is asked. A page in the place of the file is not taken for it.
 #[test]
 fn an_expired_address_goes_back_to_the_link_and_only_for_the_same_file() {

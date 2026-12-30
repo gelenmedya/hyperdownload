@@ -111,6 +111,8 @@ struct Book {
 
 struct Shared {
     global: std::sync::OnceLock<crate::Limit>,
+    on_place: std::sync::OnceLock<Box<dyn Fn() + Send + Sync>>,
+    on_claim: std::sync::OnceLock<Box<dyn Fn(&Path) + Send + Sync>>,
     limit: crate::Limit,
     req: Request,
     book: Mutex<Book>,
@@ -128,6 +130,8 @@ impl Shared {
     fn new(req: Request) -> Shared {
         Shared {
             global: Default::default(),
+            on_place: Default::default(),
+            on_claim: Default::default(),
             limit: crate::Limit::new(0),
             book: Mutex::new(Book::new(req.url.clone(), req.cookie.clone(), req.referer.clone())),
             req,
@@ -207,7 +211,7 @@ impl Download {
     /// Goes on with a download from its `<file>.hdpart.json`: what was fetched is kept when the file on the server is still the same
     /// (its size and its `ETag` or date); else it starts again. `req.url` and `req.dir` may be left empty (the saved ones are used).
     pub fn continue_from(state: &Path, mut req: Request) -> std::io::Result<Download> {
-        let saved: Saved = serde_json::from_slice(&std::fs::read(state)?).map_err(std::io::Error::other)?;
+        let saved = Saved::read(state)?;
         req.url = saved.url.clone();
         if req.dir.as_os_str().is_empty() {
             req.dir = state.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -225,7 +229,7 @@ impl Download {
     /// A download from its `<file>.hdpart.json`, paused: it shows what it has and goes on at [`Download::resume`] (a program that
     /// starts again lists its unfinished downloads without fetching anything yet).
     pub fn paused_from(state: &Path, mut req: Request) -> std::io::Result<Download> {
-        let saved: Saved = serde_json::from_slice(&std::fs::read(state)?).map_err(std::io::Error::other)?;
+        let saved = Saved::read(state)?;
         req.url = saved.url.clone();
         if req.dir.as_os_str().is_empty() {
             req.dir = state.parent().map(Path::to_path_buf).unwrap_or_default();
@@ -253,6 +257,26 @@ impl Download {
     /// The file it is (or will be) saved as, once known.
     pub fn target(&self) -> Option<PathBuf> {
         self.shared.book.lock().unwrap().target.clone()
+    }
+
+    /// The same while its unfinished file is there: another download may have the name of one that keeps nothing.
+    pub fn own_target(&self) -> Option<PathBuf> {
+        let b = self.shared.book.lock().unwrap();
+        b.target.clone().filter(|_| b.owns_part)
+    }
+
+    /// Whether it is running, and nobody asked it to stop.
+    pub fn is_going(&self) -> bool {
+        let b = self.shared.book.lock().unwrap();
+        matches!(b.phase, Phase::Starting | Phase::Running)
+            && !self.shared.cancel.load(Ordering::SeqCst)
+            && (b.resume_wanted || !self.shared.pause.load(Ordering::SeqCst))
+    }
+
+    /// The link that was given, when it led on to `url`.
+    pub fn link(&self) -> Option<String> {
+        let b = self.shared.book.lock().unwrap();
+        (b.cookie_url != b.url).then(|| b.cookie_url.clone())
     }
 
     pub fn url(&self) -> String {
@@ -316,6 +340,17 @@ impl Download {
     /// Attach the shared budget before the first resume. Later changes use the same handle.
     pub fn share_limit(&self, global: crate::Limit) {
         let _ = self.shared.global.set(global);
+    }
+
+    /// Called on the download's own thread each time it has its file: `own_target` says which. Whoever keeps a list writes it down
+    /// then, or the file is nobody's when the program is ended a moment later.
+    pub fn on_place(&self, tell: impl Fn() + Send + Sync + 'static) {
+        let _ = self.shared.on_place.set(Box::new(tell));
+    }
+
+    /// Calls `tell` with the file it is about to begin, before anything of it is on the disk.
+    pub fn on_claim(&self, tell: impl Fn(&Path) + Send + Sync + 'static) {
+        let _ = self.shared.on_claim.set(Box::new(tell));
     }
 
     pub fn set_limit(&self, rate: u32) { self.shared.limit.set(rate); }
@@ -494,6 +529,20 @@ impl Book {
             replaced: self.replaced,
         })
     }
+}
+
+/// Removes what an unfinished download from `url` (its address, or the link that led to it) left for `target`: nothing when the state
+/// there is another download's.
+pub fn discard_unfinished(target: &Path, url: &str) {
+    let state = std::fs::read(state_of(target)).ok().and_then(|b| serde_json::from_slice::<Saved>(&b).ok());
+    if state.is_some_and(|s| s.url == url || s.link.as_deref() == Some(url)) {
+        remove_part(target);
+    }
+}
+
+/// Removes what an unfinished download left for `target`, when it can't be gone on with. The caller knows that it was its own.
+pub fn discard_left(target: &Path) {
+    remove_part(target);
 }
 
 /// `<target>.hdpart`, the file while it downloads.
@@ -868,11 +917,12 @@ fn probe_or_stop(shared: &Shared, agent: &ureq::Agent, req: Request) -> Option<R
 }
 
 /// A name in `dir` that is free, and its unfinished file, made for this download alone. (Two that started at once saw the same name
-/// free, wrote into one file, and both said they were complete.)
-fn claim(dir: &Path, name: &str) -> Result<(PathBuf, File), (PathBuf, std::io::Error)> {
+/// free, wrote into one file, and both said they were complete.) `tell` hears the name before the file is made.
+fn claim(dir: &Path, name: &str, tell: impl Fn(&Path)) -> Result<(PathBuf, File), (PathBuf, std::io::Error)> {
     let since = Instant::now();
     loop {
         let target = names::free_path(dir, name, |p| p.exists() || part_of(p).exists());
+        tell(&target);
         match OpenOptions::new().create_new(true).write(true).open(part_of(&target)) {
             // (the other one got its whole file between the look and the claim)
             Ok(file) if target.exists() => {
@@ -946,7 +996,7 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
             let target = req.dir.join(&name);
             OpenOptions::new().create(true).write(true).truncate(false).open(part_of(&target)).map_err(|e| (target.clone(), e)).map(|f| (target, f))
         }
-        false => claim(&req.dir, &name),
+        false => claim(&req.dir, &name, |target| if let Some(tell) = shared.on_claim.get() { tell(target); }),
     };
     let (target, file) = match place {
         Ok((target, file)) => (target, Arc::new(file)),
@@ -985,6 +1035,7 @@ fn lead(shared: &Arc<Shared>, saved: Option<Saved>) -> Phase {
         b.phase = Phase::Running;
         shared.changed.notify_all();
     }
+    if let Some(tell) = shared.on_place.get() { tell(); }
 
     // ---- no ranges: the first answer is the download, in one stream
     if !probe.ranges {
@@ -2048,7 +2099,7 @@ mod claim_tests {
         let since = Instant::now();
         let mut refused = Vec::new();
         while since.elapsed() < Duration::from_secs(1) {
-            match claim(&dir, "f.bin") {
+            match claim(&dir, "f.bin", |_| {}) {
                 Ok((target, file)) => {
                     drop(file);
                     let _ = std::fs::remove_file(part_of(&target));
