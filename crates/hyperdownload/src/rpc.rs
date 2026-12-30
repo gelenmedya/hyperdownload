@@ -130,7 +130,9 @@ fn add_options(options: &Value) -> AddOptions {
     AddOptions {
         dir: opt_str(options, "dir").map(PathBuf::from),
         sort_by_kind: flag(options, "hd-sort-by-kind"),
-        use_suggested: false,
+        // (an app that asks for itself says "hd-ask-files": "false": the suggested files then, without a question here. A preview is
+        // a question, whatever the rest says.)
+        use_suggested: options.get("hd-ask-files").is_some_and(|_| !flag(options, "hd-ask-files")) && !flag(options, "hd-preview"),
         paused: flag(options, "pause"),
         preview: flag(options, "hd-preview"),
         ask: flag(options, "hd-ask"),
@@ -235,6 +237,8 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             let rate = crate::options::job_rate(options).map_err(bad)?.unwrap_or(0);
             let gid = hub.add_http(Request { url: uri, dir, name: opt_str(options, "out"), referer: opt_str(options, "referer"), cookie, user_agent, connections, sha256, fallback_url },
                 flag(options, "pause"), force_on_add(options), rate, flag(options, "hd-from-sheet"));
+            // (rustyfiles is going to ask where it goes: `hdAwaitingDir` until it is started)
+            if flag(options, "pause") && flag(options, "hd-ask-dir") { hub.ask_where(gid); }
             Ok(json!(gid_text(gid)))
         }
         "aria2.addTorrent" => {
@@ -282,6 +286,7 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             match hub::named(actual) {
                 Named::Http(g) => {
                     let job = hub.http(g).or_else(|| hub.retry_http(g)).ok_or_else(|| bad("no such download"))?;
+                    hub.asked(g);
                     if job.can_resume() { hub.enqueue(g, force); }
                 }
                 Named::Torrent(id) => {
@@ -339,6 +344,12 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
                 (Some(hash), _) => hub.seeding.set_for(&hash, seed),
                 (None, Named::Adding(key)) => hub.seeding.note_pending(key, seed),
                 _ => {}
+            }
+            if let (Named::Http(g), Some(dir)) = (hub::named(gid), opt_str(options, "dir").filter(|d| !d.trim().is_empty())) {
+                let dir = PathBuf::from(dir);
+                if !dir.is_absolute() { return Err(bad("Choose an absolute download folder.")); }
+                hub::ensure_dir(&dir).map_err(|e| bad(format!("{}: {e}", dir.display())))?;
+                if !hub.set_http_dir(g, dir) { return Err(bad("The download has started: its folder stays.")); }
             }
             if let (Named::Torrent(id), Some(files)) = (hub::named(gid), chosen_files(options)) {
                 hub.torrent.select_files(id, &files, true).await.map_err(|e| bad(e.to_string()))?;
@@ -444,8 +455,12 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
                 AddOptions { ask, preview: false, use_suggested: !ask, ..destination(hub, opts) }
             });
             let owner = params.get(2).and_then(Value::as_str).unwrap_or_default();
+            // (`hd.choose` may name the folder too: {"dir": …})
+            let dir = params.get(2).filter(|_| !preview).and_then(|o| opt_str(o, "dir")).map(PathBuf::from);
+            if dir.as_ref().is_some_and(|d| !d.is_absolute()) { return Err(bad("Choose an absolute download folder.")); }
             let later = preview && params.get(1).is_some_and(Value::is_null);
             let rate = crate::options::job_rate(params.get(2).unwrap_or(&empty)).map_err(bad)?;
+            if let Some(dir) = dir { hub.torrent.set_pending_dir(key, dir); }
             hub.torrent.accept(key, (!later).then_some(files), options, owner).map_err(|e| bad(e.to_string()))?;
             if preview {
                 let opts = params.get(2).unwrap_or(&empty);
@@ -566,7 +581,7 @@ pub async fn pause_all(hub: &Arc<Hub>, pause: bool) {
         let method = if pause && ((row["status"] == "active" && row["hdSeeding"] != true)
             || row["hdQueuePosition"].is_number()) {
             "aria2.pause"
-        } else if !pause && row["status"] == "paused" {
+        } else if !pause && row["status"] == "paused" && row["hdAwaitingDir"] != true {
             "aria2.unpause"
         } else { continue };
         if let Err((_, e)) = call_method(hub, method, &[row["gid"].clone()]).await { eprintln!("{e}"); }
@@ -576,7 +591,7 @@ pub async fn pause_all(hub: &Arc<Hub>, pause: bool) {
 
 // Only the window needs the piece maps for the whole list on every poll.
 fn downloads(hub: &Hub, maps: bool) -> Vec<Value> {
-    let mut out: Vec<Value> = hub.http_jobs().into_iter().map(http_row).collect();
+    let mut out: Vec<Value> = hub.http_jobs().into_iter().map(|j| http_row(hub, j)).collect();
     for e in hub.ended() {
         let s = hd_engine::Status { phase: e.phase.clone(), name: e.target.as_ref().and_then(|t| t.file_name()).map(|n| n.to_string_lossy().into_owned()), total: None, done: 0, speed: 0, connections: 0, resumable: false, segments: Vec::new(), trying_again: None };
         out.push(http_status(e.gid, &s, &e.url, &e.dir, e.target.clone()));
@@ -603,7 +618,7 @@ pub fn notice_row(hub: &Hub, gid: u64) -> Option<Value> {
 fn status_of(hub: &Hub, gid: u64) -> Option<Value> {
     let mut row = match hub::named(gid) {
         Named::Http(g) => match hub.http_job(g) {
-            Some(job) => Some(http_row(job)),
+            Some(job) => Some(http_row(hub, job)),
             None => all(hub).into_iter().find(|s| s["gid"] == gid_text(g)),
         },
         Named::Torrent(id) => hub.torrent.view(id, true).map(|t| torrent_status(hub, &t, true)),
@@ -617,13 +632,16 @@ fn status_of(hub: &Hub, gid: u64) -> Option<Value> {
     Some(row)
 }
 
-fn http_row(job: hub::HttpJob) -> Value {
+fn http_row(hub: &Hub, job: hub::HttpJob) -> Value {
     let d = job.download;
     let status = d.status();
     // (one that was only looked at has a name and no file yet)
     let target = d.target().or_else(|| status.name.as_ref().map(|n| job.dir.join(n)));
     let mut row = http_status(job.gid, &status, &d.url(), &job.dir, target);
     row["hdDownloadLimit"] = json!(d.limit());
+    row["hdAwaitingDir"] = json!(hub.is_asking(job.gid) && row["status"] == "paused");
+    row["hdReferer"] = json!(d.referer());
+    row["hdFallbackUri"] = json!(d.fallback_url());
     row["hdAdded"] = json!(job.added);
     row["hdFinished"] = json!(d.finished().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()));
     if row["status"] == "complete" && let Some(hash) = d.verified_sha256() {
@@ -793,6 +811,15 @@ mod swarm;
 #[cfg(test)]
 mod state_tests {
     use super::*;
+
+    #[test]
+    fn an_app_that_asks_for_itself_gets_the_suggested_files() {
+        let suggested = |v: Value| add_options(&v).use_suggested;
+        assert!(suggested(json!({ "hd-ask-files": "false" })) && suggested(json!({ "hd-ask-files": false })));
+        assert!(!suggested(json!({})) && !suggested(json!({ "hd-ask-files": "true" })));
+        // the Add sheet's preview is the question itself
+        assert!(!suggested(json!({ "hd-ask-files": false, "hd-preview": true })));
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn global_options_round_trip_and_override_legacy_host_only_after_a_folder_change() {
@@ -1147,6 +1174,27 @@ mod state_tests {
         assert_eq!(row["files"][0]["path"], json!(downloads.join("report.pdf")));
         assert!(!downloads.join("report.pdf").exists());
         dispatch(&hub, "aria2.remove", &[json!(looked)]).await.unwrap();
+
+        // rustyfiles asks where a browser download goes: it waits, also for "Resume all", and then goes there
+        let elsewhere = dir.path().join("elsewhere");
+        let asks = add(&hub, &asked, json!({"pause":true,"hd-ask-dir":true,"referer":"https://site.example/list"})).await;
+        pause_all(&hub, false).await;
+        let row = dispatch(&hub, "aria2.tellStatus", &[json!(asks)]).await.unwrap();
+        assert_eq!((&row["status"], &row["hdAwaitingDir"], &row["hdReferer"]), (&json!("paused"), &json!(true), &json!("https://site.example/list")));
+        assert!(dispatch(&hub, "aria2.changeOption", &[json!(asks), json!({"dir":"elsewhere"})]).await.is_err(), "a whole path only");
+        dispatch(&hub, "aria2.changeOption", &[json!(asks), json!({"dir":elsewhere})]).await.unwrap();
+        handle(&hub, json!({"id":1,"method":"aria2.unpause","params":["token:test",asks]})).await;
+        for _ in 0..200 {
+            if elsewhere.join("report.pdf").exists() { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert_eq!(std::fs::read_to_string(elsewhere.join("report.pdf")).unwrap(), "payload");
+        assert!(!downloads.join("report.pdf").exists());
+        assert!(!hub.is_asking(gid_of(&asks).unwrap()));
+        for _ in 0..200 {
+            if hub.forget(gid_of(&asks).unwrap()) { break; }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
         server.abort();
         e.shutdown().await;
     }
