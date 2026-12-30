@@ -1,5 +1,7 @@
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -7,7 +9,7 @@ use gpui::*;
 use rf_ui::dialog::{Colors, Dialog, Form};
 use rf_ui::input::{InputEvent, InputState};
 use rf_ui::scrollbar::ScrollbarMode;
-use rf_ui::v_flex;
+use rf_ui::{FluentBuilder as _, Icon, IconName as I, h_flex, v_flex};
 
 use crate::client::{Client, Places};
 use crate::launch::Page;
@@ -347,6 +349,9 @@ impl Downloads {
         let form = Confirmation {
             focus: cx.focus_handle().tab_stop(true), owner: cx.weak_entity(), subject, explanation,
             jobs: rows.iter().map(|r| (r.remove(), r.gid.clone())).collect(),
+            files: rows.iter().filter(|r| r.torrent || r.state == Filter::Finished && !r.deleted)
+                .map(|r| (r.gid.clone(), r.file.clone().filter(|_| !r.torrent))).collect(),
+            delete: Rc::new(Cell::new(false)),
         };
         let owner = cx.weak_entity();
         self.dialog = Some(Dialog::open(form, "Remove from list?", "Cancel", "Remove", ScrollbarMode::Hover,
@@ -500,12 +505,38 @@ impl Downloads {
 
 pub enum Remove { One(String), Selection, Finished }
 
+/// Puts a file into the Recycle Bin. On a drive without one Windows asks before it deletes for good.
+#[cfg(windows)]
+fn recycle(file: &Path) -> std::result::Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::UI::Shell::{FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW, SHFileOperationW};
+    use windows::core::PCWSTR;
+    if file.symlink_metadata().is_err() { return Ok(()); }
+    // (a list of names, closed by an empty one; the shell takes a folder that was typed with `/` only the way Windows writes it)
+    let from: Vec<u16> = file.as_os_str().encode_wide().map(|c| if c == u16::from(b'/') { u16::from(b'\\') } else { c }).chain([0, 0]).collect();
+    let mut op = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE, pFrom: PCWSTR(from.as_ptr()),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT | FOF_WANTNUKEWARNING).0 as u16,
+        ..Default::default()
+    };
+    let code = unsafe { SHFileOperationW(&mut op) };
+    if code == 0 && !op.fAnyOperationsAborted.as_bool() { Ok(()) } else { Err(format!("Could not delete {}.", file.display())) }
+}
+
+#[cfg(not(windows))]
+fn recycle(file: &Path) -> std::result::Result<(), String> {
+    std::fs::remove_file(file).map_err(|e| format!("Could not delete {}. {e}", file.display()))
+}
+
 struct Confirmation {
     focus: FocusHandle,
     owner: WeakEntity<Downloads>,
     subject: String,
     explanation: String,
     jobs: Jobs,
+    /// Those whose files can go too: a torrent (the engine deletes its files), or a finished web download's file.
+    files: HashMap<String, Option<PathBuf>>,
+    delete: Rc<Cell<bool>>,
 }
 
 impl Focusable for Confirmation {
@@ -517,7 +548,17 @@ impl Form for Confirmation {
         let p = self.owner.upgrade().expect("the dialog belongs to the window").read(cx).look.palette;
         let body = v_flex().gap(rf_ui::tokens::space::SM)
             .child(div().id("subject").track_focus(&self.focus).child(self.subject.clone()))
-            .child(div().text_color(p.secondary).child(self.explanation.clone()));
+            .child(div().text_color(p.secondary).child(if self.delete.get() {
+                "Web downloads go to the Recycle Bin. The files of torrents are deleted for good.".to_owned()
+            } else { self.explanation.clone() }))
+            .when(!self.files.is_empty(), |d| {
+                let delete = self.delete.clone();
+                d.child(h_flex().child(crate::view::button("delete-files", "Also delete the files", p).h(gpui::rems(2.)).px(rf_ui::tokens::space::XS)
+                    .when(delete.get(), |d| d.text_color(p.danger))
+                    .child(Icon::new(if delete.get() { I::SquareCheck } else { I::Square }).size(rf_ui::tokens::icon::MD))
+                    .child("Also delete the files")
+                    .on_click(move |_, window, _| { delete.set(!delete.get()); window.refresh(); })))
+            });
         (body, Colors {
             card: p.card, text: p.text, border: p.border, danger: p.danger,
             normal: [p.card, p.card.blend(p.hover), p.card.blend(p.pressed)],
@@ -530,6 +571,19 @@ impl Form for Confirmation {
     }
 
     fn submit(&self, cx: &mut App) -> std::result::Result<(), &'static str> {
-        self.owner.update(cx, |v, cx| v.change(self.jobs.clone(), cx)).map_err(|_| "The window closed.")
+        let jobs = self.jobs.clone();
+        let files = if self.delete.get() { self.files.clone() } else { HashMap::new() };
+        self.owner.update(cx, |v, cx| v.run_change(move |client| {
+            for (method, gid) in jobs {
+                let method = match files.get(&gid) {
+                    Some(None) => "hd.removeWithFiles",
+                    // (a file that cannot go keeps its row)
+                    Some(Some(file)) => { recycle(file)?; method }
+                    None => method,
+                };
+                client.change(vec![(method, gid)])?;
+            }
+            Ok(())
+        }, cx)).map_err(|_| "The window closed.")
     }
 }
