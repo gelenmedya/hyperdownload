@@ -204,6 +204,60 @@ async function runMagnet(name, { href = "magnet:?xt=urn:btih:abc&dn=Some%20film"
   return ok;
 }
 
+// The popup, on a page of made-up elements: what it shows of an answer of the program, and what its slow mode switch sends.
+async function runPopup() {
+  const make = () => ({
+    children: [], on: {}, style: {}, dataset: {}, isConnected: false, textContent: "",
+    addEventListener(type, f) { this.on[type] = f; },
+    append(...c) { for (const x of c) { if (x && x.children) x.isConnected = true; this.children.push(x); } },
+    remove() { this.isConnected = false; },
+  });
+  const ids = {};
+  const sent = [];
+  let turtle = { enabled: false, downloadLimit: 1 << 20 };
+  let answer = { ok: true, running: true, active: 1, waiting: 0, pausedCount: 0, totalItems: 10, speed: 2 << 20, items: [
+    { gid: "a", name: "film.mkv", status: "active", done: 50 << 20, total: 100 << 20, speed: 2 << 20, eta: 25, error: "" },
+    { gid: "b", name: "old.zip", status: "error", done: 0, total: 0, speed: 0, eta: null, error: "HTTP 403" },
+  ] };
+  const chrome = browser({ holdDelay: 1, hostAnswers: () => ({}), stored: {} }).chrome;
+  chrome.runtime.sendMessage = async () => ({ ok: true, version: "1" });
+  chrome.runtime.connectNative = () => {
+    let done;
+    return {
+      onMessage: { addListener: (f) => (done = f) }, onDisconnect: { addListener() {} },
+      postMessage(msg) {
+        sent.push(msg);
+        if (msg.action === "setTurtle") turtle = { ...turtle, enabled: msg.enabled };
+        setTimeout(() => done(msg.type === "status" ? { ...answer, turtle } : { ok: true }), 1);
+      },
+    };
+  };
+  const document = { documentElement: {}, hidden: false, querySelectorAll: () => [], createElement: make, getElementById: (id) => (ids[id] ||= make()) };
+  vm.runInContext(fs.readFileSync(path.join(extDir, "popup.js"), "utf8"), vm.createContext({ chrome, document, console, setTimeout, setInterval() {}, Object, String, Math, Map, Promise, Date }));
+  const settle = () => new Promise((r) => setTimeout(r, 40));
+  await settle();
+  const texts = (el) => el.children.map((c) => (c.children && c.children.length ? texts(c) : c.textContent)).flat().join("|");
+  const list = ids.items.children.map(texts);
+  const checks = {
+    "shows the downloads": !ids.live.hidden && list[0] === "film.mkv|Pause|×||50.0 MB / 100.0 MB · 2.0 MB/s · 0:25" && list[1] === "old.zip|Retry|×||HTTP 403",
+    "says how many more there are": ids.more.textContent === "and 8 more",
+    "says what slow mode does": ids.slowLabel.textContent === "Slow mode (1.0 MB/s)" && ids.slow.checked === false,
+  };
+  ids.slow.on.change({ target: { checked: true } });
+  await settle();
+  const last = sent.filter((m) => m.type === "control").pop();
+  checks["switches slow mode"] = last.action === "setTurtle" && last.enabled === true && ids.slow.checked === true;
+  ids.items.children[1].children[0].children[2].on.click();
+  await settle();
+  const dismissed = sent.filter((m) => m.type === "control").pop();
+  checks["takes a failed download off"] = dismissed.action === "dismiss" && dismissed.gid === "b";
+  answer = { ok: true, running: false };
+  ids.pauseAll.on.click();
+  await settle();
+  checks["hides itself when hyperdownload is not running"] = ids.live.hidden === true;
+  return Object.entries(checks).map(([name, ok]) => (console.log(`${ok ? "ok  " : "FAIL"} the popup ${name}`), ok));
+}
+
 (async () => {
   const big = { id: 1, url: "https://example.com/big.zip", finalUrl: "https://example.com/big.zip", filename: "big.zip", totalBytes: 50 << 20 };
   const small = { id: 2, url: "https://example.com/small.txt", finalUrl: "https://example.com/small.txt", filename: "small.txt", totalBytes: 2000 };
@@ -226,6 +280,12 @@ async function runMagnet(name, { href = "magnet:?xt=urn:btih:abc&dn=Some%20film"
   results.push(await run("a right-clicked address runs on in the browser", { holdDelay: 1, item: big, picked: [big.url] }, { state: "in_progress", said: "left to the browser: Save as" }));
   results.push(await run("another address is still taken after a right-click", { holdDelay: 1, item: big, picked: ["https://example.com/other.zip"] }, { state: "cancelled", said: "taken by hyperdownload" }));
   results.push(await run("switched off, nothing is held or noted", { holdDelay: 1, item: big, stored: { enabled: false } }, { state: "in_progress", said: "undefined" }));
+  const secret = { ...big, incognito: true };
+  results.push(await run("a private window's file is taken as before", { holdDelay: 1, item: secret }, { state: "cancelled", said: "taken by hyperdownload" }));
+  results.push(await run("private windows left to the browser are not noted", { holdDelay: 1, item: secret, stored: { skipPrivate: true } }, { state: "in_progress", said: "undefined" }));
+  results.push(await run("a file type of the list runs on in the browser", { holdDelay: 1, item: { ...big, filename: "C:\\dl.d\\Guide.PDF" }, stored: { skipExts: ["pdf"] } }, { state: "in_progress", said: "left to the browser: file type" }));
+  results.push(await run("a file without a type goes by its address", { holdDelay: 1, item: { ...big, filename: "big" }, stored: { skipExts: ["zip"] } }, { state: "in_progress", said: "left to the browser: file type" }));
+  results.push(await run("another file type is taken", { holdDelay: 1, item: big, stored: { skipExts: ["pdf"] } }, { state: "cancelled", said: "taken by hyperdownload" }));
   results.push(await runTaps("a repeated tap is not sent again", () => ({ ok: true }), (got) => got.states.join() === "cancelled,cancelled" && got.adds === 1));
   results.push(await runTaps("a failed tap can be tried again", (n) => (n === 1 ? { ok: false, error: "not running" } : { ok: true }), (got) => got.states.join() === "in_progress,cancelled" && got.adds === 2, 100));
   results.push(await runMagnet("a clicked magnet link is taken", {}, { sent: 1, opened: 0, said: "Some film" }));
@@ -237,6 +297,7 @@ async function runMagnet(name, { href = "magnet:?xt=urn:btih:abc&dn=Some%20film"
   results.push(await runMagnet("a magnet link clicked with Ctrl is left alone", { click: { ctrlKey: true } }, { opened: 1 }));
   results.push(await runMagnet("a click the page handled itself is left alone", { click: { defaultPrevented: true } }, { opened: 1 }));
   results.push(await runMagnet("an ordinary link is left alone", { href: "https://example.com/a.html" }, { opened: 1 }));
+  results.push(...(await runPopup()));
   results.push(checkLocales());
   results.push(await run("Korean locale marks taken downloads", { holdDelay: 1, item: big, locale: "ko" }, { state: "cancelled", said: "hyperdownload로 받음", taken: true }));
   results.push(await run("Korean locale formats browser fallback reasons", { holdDelay: 1, item: small, locale: "ko" }, { state: "in_progress", said: "브라우저에 맡김: 작은 파일", taken: false }));
