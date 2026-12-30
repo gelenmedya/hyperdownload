@@ -105,3 +105,30 @@ async fn a_torrent_of_two_files_waits_for_the_choice_and_downloads_only_the_chos
     assert!(a_len == 0 || v.files.unwrap()[0].progress < files[0].1.len() as u64, "the file not chosen was not downloaded");
     e.shutdown().await;
 }
+
+/// A program that names the torrent's folder itself got a second one of the same name in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_torrent_can_go_into_the_named_folder_itself() {
+    let _g = engine_lock().await;
+    let sw = Swarm::start(&[MIB, MIB]).await;
+    let data = tempfile::tempdir().unwrap();
+    let e = Engine::start(EngineConfig {
+        data_dir: data.path().to_owned(), default_download_dir: data.path().join("downloads"), storage: StorageMode::Disk, listen_port: 0,
+        ..Default::default()
+    }, Arc::new(|_| {})).await.unwrap();
+    let source = || AddSource::Bytes { name: "t.torrent".into(), data: sw.torrent_bytes.clone() };
+    let place = |key| std::path::PathBuf::from(e.view(e.resolved(key).unwrap(), false).unwrap().output_folder);
+    let (own, flat) = (data.path().join("own"), data.path().join("flat"));
+    let options = |dir: &std::path::Path, flat| AddOptions { dir: Some(dir.to_owned()), flat, files: Some(vec![0, 1]), paused: true, ..Default::default() };
+
+    let key = e.add_with(source(), options(&own, false));
+    assert!(wait_for(30, || e.resolved(key).is_some()).await);
+    assert_eq!(place(key).parent(), Some(own.as_path()), "a folder of its own there");
+    e.remove(e.resolved(key).unwrap(), false).await.unwrap();
+
+    let key = e.add_with(source(), options(&flat, true));
+    assert!(wait_for(30, || e.resolved(key).is_some()).await);
+    assert_eq!(place(key), flat);
+    e.remove(e.resolved(key).unwrap(), false).await.unwrap();
+    e.shutdown().await;
+}
