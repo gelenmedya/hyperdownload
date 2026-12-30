@@ -117,6 +117,11 @@ fn flag(options: &Value, key: &str) -> bool {
     options[key] == true || options[key] == "true"
 }
 
+/// "hd-own-folder": "false" with a "dir": a torrent of several files goes into that folder itself, not into one with its name there.
+fn is_flat(options: &Value) -> bool {
+    options.get("dir").is_some() && options.get("hd-own-folder").is_some() && !flag(options, "hd-own-folder")
+}
+
 // The Add sheet sends an explicit false for Start now. Ordinary aria2 callers omit
 // the option and follow the configured concurrency limit.
 fn force_on_add(options: &Value) -> bool {
@@ -127,6 +132,7 @@ fn add_options(options: &Value) -> AddOptions {
     AddOptions {
         dir: opt_str(options, "dir").map(PathBuf::from),
         sort_by_kind: flag(options, "hd-sort-by-kind"),
+        flat: is_flat(options),
         use_suggested: false,
         paused: flag(options, "pause"),
         preview: flag(options, "hd-preview"),
