@@ -94,6 +94,8 @@ const METHODS: &[&str] = &[
     "hd.state",
     "hd.peers",
     "hd.trackers",
+    "hd.getTurtle",
+    "hd.setTurtle",
     "hd.choices",
     "hd.claimChoice",
     "hd.previewStatus",
@@ -162,7 +164,7 @@ fn choice(p: &Pending) -> Value {
 pub(crate) async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Value, Fail> {
     if matches!(method, "aria2.addUri" | "aria2.addTorrent" | "hd.acceptPreview" | "hd.choose" |
         "aria2.pause" | "aria2.forcePause" | "aria2.unpause" | "aria2.forceStart" | "aria2.changePosition" |
-        "aria2.remove" | "aria2.forceRemove" | "aria2.changeGlobalOption") {
+        "aria2.remove" | "aria2.forceRemove" | "aria2.changeGlobalOption" | "hd.setTurtle") {
         let _guard = hub.admission.lock().await;
         hub.resolve_additions();
         let result = call_method(hub, method, params).await;
@@ -367,6 +369,15 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             Ok(json!("OK"))
         }
         // ---- HyperDownload's own
+        "hd.getTurtle" => Ok(hub.options.turtle()),
+        "hd.setTurtle" => {
+            let changes = params.first().filter(|v| v.is_object()).cloned().ok_or_else(|| bad("Expected an options object."))?;
+            let hub = hub.clone();
+            tokio::task::spawn_blocking(move || {
+                hub.options.set_turtle(&hub.data, &changes)?;
+                Ok(hub.options.turtle())
+            }).await.map_err(|e| bad(e.to_string()))?.map_err(|e: String| bad(e))
+        }
         "hd.peers" | "hd.trackers" => {
             let id = match hub::named(param_gid(params, 0)?) {
                 Named::Torrent(id) => id,
