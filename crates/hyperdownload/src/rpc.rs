@@ -103,6 +103,7 @@ const METHODS: &[&str] = &[
     "hd.choose",
     "hd.streamUrl",
     "hd.setUrl",
+    "hd.goOnWith",
 ];
 
 fn param_gid(params: &[Value], i: usize) -> Result<u64, Fail> {
@@ -367,6 +368,15 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             Ok(json!("OK"))
         }
         // ---- HyperDownload's own
+        // A waiting download goes on with an unfinished file on the disk (the whole path of the file it becomes).
+        "hd.goOnWith" => {
+            let gid = param_gid(params, 0)?;
+            let target = params.get(1).and_then(Value::as_str).map(PathBuf::from).filter(|p| p.is_absolute()).ok_or_else(|| bad("a whole path is needed"))?;
+            match hub::named(gid) {
+                Named::Http(g) if hub.go_on_with(g, &target) => Ok(json!("OK")),
+                _ => Err(bad("there is no unfinished file it can go on with")),
+            }
+        }
         "hd.peers" | "hd.trackers" => {
             let id = match hub::named(param_gid(params, 0)?) {
                 Named::Torrent(id) => id,

@@ -243,6 +243,22 @@ impl Hub {
         gid
     }
 
+    /// Lets a download that has not started go on with the unfinished file of `target`. False when that is not possible.
+    pub fn go_on_with(&self, gid: u64, target: &std::path::Path) -> bool {
+        let taken = {
+            let mut list = self.http.lock().unwrap();
+            // (two downloads never write into one file)
+            if list.iter().any(|j| j.download.target().as_deref() == Some(target)) { return false; }
+            let Some(job) = list.iter_mut().find(|j| j.gid == gid) else { return false };
+            let (Some(download), Some(dir)) = (job.download.go_on_with(target), target.parent()) else { return false };
+            download.share_limit(self.bandwidth.clone());
+            (job.download, job.dir) = (download, dir.to_path_buf());
+            true
+        };
+        self.save();
+        taken
+    }
+
     pub fn note_start(&self, gid: u64, from_sheet: bool) {
         #[cfg(windows)]
         self.notices.add(gid, from_sheet);
