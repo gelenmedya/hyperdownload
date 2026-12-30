@@ -1,9 +1,9 @@
 //! Every download the program holds: the HTTP ones (`hd-engine`) and the torrents (`hd-torrent`, torwatch's engine), each known
-//! by a GID as aria2 names them (16 hex digits). The HTTP downloads are listed in `jobs.json` so that a program started again shows
-//! the unfinished ones (paused) and the finished ones until they are cleared; the torrents keep their own session.
+//! by a GID as aria2 names them (16 hex digits). The HTTP downloads are listed in `jobs.json` so that a program started again goes on
+//! with those that ran and shows the paused and the finished ones until they are cleared; the torrents keep their own session.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hd_engine::{Download, Phase, Request, state_of};
@@ -64,10 +64,13 @@ struct Listed {
     limit: u32,
     gid: u64,
     url: String,
+    /// The link that was given, where it led on to `url`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    link: Option<String>,
     dir: PathBuf,
     /// The finished file, or the file it will be.
     target: Option<PathBuf>,
-    /// "paused", "complete", "error" or "removed"
+    /// "active" (it ran when this was written), "paused", "complete", "error" or "removed"
     status: String,
     #[serde(default)]
     error: Option<String>,
@@ -95,6 +98,8 @@ pub struct Hub {
     next: AtomicU64,
     /// What `jobs.json` was last written with: the same list is not written again (see [`Hub::save`]).
     saved: Mutex<Vec<u8>>,
+    /// The program is ending: the downloads are stopped for that, not by the user, and the list stays as it was before.
+    closing: AtomicBool,
 }
 
 /// Whether the list has to be written: it differs from what the file was last written with. Pure.
@@ -110,6 +115,7 @@ pub struct EndedJob {
     limit: u32,
     pub gid: u64,
     pub url: String,
+    link: Option<String>,
     pub dir: PathBuf,
     pub target: Option<PathBuf>,
     pub phase: Phase,
@@ -128,10 +134,10 @@ impl Hub {
             notices: Default::default(),
             admission: Default::default(), queue: Mutex::new(Queue::read(&data)), bandwidth: hd_engine::Limit::new(traffic.down),
             options, token, links: Default::default(), data, downloads, torrent, seeding, http: Mutex::new(Vec::new()),
-            ended: Mutex::new(Vec::new()), next: AtomicU64::new(1), saved: Mutex::new(Vec::new())
+            ended: Mutex::new(Vec::new()), next: AtomicU64::new(1), saved: Mutex::new(Vec::new()), closing: AtomicBool::new(false)
         };
-        hub.restore();
-        hub.restore_queue();
+        let going = hub.restore();
+        hub.restore_queue(going);
         hub
     }
 
@@ -148,59 +154,73 @@ impl Hub {
         }).await.unwrap_or_default()
     }
 
-    /// The HTTP downloads of the last run: the unfinished ones paused (from their state beside the file), the rest as they ended.
-    fn restore(&self) {
-        let Ok(bytes) = std::fs::read(self.jobs_file()) else { return };
+    /// The HTTP downloads of the last run: the unfinished ones from their state beside the file, the rest as they ended. Gives those
+    /// that were running when the program ended: they go on.
+    fn restore(&self) -> Vec<u64> {
+        let mut going = Vec::new();
+        let Ok(bytes) = std::fs::read(self.jobs_file()) else { return going };
         let Ok(list) = serde_json::from_slice::<Vec<Listed>>(&bytes) else {
             // (kept aside: the next save would write an empty list over it)
             let _ = std::fs::rename(self.jobs_file(), self.data.join("jobs.json.bad"));
-            return;
+            return going;
         };
+        // (in a list of another build two may name one file: neither may then remove it)
+        let targets: Vec<PathBuf> = list.iter().filter_map(|l| l.target.clone()).collect();
         let mut top = 0;
         for l in list {
             top = top.max(l.gid);
-            // (it was finished, and the program ended before the list said so: the file has its name and nothing unfinished is
-            // beside it. It was lost from the list, or shown as failed and fetched a second time)
-            if matches!(l.status.as_str(), "paused" | "active")
-                && let Some(target) = l.target.clone().filter(|t| t.is_file() && !hd_engine::part_of(t).exists()) {
-                let _ = std::fs::remove_file(state_of(&target));
-                self.ended.lock().unwrap().push(EndedJob { name: l.name, sha256: l.sha256, limit: l.limit,
-                    gid: l.gid, url: l.url, dir: l.dir, target: Some(target.clone()), phase: Phase::Done(target) });
-                continue;
-            }
-            let resumable = l.target.as_deref().map(state_of).filter(|s| s.exists());
-            match (l.status.as_str(), resumable) {
-                ("paused", None) if l.target.is_none() => {
-                    let download = Download::paused(Request { url: l.url, dir: l.dir.clone(), name: l.name, sha256: l.sha256, connections: self.options.connections(), ..Default::default() });
-                    download.set_limit(l.limit);
-                    download.share_limit(self.bandwidth.clone());
-                    self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download, dir: l.dir });
+            let mut ended = |phase| self.ended.lock().unwrap().push(EndedJob { name: l.name.clone(), sha256: l.sha256.clone(), limit: l.limit,
+                gid: l.gid, url: l.url.clone(), link: l.link.clone(), dir: l.dir.clone(), target: l.target.clone(), phase });
+            match l.status.as_str() {
+                // (it was finished, and the program ended before the list said so: the file has its name and nothing unfinished is
+                // beside it. It was lost from the list, or shown as failed and fetched a second time)
+                "paused" | "active" if l.target.as_deref().is_some_and(|t| t.is_file() && !hd_engine::part_of(t).exists()) => {
+                    let target = l.target.clone().unwrap_or_default();
+                    let _ = std::fs::remove_file(state_of(&target));
+                    ended(Phase::Done(target));
                 }
-                ("paused" | "active", Some(state)) => {
-                    if let Ok(d) = Download::paused_from(&state, Request { dir: l.dir.clone(), name: l.name, sha256: l.sha256, connections: self.options.connections(), ..Default::default() }) {
-                        d.set_limit(l.limit);
-                        d.share_limit(self.bandwidth.clone());
-                        self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download: d, dir: l.dir });
+                "paused" | "active" => {
+                    let has_state = l.target.as_deref().is_some_and(|t| state_of(t).exists());
+                    // (a drive that is not there now may come back with everything on it)
+                    if l.target.is_some() && !has_state && !l.dir.is_dir() {
+                        ended(Phase::Failed(format!("its folder is not there now: {}", l.dir.display())));
+                        continue;
+                    }
+                    let req = self.request_of(&l.url, l.link.as_deref(), &l.dir, l.name.clone(), l.sha256.clone());
+                    let sole = l.target.as_ref().is_some_and(|t| targets.iter().filter(|o| *o == t).count() == 1);
+                    match unfinished(l.target.as_deref(), req, sole) {
+                        Ok(download) => {
+                            download.set_limit(l.limit);
+                            download.share_limit(self.bandwidth.clone());
+                            self.http.lock().unwrap().push(HttpJob { gid: l.gid, added: None, download, dir: l.dir });
+                            if l.status == "active" { going.push(l.gid); }
+                        }
+                        Err(e) => ended(Phase::Failed(format!("how far it was can't be read ({e})"))),
                     }
                 }
-                ("complete", _) => self.ended.lock().unwrap().push(EndedJob { name: l.name, sha256: l.sha256, limit: l.limit,
-                    gid: l.gid, url: l.url, dir: l.dir, target: l.target.clone(), phase: Phase::Done(l.target.unwrap_or_default()) }),
-                ("removed", _) => {}
-                _ => self.ended.lock().unwrap().push(EndedJob {
-                    name: l.name, sha256: l.sha256, limit: l.limit,
-                    gid: l.gid,
-                    url: l.url,
-                    dir: l.dir,
-                    target: l.target,
-                    phase: Phase::Failed(l.error.unwrap_or_else(|| "the download was not finished".into())),
-                }),
+                "complete" => ended(Phase::Done(l.target.clone().unwrap_or_default())),
+                "removed" => {}
+                _ => ended(Phase::Failed(l.error.clone().unwrap_or_else(|| "the download was not finished".into()))),
             }
         }
         self.next.store(top + 1, Ordering::SeqCst);
+        going
+    }
+
+    /// (Where the link led to may have expired since: the link itself is asked, unless the state beside the file says how to go on.)
+    fn request_of(&self, url: &str, link: Option<&str>, dir: &Path, name: Option<String>, sha256: Option<String>) -> Request {
+        Request { url: link.unwrap_or(url).to_owned(), dir: dir.to_path_buf(), name, sha256, connections: self.options.connections(), ..Default::default() }
+    }
+
+    /// The program ends: the list keeps saying which downloads ran, and they go on when it is started again.
+    pub fn close(&self) {
+        self.save();
+        self.closing.store(true, Ordering::SeqCst);
     }
 
     /// Writes `jobs.json` (after any change, and now and then while downloads run).
     pub fn save(&self) {
+        if self.closing.load(Ordering::SeqCst) { return; }
         let mut list: Vec<Listed> = Vec::new();
         for j in self.http.lock().unwrap().iter() {
             let s = j.download.status();
@@ -208,11 +228,13 @@ impl Hub {
                 Phase::Done(_) => ("complete", None),
                 Phase::Failed(e) => ("error", Some(e.clone())),
                 Phase::Cancelled => ("removed", None),
+                _ if j.download.is_going() => ("active", None),
                 _ => ("paused", None),
             };
+            let target = if matches!(status, "active" | "paused") { j.download.own_target() } else { j.download.target() };
             list.push(Listed {
                 name: j.download.requested_name().map(str::to_owned), sha256: j.download.expected_sha256().map(str::to_owned),
-                limit: j.download.limit(), gid: j.gid, url: j.download.url(), dir: j.dir.clone(), target: j.download.target(), status: status.into(), error
+                limit: j.download.limit(), gid: j.gid, url: j.download.url(), link: j.download.link(), dir: j.dir.clone(), target, status: status.into(), error
             });
         }
         for e in self.ended.lock().unwrap().iter() {
@@ -222,7 +244,7 @@ impl Hub {
                 _ => ("removed", None),
             };
             list.push(Listed { name: e.name.clone(), sha256: e.sha256.clone(), limit: e.limit,
-                gid: e.gid, url: e.url.clone(), dir: e.dir.clone(), target: e.target.clone(), status: status.into(), error });
+                gid: e.gid, url: e.url.clone(), link: e.link.clone(), dir: e.dir.clone(), target: e.target.clone(), status: status.into(), error });
         }
         if let Ok(bytes) = serde_json::to_vec_pretty(&list) {
             // The timer asks every five seconds, also while nothing is being downloaded: the same list was written over the file
@@ -268,11 +290,20 @@ impl Hub {
     pub fn retry_http(&self, gid: u64) -> Option<Download> {
         let failed = self.ended.lock().unwrap().iter()
             .find(|e| e.gid == gid && matches!(e.phase, Phase::Failed(_))).cloned()?;
-        let req = Request { url: failed.url, dir: failed.dir.clone(), name: failed.name,
-            sha256: failed.sha256, connections: self.options.connections(), ..Default::default() };
-        let download = failed.target.as_deref().map(state_of)
-            .and_then(|state| Download::paused_from(&state, req.clone()).ok())
-            .unwrap_or_else(|| Download::paused(req));
+        let req = self.request_of(&failed.url, failed.link.as_deref(), &failed.dir, failed.name, failed.sha256);
+        let sole = failed.target.as_ref().is_some_and(|t| {
+            !self.http.lock().unwrap().iter().any(|j| j.download.target().as_ref() == Some(t))
+                && self.ended.lock().unwrap().iter().filter(|e| e.target.as_ref() == Some(t)).count() == 1
+        });
+        let download = match unfinished(failed.target.as_deref(), req.clone(), sole) {
+            Ok(download) => download,
+            // (what it says is of no use: asked for again, the download starts from the beginning)
+            Err(e) if sole && e.kind() == std::io::ErrorKind::InvalidData => {
+                if let Some(target) = &failed.target { hd_engine::discard_left(target); }
+                unfinished(failed.target.as_deref(), req, sole).ok()?
+            }
+            Err(_) => Download::paused(req),
+        };
         download.share_limit(self.bandwidth.clone());
         download.set_limit(failed.limit);
         let mut http = self.http.lock().unwrap();
@@ -355,6 +386,18 @@ pub fn default_downloads() -> PathBuf {
     std::env::var_os("USERPROFILE").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(".")).join("Downloads")
 }
 
+/// An unfinished download of an earlier run, paused: from its state, or from the start when there is none (the program ended before
+/// the first was written, or the server does not do ranges). What such a one left is removed when it is this download's alone.
+fn unfinished(target: Option<&Path>, req: Request, sole: bool) -> std::io::Result<Download> {
+    let Some(target) = target else { return Ok(Download::paused(req)) };
+    let state = state_of(target);
+    if state.exists() {
+        return Download::paused_from(&state, req);
+    }
+    if sole { hd_engine::discard_left(target); }
+    Ok(Download::paused(req))
+}
+
 pub fn ensure_dir(p: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(p)
 }
@@ -386,7 +429,9 @@ mod restored_list_tests {
         let hub = Hub::new("t".into(), data, down.clone(), engine.clone());
         let phase = |gid| hub.ended().into_iter().find(|e| e.gid == gid).map(|e| e.phase);
         assert_eq!(phase(1), Some(Phase::Done(down.join("whole.bin"))));
-        assert!(matches!(phase(2), Some(Phase::Failed(_))));
+        // (it waits to begin again from its link, and the other file is not its to remove)
+        assert!(phase(2).is_none() && hub.http(2).is_some_and(|d| d.status().phase == Phase::Paused));
+        assert_eq!(std::fs::read(down.join("half.bin")).unwrap(), b"another file");
         assert!(!state_of(&down.join("whole.bin")).exists());
         assert_eq!(std::fs::read(down.join("whole.bin")).unwrap(), b"all of it");
         engine.shutdown().await;
@@ -408,12 +453,10 @@ mod tests {
     /// A failed download of an earlier run is only listed: taken off the list, its unfinished files stayed on the disk for good.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_failed_download_takes_its_unfinished_files_along_and_no_others() {
-        use hd_torrent::engine::{EngineConfig, StorageMode};
         let tmp = tempfile::tempdir().unwrap();
         let (data, down) = (tmp.path().to_path_buf(), tmp.path().join("down"));
         std::fs::create_dir_all(&down).unwrap();
-        let engine = Engine::start(EngineConfig { data_dir: data.join("torrent"), default_download_dir: down.clone(), storage: StorageMode::Disk, listen_port: 0,
-            enable_dht: false, enable_lpd: false, enable_listen: false, enable_upnp: false }, Arc::new(|_| {})).await.unwrap();
+        let engine = engine(&data).await;
         let target = down.join("f.bin");
         let link = "http://a.example/f";
         // (the address the link led to had expired: the list names the link again)
@@ -425,6 +468,136 @@ mod tests {
             assert!(hub.forget(3));
             assert_eq!(hd_engine::part_of(&target).exists(), !goes, "{url}");
             assert_eq!(state_of(&target).exists(), !goes, "{url}");
+        }
+        engine.shutdown().await;
+    }
+
+    async fn engine(data: &Path) -> Arc<Engine> {
+        use hd_torrent::engine::{EngineConfig, StorageMode};
+        Engine::start(EngineConfig { data_dir: data.join("torrent"), default_download_dir: data.join("down"), storage: StorageMode::Disk, listen_port: 0,
+            enable_dht: false, enable_lpd: false, enable_listen: false, enable_upnp: false },
+            Arc::new(|_| {})).await.unwrap()
+    }
+
+    const MB: usize = 1 << 20;
+
+    /// A server of one 4 MB file, in ranges, about 1 MB/s for each connection.
+    fn serve(etag: &'static str) -> (String, Arc<Vec<u8>>) {
+        use std::io::{BufRead, Write};
+        let file: Arc<Vec<u8>> = Arc::new((0..4 * MB).map(|i| (i * 31 + i / 251) as u8).collect());
+        let (l, whole) = (std::net::TcpListener::bind("127.0.0.1:0").unwrap(), file.clone());
+        let at = format!("http://{}", l.local_addr().unwrap());
+        std::thread::spawn(move || for mut c in l.incoming().flatten() {
+            let whole = whole.clone();
+            std::thread::spawn(move || {
+                let head: Vec<String> = std::io::BufReader::new(c.try_clone().unwrap()).lines().map_while(Result::ok).take_while(|l| !l.is_empty()).collect();
+                let range = head.iter().find_map(|l| l.to_ascii_lowercase().strip_prefix("range: bytes=").map(str::to_owned)).unwrap_or("0-".into());
+                let (from, to) = range.split_once('-').unwrap();
+                let from: usize = from.parse().unwrap();
+                let to = to.parse::<usize>().map_or(whole.len(), |t| t + 1);
+                let _ = write!(c, "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{}/{}\r\nContent-Length: {}\r\nETag: {etag}\r\nConnection: close\r\n\r\n", to - 1, whole.len(), to - from);
+                for part in whole[from..to].chunks(MB / 50) {
+                    if c.write_all(part).is_err() { return; }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            });
+        });
+        (at, file)
+    }
+
+    async fn until(what: &str, ok: impl Fn() -> bool) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !ok() {
+            assert!(std::time::Instant::now() < end, "never: {what}");
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    fn listed(data: &Path) -> Vec<serde_json::Value> {
+        serde_json::from_slice(&std::fs::read(data.join("jobs.json")).unwrap()).unwrap()
+    }
+
+    /// The program ended (or was ended) with downloads running: they came back paused, or as an error when that was in the first
+    /// seconds. One that the user paused stays paused.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn what_ran_goes_on_when_the_program_is_started_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (data, down) = (tmp.path().to_path_buf(), tmp.path().join("down"));
+        let engine = engine(&data).await;
+        let hub = || Hub::new("t".into(), data.clone(), down.clone(), engine.clone());
+        let (at, file) = serve("\"v1\"");
+        let first = hub();
+        let add = |name: &str| first.add_http(Request { url: format!("{at}/{name}"), dir: down.clone(), connections: 2, ..Default::default() }, false, false, 0, false);
+        let (runs, held) = (add("runs.bin"), add("held.bin"));
+        first.advance().await;
+        let done = |gid| first.http(gid).unwrap().status().done;
+        until("some of both", || done(runs) > MB as u64 && done(held) > MB as u64 / 4).await;
+        first.http(held).unwrap().pause();
+        until("paused", || first.http(held).unwrap().phase() == Phase::Paused).await;
+        // as `shutdown` does it: the list is written before the downloads are stopped, and not after
+        first.close();
+        first.http(runs).unwrap().pause();
+        until("stopped", || first.http(runs).unwrap().phase() == Phase::Paused).await;
+        let kept = done(runs);
+        first.save();
+        assert_eq!(listed(&data).iter().map(|l| l["status"].as_str().unwrap().to_owned()).collect::<Vec<_>>(), ["active", "paused"]);
+
+        let second = hub();
+        assert_eq!(second.http(runs).unwrap().status().done, kept, "from where it was");
+        second.advance().await;
+        until("the rest of it", || matches!(second.http(runs).unwrap().phase(), Phase::Done(_))).await;
+        assert!(std::fs::read(down.join("runs.bin")).unwrap() == *file);
+        assert_eq!(second.http(held).unwrap().phase(), Phase::Paused);
+        second.http(held).unwrap().cancel();
+
+        // killed before the first state was written: no part of it can be gone on with, and none stays behind
+        let third = hub();
+        let gid = third.add_http(Request { url: format!("{at}/early.bin"), dir: down.clone(), connections: 2, ..Default::default() }, false, false, 0, false);
+        third.advance().await;
+        assert_eq!(listed(&data).iter().find(|l| l["gid"] == gid).unwrap()["status"], "active", "written as it starts");
+        until("its file", || third.http(gid).unwrap().own_target().is_some()).await;
+        third.save();
+        third.http(gid).unwrap().pause();
+        until("stopped", || third.http(gid).unwrap().phase() == Phase::Paused).await;
+        std::fs::remove_file(state_of(&down.join("early.bin"))).unwrap();
+        third.closing.store(true, Ordering::SeqCst);
+        let fourth = hub();
+        fourth.advance().await;
+        until("all of it", || matches!(fourth.http(gid).unwrap().phase(), Phase::Done(_))).await;
+        assert!(std::fs::read(down.join("early.bin")).unwrap() == *file);
+        let left: Vec<_> = std::fs::read_dir(&down).unwrap().flatten().map(|e| e.file_name()).filter(|n| n.to_string_lossy().contains("early")).collect();
+        assert_eq!(left, ["early.bin"]);
+        engine.shutdown().await;
+    }
+
+    /// A state file that a power cut or a disk error left unreadable took its download off the list.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_download_with_a_damaged_state_stays_listed_and_can_start_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (data, down) = (tmp.path().to_path_buf(), tmp.path().join("down"));
+        std::fs::create_dir_all(&down).unwrap();
+        let engine = engine(&data).await;
+        let (at, file) = serve("\"v1\"");
+        let piece = |start: usize, end: usize, done: usize| serde_json::json!({ "start": start, "end": end, "done": done });
+        let state = |name: &str, pieces: serde_json::Value| serde_json::json!({ "url": format!("{at}/d.bin"), "name": name, "total": 4 * MB, "pieces": pieces }).to_string();
+        for (case, bad) in [
+            ("empty", String::new()),
+            ("half", state("d.bin", serde_json::json!([piece(0, 4 * MB, MB)]))[..40].to_owned()),
+            ("a hole", state("d.bin", serde_json::json!([piece(0, MB, MB), piece(2 * MB, 4 * MB, 0)]))),
+            ("too much", state("d.bin", serde_json::json!([piece(0, 4 * MB, 5 * MB)]))),
+            ("another place", state("..\\d.bin", serde_json::json!([piece(0, 4 * MB, MB)]))),
+        ] {
+            let target = down.join("d.bin");
+            std::fs::write(hd_engine::part_of(&target), vec![0; 4 * MB]).unwrap();
+            std::fs::write(state_of(&target), bad).unwrap();
+            std::fs::write(data.join("jobs.json"), serde_json::json!([{ "gid": 7, "url": format!("{at}/d.bin"), "dir": down, "target": target, "status": "active" }]).to_string()).unwrap();
+            let hub = Hub::new("t".into(), data.clone(), down.clone(), engine.clone());
+            assert!(matches!(&hub.ended()[..], [e] if matches!(&e.phase, Phase::Failed(m) if m.contains("can't be read"))), "{case}");
+            hub.retry_http(7).unwrap().resume();
+            until(case, || matches!(hub.http(7).unwrap().phase(), Phase::Done(_))).await;
+            assert!(std::fs::read(&target).unwrap() == *file, "{case}");
+            assert_eq!(std::fs::read_dir(&down).unwrap().count(), 1, "{case}: nothing left behind");
+            std::fs::remove_file(&target).unwrap();
         }
         engine.shutdown().await;
     }
