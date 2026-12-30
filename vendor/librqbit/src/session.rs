@@ -1392,7 +1392,7 @@ impl Session {
                 id,
                 span,
                 info_hash,
-                trackers: trackers.into_iter().collect(),
+                trackers: parking_lot::RwLock::new(trackers.into_iter().collect()),
                 spawner: self.spawner.clone(),
                 peer_id: self.peer_id,
                 storage_factory,
@@ -1566,7 +1566,7 @@ impl Session {
         let is_private = t.with_metadata(|m| m.info.info().private).unwrap_or(false);
         self.make_peer_rx(
             t.info_hash(),
-            t.shared().trackers.iter().cloned().collect(),
+            t.shared().trackers.read().iter().cloned().collect(),
             announce,
             t.shared().options.force_tracker_interval,
             t.shared().options.initial_peers.clone(),
@@ -1649,6 +1649,45 @@ impl Session {
         {
             warn!(storage=?p, error=?e, "error updating metadata")
         }
+    }
+
+    /// hyperdownload patch: asks the trackers (and the DHT) for peers now, instead of at their next turn.
+    pub fn reannounce(self: &Arc<Self>, handle: &ManagedTorrentHandle) -> anyhow::Result<()> {
+        let live = handle.live().context("the torrent is not running")?;
+        if let Some(peer_rx) = self.make_peer_rx_managed_torrent(handle, true) {
+            crate::torrent_state::spawn_peer_adder(&live, peer_rx);
+        }
+        Ok(())
+    }
+
+    /// hyperdownload patch: adds trackers to a torrent and keeps them. Returns how many were new.
+    pub async fn add_trackers(
+        self: &Arc<Self>,
+        handle: &ManagedTorrentHandle,
+        urls: &[String],
+    ) -> anyhow::Result<usize> {
+        if handle.with_metadata(|m| m.info.info().private).unwrap_or(false) {
+            bail!("a private torrent keeps to its own tracker");
+        }
+        let urls = urls
+            .iter()
+            .filter_map(|u| url::Url::parse(u.trim()).ok())
+            .filter(|u| matches!(u.scheme(), "http" | "https" | "udp") && u.host().is_some())
+            .collect::<Vec<_>>();
+        if urls.is_empty() {
+            bail!("no http, https or udp tracker address");
+        }
+        let added = {
+            let mut trackers = handle.shared().trackers.write();
+            urls.into_iter().filter(|u| trackers.insert(u.clone())).count()
+        };
+        if added > 0 {
+            self.try_update_persistence_metadata(handle).await;
+            if handle.live().is_some() {
+                self.reannounce(handle)?;
+            }
+        }
+        Ok(added)
     }
 
     pub async fn pause(&self, handle: &ManagedTorrentHandle) -> anyhow::Result<()> {
