@@ -300,6 +300,24 @@ impl Download {
         true
     }
 
+    /// The same link was asked for again: a paused or failed download goes on from the link itself (where it led to before may have
+    /// expired) and with the session the browser sent this time, when it sent one.
+    pub fn ask_again(&self, req: &Request) {
+        let mut b = self.shared.book.lock().unwrap();
+        if !matches!(b.phase, Phase::Paused | Phase::Failed(_)) {
+            return;
+        }
+        if req.cookie.is_some() || !cookie_allowed(&b.cookie_url, &req.url) {
+            b.cookie = req.cookie.clone();
+        }
+        if req.referer.is_some() {
+            b.referer = req.referer.clone();
+        }
+        b.url = req.url.clone();
+        b.cookie_url = req.url.clone();
+        b.last_error = None;
+    }
+
     pub fn verified_sha256(&self) -> Option<&str> {
         let expected = self.shared.req.sha256.as_deref()?;
         matches!(self.shared.book.lock().unwrap().phase, Phase::Done(_)).then(|| expected.trim())
@@ -614,6 +632,16 @@ fn url_scope(url: &str) -> Option<(String, String, Option<u16>)> {
     } else {
         Some((scheme, host, (port != default_port).then_some(port)))
     }
+}
+
+/// Whether two addresses are one link. Everything counts but the part after `#`, which is never sent: two files often differ only in
+/// their query (`?id=1`, `?id=2`).
+pub fn same_link(a: &str, b: &str) -> bool {
+    fn rest(url: &str) -> Option<&str> {
+        let after = url.trim().split_once("://")?.1.split('#').next()?;
+        Some(after.find(['/', '?']).map_or("", |i| &after[i..])).map(|r| if r == "/" { "" } else { r })
+    }
+    url_scope(a).is_some_and(|s| Some(s) == url_scope(b)) && rest(a) == rest(b)
 }
 
 /// Returns whether a cookie obtained from `from_url` may be sent to `to_url`.
@@ -1797,6 +1825,30 @@ mod gdrive_tests {
         }
         assert!(!d.replace_url("https://cdn.example.com/third.zip".into()));
         assert_eq!(d.url(), "https://cdn.example.com/new.zip");
+    }
+
+    #[test]
+    fn a_link_is_the_same_only_when_all_that_is_sent_is() {
+        let link = "https://example.com/get?id=1";
+        for same in ["https://example.com/get?id=1", "HTTPS://Example.com:443/get?id=1#top"] {
+            assert!(same_link(link, same), "{same}");
+        }
+        for other in ["https://example.com/get?id=2", "https://example.com/get", "https://example.com/Get?id=1", "http://example.com/get?id=1", "https://a.example.com/get?id=1"] {
+            assert!(!same_link(link, other), "{other}");
+        }
+        assert!(same_link("http://example.com", "http://example.com/"));
+        assert!(!same_link("magnet:?xt=1", "magnet:?xt=1"));
+    }
+
+    #[test]
+    fn asking_again_takes_the_new_session_and_the_link_itself() {
+        let d = Download::paused(Request { url: "https://example.com/f".into(), cookie: Some("sid=old".into()), referer: Some("https://example.com/".into()), ..Default::default() });
+        d.shared.book.lock().unwrap().url = "https://cdn.example.net/f?expired".into();
+        d.ask_again(&Request { url: "https://example.com/f".into(), ..Default::default() });
+        assert_eq!((d.url().as_str(), effective_req(&d.shared).cookie.as_deref()), ("https://example.com/f", Some("sid=old")));
+        d.ask_again(&Request { url: "https://example.com/f".into(), cookie: Some("sid=new".into()), ..Default::default() });
+        let req = effective_req(&d.shared);
+        assert_eq!((req.cookie.as_deref(), req.referer.as_deref()), (Some("sid=new"), Some("https://example.com/")));
     }
 
     #[test]
