@@ -1000,3 +1000,19 @@ fn a_compression_we_cannot_undo_and_a_cut_compressed_file_fail_instead_of_saving
     assert!(matches!(d.wait().phase, Phase::Failed(_)));
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
 }
+
+/// A site that sends a signed-in user on to another page of its own: that request came without the cookie, and got the sign-in page.
+#[test]
+fn a_cookie_follows_a_redirect_on_its_own_site_and_to_no_other() {
+    let (other, there) = scripted(|_, _| plain("200 OK", "", b"elsewhere"));
+    let (at, here) = scripted(move |head, _| {
+        if head.starts_with("GET /away") { return plain("302 Found", &format!("Location: {other}/f.bin\r\n"), b""); }
+        if head.starts_with("GET /start") { return plain("302 Found", "Location: /f.bin\r\n", b""); }
+        if head.contains("sid=1") { plain("200 OK", "", b"the file") } else { plain("200 OK", "", b"please sign in") }
+    });
+    let get = |path: &str, name: &str| done_path(&Download::start(Request { url: format!("{at}{path}"), dir: folder(name), cookie: Some("sid=1".into()), ..Default::default() }));
+    assert_eq!(std::fs::read(get("/start", "cookie-same")).unwrap(), b"the file");
+    assert!(here.lock().unwrap().iter().all(|h| h.contains("sid=1")));
+    assert_eq!(std::fs::read(get("/away", "cookie-other")).unwrap(), b"elsewhere");
+    assert!(there.lock().unwrap().iter().all(|h| !h.contains("sid=1")), "another site never gets it");
+}
