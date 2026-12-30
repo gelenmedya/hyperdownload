@@ -70,6 +70,26 @@ pub struct Saved {
 }
 
 impl Saved {
+    /// The state in the file `at`. `InvalidData` when it is damaged: also one that can be read but can't be true, since a download
+    /// that went by it would be called complete with parts of the file missing.
+    pub fn read(at: &std::path::Path) -> std::io::Result<Saved> {
+        let bad = |why: String| std::io::Error::new(std::io::ErrorKind::InvalidData, why);
+        let saved: Saved = serde_json::from_slice(&std::fs::read(at)?).map_err(|e| bad(e.to_string()))?;
+        if saved.sound() { Ok(saved) } else { Err(bad("the saved progress is damaged".into())) }
+    }
+
+    /// Whether the pieces are the whole file, each byte once, and the name is one in the state's own folder.
+    fn sound(&self) -> bool {
+        let mut pieces: Vec<&Piece> = self.pieces.iter().collect();
+        pieces.sort_by_key(|p| (p.start, p.end));
+        let mut at = 0;
+        for p in pieces {
+            if p.start != at || p.end < p.start || p.done > p.end - p.start { return false; }
+            at = p.end;
+        }
+        self.total == Some(at) && !self.name.contains(['/', '\\', ':']) && !matches!(self.name.as_str(), "" | "." | "..")
+    }
+
     pub fn done(&self) -> u64 {
         self.pieces.iter().map(|p| p.done).sum()
     }
