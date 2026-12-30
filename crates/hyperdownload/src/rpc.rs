@@ -74,6 +74,8 @@ const METHODS: &[&str] = &[
     "aria2.pause",
     "aria2.forcePause",
     "aria2.unpause",
+    "aria2.pauseAll",
+    "aria2.unpauseAll",
     "aria2.forceStart",
     "aria2.changePosition",
     "aria2.tellStatus",
@@ -94,6 +96,9 @@ const METHODS: &[&str] = &[
     "hd.state",
     "hd.peers",
     "hd.trackers",
+    "hd.popupStatus",
+    "hd.getTurtle",
+    "hd.setTurtle",
     "hd.choices",
     "hd.claimChoice",
     "hd.previewStatus",
@@ -162,12 +167,16 @@ fn choice(p: &Pending) -> Value {
 pub(crate) async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<Value, Fail> {
     if matches!(method, "aria2.addUri" | "aria2.addTorrent" | "hd.acceptPreview" | "hd.choose" |
         "aria2.pause" | "aria2.forcePause" | "aria2.unpause" | "aria2.forceStart" | "aria2.changePosition" |
-        "aria2.remove" | "aria2.forceRemove" | "aria2.changeGlobalOption") {
+        "aria2.remove" | "aria2.forceRemove" | "aria2.changeGlobalOption" | "hd.setTurtle") {
         let _guard = hub.admission.lock().await;
         hub.resolve_additions();
         let result = call_method(hub, method, params).await;
         hub.advance().await;
         return result;
+    }
+    if matches!(method, "aria2.pauseAll" | "aria2.unpauseAll") {
+        pause_all(hub, method == "aria2.pauseAll").await;
+        return Ok(json!("OK"));
     }
     call_method(hub, method, params).await
 }
@@ -367,6 +376,16 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             Ok(json!("OK"))
         }
         // ---- HyperDownload's own
+        "hd.popupStatus" => Ok(popup_status(&all(hub), hub.options.turtle())),
+        "hd.getTurtle" => Ok(hub.options.turtle()),
+        "hd.setTurtle" => {
+            let changes = params.first().filter(|v| v.is_object()).cloned().ok_or_else(|| bad("Expected an options object."))?;
+            let hub = hub.clone();
+            tokio::task::spawn_blocking(move || {
+                hub.options.set_turtle(&hub.data, &changes)?;
+                Ok(hub.options.turtle())
+            }).await.map_err(|e| bad(e.to_string()))?.map_err(|e: String| bad(e))
+        }
         "hd.peers" | "hd.trackers" => {
             let id = match hub::named(param_gid(params, 0)?) {
                 Named::Torrent(id) => id,
@@ -544,7 +563,6 @@ fn all(hub: &Hub) -> Vec<Value> {
     downloads(hub, false)
 }
 
-#[cfg(windows)]
 pub async fn pause_all(hub: &Arc<Hub>, pause: bool) {
     // Hold admission across the whole batch so a pause doesn't immediately fill the slot again.
     let _guard = hub.admission.lock().await;
@@ -602,6 +620,32 @@ fn status_of(hub: &Hub, gid: u64) -> Option<Value> {
     }?;
     hub.mark_waiting(std::slice::from_mut(&mut row));
     Some(row)
+}
+
+/// What the browser extension's popup shows, in one small answer: slow mode, and the first downloads that are not finished.
+fn popup_status(rows: &[Value], turtle: Value) -> Value {
+    let number = |row: &Value, key: &str| row[key].as_str().and_then(|n| n.parse::<u64>().ok()).unwrap_or(0);
+    let short = |s: &str, max: usize| s.chars().take(max).collect::<String>();
+    let open: Vec<&Value> = rows.iter()
+        .filter(|r| r["hdSeeding"] != true && matches!(r["status"].as_str(), Some("active" | "paused" | "waiting" | "error"))).collect();
+    let count = |status: &str| open.iter().filter(|r| r["status"] == status).count();
+    let items: Vec<Value> = open.iter().take(8).map(|r| {
+        let path = r["files"][0]["path"].as_str().and_then(|p| p.rsplit(['\\', '/']).next());
+        let url = r["files"][0]["uris"][0]["uri"].as_str();
+        let name = [r["hdTitle"].as_str(), r["bittorrent"]["info"]["name"].as_str(), path, url].into_iter().flatten().find(|n| !n.is_empty());
+        let (done, total, speed) = (number(r, "completedLength"), number(r, "totalLength"), number(r, "downloadSpeed"));
+        json!({
+            "gid": r["gid"], "status": r["status"], "name": short(name.unwrap_or("download"), 180), "done": done, "total": total, "speed": speed,
+            "eta": r["hdEta"].as_u64().or_else(|| (speed > 0 && total > done).then(|| (total - done) / speed)),
+            "error": short(r["errorMessage"].as_str().unwrap_or_default(), 240),
+        })
+    }).collect();
+    json!({
+        "ok": true, "running": true, "version": env!("CARGO_PKG_VERSION"),
+        "active": count("active"), "waiting": count("waiting"), "runningCount": count("active"), "pausedCount": count("paused"), "totalItems": open.len(),
+        "speed": open.iter().map(|r| number(r, "downloadSpeed")).sum::<u64>(),
+        "turtle": turtle, "items": items,
+    })
 }
 
 fn http_row(job: hub::HttpJob) -> Value {
@@ -1038,6 +1082,34 @@ mod state_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn everything_is_paused_and_goes_on_at_once() {
+        use hd_torrent::engine::{Engine, EngineConfig, StorageMode};
+        let _lock = swarm::engine_lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().to_path_buf();
+        let engine = Engine::start(EngineConfig {
+            data_dir: data.clone(), default_download_dir: data.join("downloads"), storage: StorageMode::Disk, listen_port: 0,
+            ..Default::default()
+        }, Arc::new(|_| {})).await.unwrap();
+        let hub = Arc::new(Hub::new("test".into(), data.clone(), data.join("downloads"), engine.clone()));
+        // (it takes connections and never answers)
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        dispatch(&hub, "aria2.changeGlobalOption", &[json!({"max-concurrent-downloads":1})]).await.unwrap();
+        for name in ["first", "second", "third"] {
+            dispatch(&hub, "aria2.addUri", &[json!([format!("http://{addr}/{name}")])]).await.unwrap();
+        }
+        let count = |status: &str| all(&hub).iter().filter(|r| r["status"] == status).count();
+        for _ in 0..2 {
+            assert!(swarm::wait_for(10, || (count("active"), count("waiting")) == (1, 2)).await);
+            assert_eq!(dispatch(&hub, "aria2.pauseAll", &[]).await.unwrap(), "OK");
+            assert!(swarm::wait_for(10, || count("paused") == 3).await, "a paused download leaves no slot to the next");
+            dispatch(&hub, "aria2.unpauseAll", &[]).await.unwrap();
+        }
+        engine.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn two_local_peers_and_a_change_from_the_files_tab() {
         use hd_torrent::engine::{Engine, EngineConfig, StorageMode};
         let _lock = swarm::engine_lock().await;
@@ -1087,6 +1159,24 @@ mod state_tests {
         assert!(!add_options(&json!({})).paused);
         assert!(METHODS.contains(&"hd.claimChoice"));
         assert!(METHODS.contains(&"hd.setUrl"));
+    }
+
+    #[test]
+    fn the_popup_gets_the_unfinished_downloads_only_and_few_of_them() {
+        let http = |status: &str, name: &str, speed: u64| json!({"gid":"01","status":status,"totalLength":"1000","completedLength":"400",
+            "downloadSpeed":speed.to_string(),"errorMessage":"","files":[{"path":format!("C:\\\\dl\\\\{name}"),"uris":[{"uri":"https://e.com/x?token=1"}]}]});
+        let mut rows = vec![http("active", "a.zip", 100), http("complete", "b.zip", 0), http("error", "c.zip", 0), http("removed", "d.zip", 0)];
+        let mut seeding = http("active", "e.mkv", 0);
+        seeding["hdSeeding"] = json!(true);
+        rows.push(seeding);
+        let s = popup_status(&rows, json!({"enabled": true}));
+        assert_eq!(s["items"].as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap()).collect::<Vec<_>>(), ["a.zip", "c.zip"]);
+        assert_eq!((&s["active"], &s["speed"], &s["totalItems"], &s["items"][0]["eta"]), (&json!(1), &json!(100), &json!(2), &json!(6)));
+        assert_eq!(s["turtle"]["enabled"], true);
+        let many = vec![http("paused", &"n".repeat(400), 0); 20];
+        let s = popup_status(&many, Value::Null);
+        assert_eq!((s["items"].as_array().unwrap().len(), &s["pausedCount"], &s["totalItems"]), (8, &json!(20), &json!(20)));
+        assert_eq!(s["items"][0]["name"].as_str().unwrap().len(), 180);
     }
 
     #[test]

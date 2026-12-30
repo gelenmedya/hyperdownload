@@ -114,5 +114,69 @@
   },
   "logTakenMagnet": {
     "message": "передано до hyperdownload (magnet-посилання)"
+  },
+  "slowMode": {
+    "message": "Повільний режим",
+    "description": "Popup switch: downloads run at the slow limit while it is on."
+  },
+  "slowModeLimit": {
+    "message": "Повільний режим ($LIMIT$)",
+    "description": "Popup switch, with the speed limit slow mode sets.",
+    "placeholders": {
+      "limit": {
+        "content": "$1",
+        "example": "1.0 MB/s"
+      }
+    }
+  },
+  "downloadsHeading": {
+    "message": "Завантаження",
+    "description": "Popup heading above the unfinished downloads."
+  },
+  "moreDownloads": {
+    "message": "і ще $COUNT$",
+    "description": "Popup line below the list when there are more unfinished downloads than it shows.",
+    "placeholders": {
+      "count": {
+        "content": "$1",
+        "example": "5"
+      }
+    }
+  },
+  "statusPaused": {
+    "message": "призупинено",
+    "description": "State of a paused download."
+  },
+  "statusWaiting": {
+    "message": "очікує",
+    "description": "State of a download that waits for its turn."
+  },
+  "statusFailed": {
+    "message": "помилка",
+    "description": "State of a failed download, when no reason is known."
+  },
+  "pauseAll": {
+    "message": "Призупинити все",
+    "description": "Button that pauses every download."
+  },
+  "resumeAll": {
+    "message": "Відновити все",
+    "description": "Button that resumes every paused download."
+  },
+  "pause": {
+    "message": "Призупинити",
+    "description": "Button that pauses one download."
+  },
+  "resume": {
+    "message": "Відновити",
+    "description": "Button that resumes one download."
+  },
+  "retry": {
+    "message": "Повторити",
+    "description": "Button that tries a failed download again."
+  },
+  "dismiss": {
+    "message": "Прибрати зі списку",
+    "description": "Tooltip of the button that takes a failed download off the list."
   }
 }
