@@ -250,6 +250,9 @@ pub struct Engine {
     /// Kullanıcının duraklattığı torrent'ler (info hash; `paused.json` ile kalıcı). Bizim iç
     /// `held` duraklatmamızdan ayrıdır: yeniden açılışta bunlar pencere uygulansa da duraklatılmış kalır.
     user_paused: Mutex<HashSet<String>>,
+    /// Files that were in the folder before the torrent was added, by info hash (`found.json`): removing the torrent with its files
+    /// leaves them, unless they are chosen in it. No entry for a torrent added before this was kept.
+    found: Mutex<HashMap<String, Vec<usize>>>,
     /// `adopt_window`un ilk başarısız denemesi (zaman aşımı iletisi için).
     adopt_started: Mutex<HashMap<usize, std::time::Instant>>,
 }
@@ -427,6 +430,7 @@ impl Engine {
             history: crate::history::History::load(data_dir),
             sources: Mutex::new(load_json_map(&data_dir.join("sources.json"))),
             user_paused: Mutex::new(load_json_set(&data_dir.join("paused.json"))),
+            found: Mutex::new(std::fs::read(data_dir.join("found.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()),
             adopt_started: Default::default(),
             held: Mutex::new(restored),
             window_errors: Default::default(),
@@ -745,6 +749,7 @@ impl Engine {
             .await?;
         let ListOnlyResponse {
             info,
+            info_hash,
             seen_peers,
             torrent_bytes,
             output_folder,
@@ -791,7 +796,14 @@ impl Engine {
             }
             root.join(output_folder.strip_prefix(&s.download_dir).unwrap_or(Path::new("")))
         });
-        self.add_to(torrent_bytes, only_files, seen_peers, folder, opts.paused, Some(key)).await
+        let found: Vec<usize> = info.iter_file_details().enumerate()
+            .filter(|(_, d)| d.filename.iter_components().fold(folder.clone().unwrap_or_else(|| output_folder.clone()), |p, c| p.join(&*c)).exists())
+            .map(|(i, _)| i).collect();
+        let hash = info_hash.as_string();
+        let known = self.session.with_torrents(|it| it.map(|(_, t)| t.info_hash()).any(|h| h == info_hash));
+        let id = self.add_to(torrent_bytes, only_files, seen_peers, folder, opts.paused, Some(key)).await?;
+        if !known { self.note_found(&hash, Some(found)); }
+        Ok(id)
     }
 
     /// Meta verisi hazır torrent'i oturuma ekler. Window kipinde duraklatılmış eklenir, pencere
@@ -996,6 +1008,48 @@ impl Engine {
                 }
             }
         });
+    }
+
+    fn note_found(&self, hash: &str, files: Option<Vec<usize>>) {
+        let mut all = self.found.lock().unwrap();
+        match files {
+            Some(files) => { all.insert(hash.to_string(), files); }
+            None if all.remove(hash).is_none() => return,
+            None => {}
+        }
+        let written = serde_json::to_vec(&*all).map_err(std::io::Error::from)
+            .and_then(|b| crate::history::write_atomic(&self.data_dir.join("found.json"), &b));
+        if let Err(e) = written {
+            tracing::warn!("found.json could not be written: {e}");
+        }
+    }
+
+    /// The files on the disk that go with a torrent: those chosen in it, and what the engine itself made for the others (a piece at
+    /// the edge of a chosen file is written into its neighbour too). Never one that was there before and is not chosen, one that
+    /// another torrent uses, or one reached through a link that leads out of the torrent's folder.
+    fn own_files(&self, view: &TorrentView) -> Vec<PathBuf> {
+        let Ok(root) = Path::new(&view.output_folder).canonicalize() else { return Vec::new() };
+        let Some(meta) = self.handle(view.id).ok().and_then(|h| h.metadata.load_full()) else { return Vec::new() };
+        let found = self.found.lock().unwrap().get(&view.info_hash).cloned();
+        let others = self.files_in_use(Some(view.id));
+        view.files.iter().flatten().filter_map(|f| {
+            if meta.file_infos.get(f.idx).is_none_or(|i| i.attrs.padding) { return None; }
+            let path = self.file_path(view.id, f.idx)?;
+            if others.contains(&same_path(&path)) { return None; }
+            let real = path.canonicalize().ok().filter(|p| p.starts_with(&root) && p.is_file())?;
+            let own = f.included || match &found {
+                Some(found) => !found.contains(&f.idx),
+                None => real.metadata().is_ok_and(|m| m.len() == 0),
+            };
+            own.then_some(real)
+        }).collect()
+    }
+
+    /// The files of every torrent but one, as [`same_path`] writes them.
+    fn files_in_use(&self, but: Option<usize>) -> HashSet<String> {
+        let ids: Vec<(usize, usize)> = self.session.with_torrents(|it| it.filter(|(id, _)| Some(*id) != but)
+            .map(|(id, t)| (id, t.metadata.load().as_ref().map_or(0, |m| m.file_infos.len()))).collect());
+        ids.into_iter().flat_map(|(id, n)| (0..n).filter_map(move |f| self.file_path(id, f))).map(|p| same_path(&p)).collect()
     }
 
     /// Dosyayı indirme kümesine ekler (oynatmadan önce) veya kümeyi baştan belirler.
@@ -1343,7 +1397,7 @@ impl Engine {
     pub async fn remove(self: &Arc<Self>, id: usize, delete_files: bool) -> anyhow::Result<serde_json::Value> {
         let view = self.view(id, true).context("torrent bulunamadı")?;
         let paths: Vec<PathBuf> = if delete_files {
-            (0..view.file_count).filter_map(|f| self.file_path(id, f)).filter(|p| p.exists()).collect()
+            self.own_files(&view)
         } else {
             Vec::new()
         };
@@ -1363,8 +1417,10 @@ impl Engine {
         self.hls.invalidate(id);
         self.media_cache.lock().unwrap().retain(|(hash, _), _| *hash != view.info_hash);
         self.session
-            .delete(librqbit::api::TorrentIdOrHash::Id(id), delete_files)
+            // (it would delete every file the torrent names, whoever put it there: the files are removed here)
+            .delete(librqbit::api::TorrentIdOrHash::Id(id), false)
             .await?;
+        self.note_found(&view.info_hash, None);
         self.times.lock().unwrap().remove(&id);
 
         let mut leftover = Vec::new();
@@ -1373,19 +1429,25 @@ impl Engine {
                 leftover.push(p.clone());
             }
         }
-        // Çok dosyalı torrent'in boş kalan klasörü (indirme klasörünün kendisi değil).
-        if delete_files && root != download_dir && root.starts_with(&download_dir) {
-            let _ = remove_empty_dirs(&root);
-        }
+        // The folders the files leave empty, and the torrent's own folder: never the folder the user saves to, nor another empty one in it.
+        let own_root = (view.file_count > 1 && root != download_dir && root.file_name().is_some_and(|n| n == view.name.as_str()))
+            .then(|| root.canonicalize().ok()).flatten();
+        let folders = move || remove_left_folders(&paths, &root, own_root.as_deref());
+        folders();
         if !leftover.is_empty() {
             let left = leftover.clone();
+            let this = self.clone();
             tokio::spawn(async move {
                 // Kilit (oynatıcı, antivirüs taraması) kalkınca silinir: 10 dakika boyunca dene.
                 let mut left = left;
                 for _ in 0..120 {
                     tokio::time::sleep(Duration::from_secs(5)).await;
+                    // (added again meanwhile: they are that torrent's now)
+                    let used = this.files_in_use(None);
+                    left.retain(|p| !used.contains(&same_path(p)));
                     left.retain(|p| p.exists() && std::fs::remove_file(p).is_err() && p.exists());
                     if left.is_empty() {
+                        folders();
                         break;
                     }
                 }
@@ -1632,14 +1694,22 @@ fn dir_size(dir: &Path) -> u64 {
 }
 
 /// Klasör ağacında yalnızca boş klasörleri siler (dosya içeren hiçbir şeye dokunmaz).
-fn remove_empty_dirs(dir: &Path) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let p = entry?.path();
-        if p.is_dir() {
-            let _ = remove_empty_dirs(&p);
-        }
+/// A path to compare with another: Windows does not tell capitals apart, and a real path there starts with `\\\\?\\`.
+fn same_path(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    if cfg!(windows) { s.strip_prefix(r"\\?\").unwrap_or(&s).to_lowercase() } else { s.into_owned() }
+}
+
+/// Removes the folders between the files and the torrent's folder, and `own_root`, that are empty now.
+fn remove_left_folders(files: &[PathBuf], root: &Path, own_root: Option<&Path>) {
+    let Ok(root) = root.canonicalize() else { return };
+    let mut dirs: Vec<&Path> = files.iter().flat_map(|f| f.ancestors().skip(1).take_while(|d| *d != root && d.starts_with(&root))).collect();
+    dirs.sort_unstable_by_key(|d| std::cmp::Reverse(d.components().count()));
+    dirs.dedup();
+    // (`remove_dir` refuses a folder that has anything in it)
+    for dir in dirs.into_iter().chain(own_root) {
+        let _ = std::fs::remove_dir(dir);
     }
-    std::fs::remove_dir(dir)
 }
 
 fn friendly_error(e: &anyhow::Error) -> String {
