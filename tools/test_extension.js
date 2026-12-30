@@ -239,7 +239,7 @@ async function runPopup() {
   const texts = (el) => el.children.map((c) => (c.children && c.children.length ? texts(c) : c.textContent)).flat().join("|");
   const list = ids.items.children.map(texts);
   const checks = {
-    "shows the downloads": !ids.live.hidden && list[0] === "film.mkv|Pause|×||50.0 MB / 100.0 MB · 2.0 MB/s · 0:25" && list[1] === "old.zip|Retry|×||0 KB · HTTP 403",
+    "shows the downloads": !ids.live.hidden && list[0] === "film.mkv|Pause|×||50.0 MB / 100.0 MB · 2.0 MB/s · 0:25" && list[1] === "old.zip|Retry|×||HTTP 403",
     "says how many more there are": ids.more.textContent === "and 8 more",
     "says what slow mode does": ids.slowLabel.textContent === "Slow mode (1.0 MB/s)" && ids.slow.checked === false,
   };
@@ -280,6 +280,12 @@ async function runPopup() {
   results.push(await run("a right-clicked address runs on in the browser", { holdDelay: 1, item: big, picked: [big.url] }, { state: "in_progress", said: "left to the browser: Save as" }));
   results.push(await run("another address is still taken after a right-click", { holdDelay: 1, item: big, picked: ["https://example.com/other.zip"] }, { state: "cancelled", said: "taken by hyperdownload" }));
   results.push(await run("switched off, nothing is held or noted", { holdDelay: 1, item: big, stored: { enabled: false } }, { state: "in_progress", said: "undefined" }));
+  const secret = { ...big, incognito: true };
+  results.push(await run("a private window's file is taken as before", { holdDelay: 1, item: secret }, { state: "cancelled", said: "taken by hyperdownload" }));
+  results.push(await run("private windows left to the browser are not noted", { holdDelay: 1, item: secret, stored: { skipPrivate: true } }, { state: "in_progress", said: "undefined" }));
+  results.push(await run("a file type of the list runs on in the browser", { holdDelay: 1, item: { ...big, filename: "C:\\dl.d\\Guide.PDF" }, stored: { skipExts: ["pdf"] } }, { state: "in_progress", said: "left to the browser: file type" }));
+  results.push(await run("a file without a type goes by its address", { holdDelay: 1, item: { ...big, filename: "big" }, stored: { skipExts: ["zip"] } }, { state: "in_progress", said: "left to the browser: file type" }));
+  results.push(await run("another file type is taken", { holdDelay: 1, item: big, stored: { skipExts: ["pdf"] } }, { state: "cancelled", said: "taken by hyperdownload" }));
   results.push(await runTaps("a repeated tap is not sent again", () => ({ ok: true }), (got) => got.states.join() === "cancelled,cancelled" && got.adds === 1));
   results.push(await runTaps("a failed tap can be tried again", (n) => (n === 1 ? { ok: false, error: "not running" } : { ok: true }), (got) => got.states.join() === "in_progress,cancelled" && got.adds === 2, 100));
   results.push(await runMagnet("a clicked magnet link is taken", {}, { sent: 1, opened: 0, said: "Some film" }));

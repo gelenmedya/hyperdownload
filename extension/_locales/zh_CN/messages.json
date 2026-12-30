@@ -155,5 +155,29 @@
   "dismiss": {
     "message": "从列表中移除",
     "description": "Tooltip of the button that takes a failed download off the list."
+  },
+  "showInMenu": {
+    "message": "在右键菜单中显示",
+    "description": "Popup checkbox label for the entry in the browser's right-click menu."
+  },
+  "skipPrivateWindows": {
+    "message": "隐私窗口由浏览器下载",
+    "description": "Popup checkbox label: downloads of private windows are not taken."
+  },
+  "skippedTypesLabel": {
+    "message": "由浏览器下载的文件类型",
+    "description": "Popup label above the list of file extensions."
+  },
+  "excludeThisSite": {
+    "message": "排除此网站",
+    "description": "Popup button that adds the site of the open tab to the list left to the browser."
+  },
+  "clearLog": {
+    "message": "清除",
+    "description": "Popup button that empties the list of last downloads."
+  },
+  "reasonFileType": {
+    "message": "文件类型由浏览器下载",
+    "description": "Reason a download stayed in the browser because its file type is in the list."
   }
 }

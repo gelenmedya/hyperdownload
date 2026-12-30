@@ -178,5 +178,29 @@
   "dismiss": {
     "message": "Прибрати зі списку",
     "description": "Tooltip of the button that takes a failed download off the list."
+  },
+  "showInMenu": {
+    "message": "Показувати в контекстному меню",
+    "description": "Popup checkbox label for the entry in the browser's right-click menu."
+  },
+  "skipPrivateWindows": {
+    "message": "Залишати приватні вікна браузеру",
+    "description": "Popup checkbox label: downloads of private windows are not taken."
+  },
+  "skippedTypesLabel": {
+    "message": "Типи файлів, які залишати браузеру",
+    "description": "Popup label above the list of file extensions."
+  },
+  "excludeThisSite": {
+    "message": "Виключити цей сайт",
+    "description": "Popup button that adds the site of the open tab to the list left to the browser."
+  },
+  "clearLog": {
+    "message": "Очистити",
+    "description": "Popup button that empties the list of last downloads."
+  },
+  "reasonFileType": {
+    "message": "тип файлу залишено браузеру",
+    "description": "Reason a download stayed in the browser because its file type is in the list."
   }
 }

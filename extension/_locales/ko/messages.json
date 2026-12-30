@@ -142,5 +142,23 @@
   },
   "dismiss": {
     "message": "목록에서 제거"
+  },
+  "showInMenu": {
+    "message": "오른쪽 클릭 메뉴에 표시"
+  },
+  "skipPrivateWindows": {
+    "message": "비공개 창은 브라우저에 맡기기"
+  },
+  "skippedTypesLabel": {
+    "message": "브라우저에 맡길 파일 형식"
+  },
+  "excludeThisSite": {
+    "message": "이 사이트 제외"
+  },
+  "clearLog": {
+    "message": "지우기"
+  },
+  "reasonFileType": {
+    "message": "제외된 파일 형식"
   }
 }
