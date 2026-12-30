@@ -74,6 +74,8 @@ const METHODS: &[&str] = &[
     "aria2.pause",
     "aria2.forcePause",
     "aria2.unpause",
+    "aria2.pauseAll",
+    "aria2.unpauseAll",
     "aria2.forceStart",
     "aria2.changePosition",
     "aria2.tellStatus",
@@ -170,6 +172,10 @@ pub(crate) async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> 
         let result = call_method(hub, method, params).await;
         hub.advance().await;
         return result;
+    }
+    if matches!(method, "aria2.pauseAll" | "aria2.unpauseAll") {
+        pause_all(hub, method == "aria2.pauseAll").await;
+        return Ok(json!("OK"));
     }
     call_method(hub, method, params).await
 }
@@ -555,7 +561,6 @@ fn all(hub: &Hub) -> Vec<Value> {
     downloads(hub, false)
 }
 
-#[cfg(windows)]
 pub async fn pause_all(hub: &Arc<Hub>, pause: bool) {
     // Hold admission across the whole batch so a pause doesn't immediately fill the slot again.
     let _guard = hub.admission.lock().await;
@@ -1046,6 +1051,34 @@ mod state_tests {
         assert!(e.view(id, true).unwrap().files.unwrap().iter().all(|f| f.included));
         server.abort();
         e.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn everything_is_paused_and_goes_on_at_once() {
+        use hd_torrent::engine::{Engine, EngineConfig, StorageMode};
+        let _lock = swarm::engine_lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().to_path_buf();
+        let engine = Engine::start(EngineConfig {
+            data_dir: data.clone(), default_download_dir: data.join("downloads"), storage: StorageMode::Disk, listen_port: 0,
+            ..Default::default()
+        }, Arc::new(|_| {})).await.unwrap();
+        let hub = Arc::new(Hub::new("test".into(), data.clone(), data.join("downloads"), engine.clone()));
+        // (it takes connections and never answers)
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        dispatch(&hub, "aria2.changeGlobalOption", &[json!({"max-concurrent-downloads":1})]).await.unwrap();
+        for name in ["first", "second", "third"] {
+            dispatch(&hub, "aria2.addUri", &[json!([format!("http://{addr}/{name}")])]).await.unwrap();
+        }
+        let count = |status: &str| all(&hub).iter().filter(|r| r["status"] == status).count();
+        for _ in 0..2 {
+            assert!(swarm::wait_for(10, || (count("active"), count("waiting")) == (1, 2)).await);
+            assert_eq!(dispatch(&hub, "aria2.pauseAll", &[]).await.unwrap(), "OK");
+            assert!(swarm::wait_for(10, || count("paused") == 3).await, "a paused download leaves no slot to the next");
+            dispatch(&hub, "aria2.unpauseAll", &[]).await.unwrap();
+        }
+        engine.shutdown().await;
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
