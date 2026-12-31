@@ -98,14 +98,20 @@ impl Downloads {
         let p = self.look.palette;
         let mut filters = v_flex().id("filters").flex_1().min_h_0().overflow_y_scroll()
             .track_scroll(&self.sidebar_scroll).gap(space::XXS).p(space::SM);
+        let query = if self.show_history { self.search.read(cx).value().trim().to_lowercase() } else { String::new() };
         for (ix, f) in STATES.into_iter().chain(KINDS).enumerate() {
-            let count = self.state.rows.iter().filter(|r| r.matches(f)).count();
+            let count = if self.show_history {
+                self.history_count(f, &query)
+            } else {
+                self.state.rows.iter().filter(|r| r.matches(f)).count()
+            };
             let selected = self.filter == f;
             if f == Filter::Videos {
                 filters = filters.child(div().h(BORDER).flex_shrink_0().mx(space::XS).my(space::SM).bg(p.divider))
                     .when(!compact, |d| d.child(ty::CAPTION.apply(div()).px(space::SM).pb(space::XS)
                         .text_color(p.secondary).child("File types")));
             }
+            if self.show_history && ix > 0 && ix < STATES.len() { continue; }
             if count == 0 && !selected && ix > 0 && ix < STATES.len() { continue; }
             let mut label = format!("{} · {count}", f.label());
             if ix < STATES.len() { label.push_str(&format!("   Ctrl+{}", ix + 1)); }
@@ -140,14 +146,30 @@ impl Downloads {
 
     fn toolbar(&self, cx: &Context<Self>) -> Stateful<Div> {
         let p = self.look.palette;
-        let label = if self.selected.len() > 1 { format!("{} selected", self.selected.len()) }
+        let query = if self.show_history { self.search.read(cx).value().trim().to_lowercase() } else { String::new() };
+        let label = if self.show_history {
+            let n = self.history_count(self.filter, &query);
+            if self.filter == Filter::All { format!("History · {n}") } else { format!("{} · {n}", self.filter.label()) }
+        } else if self.selected.len() > 1 { format!("{} selected", self.selected.len()) }
             else if self.filter == Filter::All { format!("Downloads · {}", self.visible.len()) }
             else { format!("{} · {}", self.filter.label(), self.visible.len()) };
+        let hist_on = self.show_history;
+        let hist_label = if self.finished.is_empty() { "History".into() } else { format!("History ({})", self.finished.len()) };
         h_flex().id("toolbar").flex_shrink_0().px(space::LG).h(rems(3.25)).gap(space::SM)
             .border_b(BORDER).border_color(p.divider)
             .child(ty::LABEL.apply(div()).min_w_0().flex_1().truncate().child(label))
-            .when(self.busy, |d| d.child(ty::CAPTION.apply(div()).text_color(p.secondary).child("Updating…")))
-            .when(!self.visible.is_empty(), |d| d.child(button("sort", "Sort downloads", p)
+            .when(self.busy && !hist_on, |d| d.child(ty::CAPTION.apply(div()).text_color(p.secondary).child("Updating…")))
+            .when(hist_on, |d| d.child(action(I::RotateCw, "Refresh history", p)
+                .on_click(cx.listener(|v, _, _, cx| v.reload_finished(cx)))))
+            .child(button("history-btn", if hist_on { "Hide download history" } else { "Show download history" }, p)
+                .px(space::SM).h(rems(2.))
+                .when_else(hist_on,
+                    |d| d.bg(p.selection).border_color(p.accent).text_color(p.accent),
+                    |d| d.text_color(p.secondary))
+                .child(Icon::new(I::Clock).size(icon::SM).text_color(if hist_on { p.accent } else { p.secondary }))
+                .child(hist_label)
+                .on_click(cx.listener(|v, _, _, cx| v.toggle_history(cx))))
+            .when(!hist_on && !self.visible.is_empty(), |d| d.child(button("sort", "Sort downloads", p)
                 .px(space::SM).h(rems(2.)).text_color(p.secondary)
                 .child(Icon::new(I::ArrowDownWideNarrow).size(icon::SM))
                 .child(self.sort().label()).child(Icon::new(I::ChevronDown).size(icon::XS))
@@ -356,16 +378,19 @@ impl Downloads {
         let height = self.list.viewport_bounds().size.height;
         let indicator = scrollbar::vertical_indicator(height, height + self.list.max_offset_for_scrollbar().y,
             -self.list.scroll_px_offset_for_scrollbar().y, tokens::scroll::MIN_LENGTH, p.secondary);
+        let query = if self.show_history { self.search.read(cx).value().trim().to_lowercase() } else { String::new() };
         let panel = v_flex().relative().h_full().min_w_0().flex_1().bg(p.content)
             .child(self.toolbar(cx))
             .children(self.error_banner(cx))
-            .child(v_flex().id("downloads").track_focus(&self.focus).role(Role::List).aria_label("Downloads")
-                .relative().flex_1().min_h_0().overflow_hidden().border(px(2.)).border_color(transparent_black())
-                .when(self.cursor.is_none(), |d| d.focus_visible(|s| s.border_color(p.accent)))
-                .when_else(self.visible.is_empty(), |d| d.child(self.empty(cx)), |d| {
-                    d.child(list(self.list.clone(), cx.processor(Self::row)).size_full()).children(indicator)
-                }))
-            .when(self.sort_open, |d| d.child(self.sorts(window, cx)));
+            .when_else(self.show_history,
+                |d| d.child(self.history_list(&query, cx)),
+                |d| d.child(v_flex().id("downloads").track_focus(&self.focus).role(Role::List).aria_label("Downloads")
+                    .relative().flex_1().min_h_0().overflow_hidden().border(px(2.)).border_color(transparent_black())
+                    .when(self.cursor.is_none(), |d| d.focus_visible(|s| s.border_color(p.accent)))
+                    .when_else(self.visible.is_empty(), |d| d.child(self.empty(cx)), |d| {
+                        d.child(list(self.list.clone(), cx.processor(Self::row)).size_full()).children(indicator)
+                    }))
+                    .when(self.sort_open, |d| d.child(self.sorts(window, cx))));
         let count = |f| self.state.rows.iter().filter(|r| r.matches(f)).count();
         let status = format!("{} downloading · {} queued", count(Filter::Downloading), count(Filter::Queued));
         let footer = ty::CAPTION.apply(h_flex()).h(rems(1.875)).flex_shrink_0().px(space::MD).gap(space::SM)
