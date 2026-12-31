@@ -121,6 +121,10 @@ impl Look {
             palette.window = gpui::black();
             palette.content = gpui::black();
             palette.sidebar = gpui::black();
+        } else if material == Material::Solid {
+            // Opaque solid windows have no Mica/Acrylic backdrop behind them; a translucent
+            // window tint from look.json composites over GPUI's light base canvas and washes out the UI.
+            palette.window.a = 1.0;
         }
         let g = &v["glass"];
         let value = |key: &str, d: f32| g[key].as_f64().map_or(d, |n| (n as f32).clamp(0., 100.));
@@ -239,6 +243,18 @@ mod tests {
         assert_eq!(look.rem, 16.);
         assert_eq!(look.glass(), None);
         assert_eq!(look.background(true), WindowBackgroundAppearance::Opaque);
+    }
+
+    #[test]
+    fn solid_material_keeps_window_opaque() {
+        let data = br##"{
+            "version":1, "theme":"dark", "material":"solid",
+            "colors":{"window":"#20202066","sidebar":"#00000000","content":"#14141473"}
+        }"##;
+        let look = Look::resolve(Some(data), "dark", true, None);
+        assert_eq!(look.material, Material::Solid);
+        assert_eq!(look.background(false), WindowBackgroundAppearance::Opaque);
+        assert_eq!(look.palette.window.a, 1.0);
     }
 
     #[test]
