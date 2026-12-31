@@ -41,7 +41,9 @@ pub struct Downloads {
     pub offline: Option<String>,
     pub error: Option<String>,
     pub busy: bool,
-    revision: u64,
+    pub(crate) revision: u64,
+    bind_was_down: bool,
+    bind_restarted_at: Option<std::time::Instant>,
     pub dialog: Option<AnyView>,
     pub filter: Filter,
     sorts: HashMap<Filter, Sort>,
@@ -101,7 +103,8 @@ impl Downloads {
             sheet: None, incoming: vec![], offer_clipboard: false, banner: None, seen: HashSet::new(), dragging: false,
             places, client: None, look, glass: crate::glass::Glass::new(window), glass_watch: None, focus, search,
             logo: Arc::new(Image::from_bytes(ImageFormat::PNG, include_bytes!("../../../assets/hyperdownload-256.png").to_vec())),
-            state: Snapshot::default(), offline: None, error: None, busy: false, revision: 0, dialog: None,
+            state: Snapshot::default(), offline: None, error: None, busy: false, revision: 0,
+            bind_was_down: false, bind_restarted_at: None, dialog: None,
             filter: Filter::All, sorts: HashMap::new(), visible: vec![],
             list: ListState::new(0, ListAlignment::Top, px(160.)),
             selected: HashSet::new(), cursor: None, anchor: None, sort_open: false, more: None, loading: true,
@@ -206,7 +209,7 @@ impl Downloads {
         self.rebuild(true, cx);
     }
 
-    fn replace(&mut self, state: Snapshot, cx: &mut Context<Self>) {
+    pub(crate) fn replace(&mut self, state: Snapshot, cx: &mut Context<Self>) {
         self.history.record(&state.rows, std::time::Instant::now());
         if state != self.state {
             let moved = self.state.rows.iter().zip(&state.rows).any(|(a, b)| a.gid == b.gid && a.position != b.position);
@@ -225,6 +228,19 @@ impl Downloads {
             }
         }
         if self.page == Page::Downloads { self.refresh_detail(cx); }
+        let iface_empty = self.state.bind_iface().is_empty();
+        if iface_empty {
+            self.bind_was_down = false;
+        } else if self.state.bind_iface_up() {
+            let needs_restart = self.bind_was_down || self.state.torrent_bind["state"] == "blocked";
+            if needs_restart && !self.busy && self.bind_restarted_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(15)) {
+                self.bind_was_down = false;
+                self.bind_restarted_at = Some(std::time::Instant::now());
+                self.restart_engine_for_bind(cx);
+            }
+        } else if self.state.bind_unavailable() {
+            self.bind_was_down = true;
+        }
     }
 
     pub fn sort(&self) -> Sort {

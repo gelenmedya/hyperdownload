@@ -13,7 +13,7 @@ use crate::view::button;
 
 #[derive(Clone, Copy)]
 enum SettingAction {
-    Heading(I), Switch(&'static str, bool), Edit(&'static str), Folder, Limits, Player,
+    Heading(I), Switch(&'static str, bool), Edit(&'static str), Folder, Limits, Player, Interface,
     Register, Browser, Repository, Licence, TorrentLicence,
 }
 
@@ -42,6 +42,7 @@ const ROWS: &[Row] = &[
     (Switch("bt-enable-lpd", true), "Local peer discovery", "Find peers on your local network. Changes take effect when the engine restarts."),
     (Switch("hd-bt-listen", true), "Incoming connections", "Accept incoming peer connections on the listen port. Changes take effect when the engine restarts."),
     (Switch("hd-enable-upnp", true), "UPnP port forwarding", "Ask your router to forward the listen port. Changes take effect when the engine restarts."),
+    (Interface, "Network interface", "Bind all torrent traffic to one adapter. Fails closed if the selected adapter is missing or down."),
     #[cfg(windows)]
     (Register, "Open .torrent files and magnet links", "Register hyperdownload with Windows. Existing default apps stay in place."),
     (Heading(I::FileVideoCamera), "Watching", ""),
@@ -125,9 +126,69 @@ impl Downloads {
         cx.notify();
     }
 
-    fn save_setting(&mut self, key: &'static str, value: String, cx: &mut Context<Self>) {
+    pub(crate) fn save_setting(&mut self, key: &'static str, value: String, cx: &mut Context<Self>) {
         self.run_change(move |client| client.rpc("aria2.changeGlobalOption",
             vec![json!({ (key): value })]).map(|_| ()), cx);
+    }
+
+    pub(crate) fn restart_engine_for_bind(&mut self, cx: &mut Context<Self>) {
+        if self.busy { return; }
+        let Some(client) = self.client.clone() else { return; };
+        let places = self.places.clone();
+        self.revision += 1;
+        let revision = self.revision;
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move {
+                client.restart(&places)
+            }).await;
+            let _ = this.update(cx, |v, cx| {
+                if v.revision != revision { return; }
+                v.busy = false;
+                match result {
+                    Ok((new_client, state)) => {
+                        v.client = Some(new_client);
+                        v.replace(state, cx);
+                    }
+                    Err(err) => v.error = Some(err),
+                }
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    pub(crate) fn set_bind_interface(&mut self, value: String, cx: &mut Context<Self>) {
+        if self.busy { return; }
+        let Some(client) = self.client.clone() else { return; };
+        let places = self.places.clone();
+        self.revision += 1;
+        let revision = self.revision;
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move {
+                client.rpc("aria2.changeGlobalOption", vec![json!({
+                    "hd-torrent-bind-interface": value,
+                    "hd-torrent-bind-ignore-prompt": "false"
+                })])?;
+                client.restart(&places)
+            }).await;
+            let _ = this.update(cx, |v, cx| {
+                if v.revision != revision { return; }
+                v.busy = false;
+                match result {
+                    Ok((new_client, state)) => {
+                        v.client = Some(new_client);
+                        v.replace(state, cx);
+                    }
+                    Err(err) => v.error = Some(err),
+                }
+                cx.notify();
+            });
+        }).detach();
     }
 
     fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -212,6 +273,61 @@ impl Downloads {
             .when(!note.is_empty(), |d| d.child(ty::CAPTION.apply(div()).text_color(p.secondary).child(note)))
     }
 
+    fn interface_choices(&self, index: usize, cx: &Context<Self>) -> Div {
+        let p = self.look.palette;
+        let current = self.state.options["hd-torrent-bind-interface"].as_str().unwrap_or_default().trim().to_owned();
+        let mut names: Vec<(&str, &str)> = vec![("", "Automatic")];
+        for iface in &self.state.interfaces {
+            names.push((iface.as_str(), iface.as_str()));
+        }
+        if !current.is_empty() && !self.state.interfaces.iter().any(|s| s == &current) {
+            names.push((current.as_str(), current.as_str()));
+        }
+        let mut choices = h_flex().flex_wrap().gap(space::XS);
+        for (i, (id, name)) in names.iter().copied().enumerate() {
+            let selected = id == current;
+            let value = id.to_owned();
+            choices = choices.child(button(("iface", i), format!("Use {name} interface"), p)
+                .when(i == 0, |d| d.track_focus(&self.settings.controls[index]))
+                .aria_selected(selected).px(space::SM).h(rems(2.))
+                .when(selected, |d| d.bg(p.selection).text_color(p.accent)
+                    .child(Icon::new(I::Check).size(icon::SM)))
+                .child(name.to_owned()).on_click(cx.listener(move |v, _, _, cx| {
+                    if !selected { v.set_bind_interface(value.clone(), cx); }
+                })));
+        }
+        let bind_state = self.state.torrent_bind["state"].as_str().unwrap_or_default();
+        let blocked = self.state.bind_unavailable();
+        let note = if current.is_empty() {
+            if self.state.torrent_bind["restartNeeded"] == true {
+                "Restart needed to switch back to automatic interface selection.".to_owned()
+            } else {
+                String::new()
+            }
+        } else if blocked && bind_state != "blocked" {
+            format!("Blocked (fail-closed): network interface '{current}' is currently down.")
+        } else {
+            match bind_state {
+                "bound" => "Bound: all torrent sockets and tracker requests use this interface.".to_owned(),
+                "blocked" => {
+                    let err = self.state.torrent_bind["error"].as_str().unwrap_or("Interface is unavailable.");
+                    format!("Blocked (fail-closed): {err}")
+                }
+                _ => String::new(),
+            }
+        };
+        v_flex().gap(space::XS).child(choices)
+            .when(!note.is_empty(), |d| d.child(ty::CAPTION.apply(div()).text_color(p.secondary).child(note)))
+            .when(blocked, |d| d.child(h_flex().child(
+                button("iface-reset", "Switch back to Automatic", p)
+                    .px(space::SM).h(rems(2.)).bg(p.content)
+                    .child("Switch back to Automatic")
+                    .on_click(cx.listener(|v, _, _, cx| {
+                        v.set_bind_interface(String::new(), cx);
+                    })),
+            )))
+    }
+
     fn setting(&self, index: usize, row: Row, compact: bool, cx: &Context<Self>) -> Div {
         let (action, label, hint) = row;
         let p = self.look.palette;
@@ -270,6 +386,9 @@ impl Downloads {
             .border(BORDER).border_color(p.border).bg(p.card);
         if matches!(action, Player) {
             return card.flex_col().child(text).child(self.player_choices(index, cx));
+        }
+        if matches!(action, Interface) {
+            return card.flex_col().child(text).child(self.interface_choices(index, cx));
         }
         let control = if let Switch(key, default) = action {
             let on = options[key].as_str().map_or(default, |v| v == "true");

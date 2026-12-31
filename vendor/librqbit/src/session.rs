@@ -702,6 +702,20 @@ impl Session {
                     if let Some(bd) = opts.bind_device_name.as_ref() {
                         b = b.interface(bd);
                     }
+                    #[cfg(windows)]
+                    if let Some(bd) = bind_device.as_ref() {
+                        let local_ip = bd
+                            .ipv4_addr()
+                            .map(std::net::IpAddr::V4)
+                            .or_else(|| bd.ipv6_addr().map(std::net::IpAddr::V6))
+                            .with_context(|| {
+                                format!(
+                                    "bind device {} has no IP address for HTTP requests",
+                                    bd.name()
+                                )
+                            })?;
+                        b = b.local_address(local_ip);
+                    }
                     b
                 };
 

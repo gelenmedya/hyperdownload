@@ -15,7 +15,7 @@ pub mod socket;
 
 pub type TcpListener = MaybeDualstackSocket<tokio::net::TcpListener>;
 pub type UdpSocket = MaybeDualstackSocket<tokio::net::UdpSocket>;
-pub use bind_device::BindDevice;
+pub use bind_device::{BindDevice, list_interfaces};
 pub use connect::{ConnectOpts, tcp_connect};
 pub use multicast::{MulticastOpts, MulticastUdpSocket};
 pub use socket::BindOpts;

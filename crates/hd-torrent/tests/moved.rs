@@ -14,7 +14,7 @@ async fn a_moved_torrent_seeds_from_its_new_folder_without_downloading_again() {
     // (sizes of its own: an engine of another test with the same files would be found on the local network)
     let sw = Swarm::start(&[MIB + 77, MIB + 78, MIB + 79]).await;
     let data = tempfile::tempdir().unwrap();
-    let cfg = EngineConfig { data_dir: data.path().join("data"), default_download_dir: data.path().join("downloads"), storage: StorageMode::Disk, listen_port: 0, enable_dht: false, enable_lpd: false, enable_listen: true, enable_upnp: false };
+    let cfg = EngineConfig { data_dir: data.path().join("data"), default_download_dir: data.path().join("downloads"), storage: StorageMode::Disk, listen_port: 0, enable_dht: false, enable_lpd: false, enable_listen: true, enable_upnp: false, bind_interface: None };
     let engine = Engine::start(cfg, Arc::new(|_| {})).await.expect("engine start");
     let (id, _h) = sw.engine_add(&engine).await;
     engine.select_files(id, &[0, 2], true).await.unwrap();

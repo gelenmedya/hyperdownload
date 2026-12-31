@@ -242,6 +242,8 @@ impl Row {
 pub struct Snapshot {
     pub options: Value,
     pub players: Value,
+    pub interfaces: Vec<String>,
+    pub torrent_bind: Value,
     pub version: String,
     pub browser: String,
     pub slow: bool,
@@ -268,6 +270,9 @@ impl Snapshot {
         Ok(Self {
             options: v["options"].clone(),
             players: v["players"].clone(),
+            interfaces: v["interfaces"].as_array().into_iter().flatten()
+                .filter_map(|s| s.as_str().map(str::to_owned)).collect(),
+            torrent_bind: v["torrentBind"].clone(),
             version: v["version"].as_str().unwrap_or("Unknown").to_owned(),
             browser: String::new(),
             slow: v["options"]["hd-slow-mode"] == "true",
@@ -282,6 +287,32 @@ impl Snapshot {
             show_tray: v["options"]["hd-show-tray"] == "true",
             down: num(&v["stat"]["downloadSpeed"]), up: num(&v["stat"]["uploadSpeed"]), disk,
         })
+    }
+
+    pub fn bind_iface(&self) -> &str {
+        self.options["hd-torrent-bind-interface"].as_str().unwrap_or_default().trim()
+    }
+
+    pub fn bind_iface_up(&self) -> bool {
+        let iface = self.bind_iface();
+        !iface.is_empty() && self.interfaces.iter().any(|s| s.eq_ignore_ascii_case(iface))
+    }
+
+    pub fn bind_unavailable(&self) -> bool {
+        if self.bind_iface().is_empty() {
+            return false;
+        }
+        if self.torrent_bind["state"] == "blocked" {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            !self.bind_iface_up()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
     }
 
     pub fn visible(&self, filter: Filter, query: &str, sort: Sort) -> Vec<usize> {

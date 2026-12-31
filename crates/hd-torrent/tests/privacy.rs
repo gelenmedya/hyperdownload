@@ -38,6 +38,7 @@ async fn privacy_toggles_off_disable_listener_and_dht_even_on_add() {
         enable_lpd: false,
         enable_listen: false,
         enable_upnp: false,
+        bind_interface: None,
     };
     let engine = Engine::start(cfg, Arc::new(|_| {})).await.unwrap();
     assert!(engine.session.listen_addr().is_none(), "listener must be off when enable_listen=false");
