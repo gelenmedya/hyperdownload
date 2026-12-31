@@ -23,6 +23,9 @@ pub struct Downloads {
     pub wide_detail: bool,
     pub pane: Option<crate::detail::Pane>,
     pub history: crate::detail::History,
+    pub show_history: bool,
+    pub finished: Vec<crate::finished::Entry>,
+    pub finished_scroll: ScrollHandle,
     pub places: Places,
     pub client: Option<Client>,
     pub sheet: Option<Entity<crate::add::Sheet>>,
@@ -98,6 +101,8 @@ impl Downloads {
         let mut view = Self {
             page: Page::Downloads, settings: crate::settings::Settings::new(window, cx),
             placement, wide_detail, pane: None, history: Default::default(),
+            finished: Vec::new(), finished_scroll: ScrollHandle::new(),
+            show_history: false,
             sheet: None, incoming: vec![], offer_clipboard: false, banner: None, seen: HashSet::new(), dragging: false,
             places, client: None, look, glass: crate::glass::Glass::new(window), glass_watch: None, focus, search,
             logo: Arc::new(Image::from_bytes(ImageFormat::PNG, include_bytes!("../../../assets/hyperdownload-256.png").to_vec())),
@@ -108,6 +113,7 @@ impl Downloads {
             sort_focus: cx.focus_handle().tab_stop(true), sidebar_scroll: ScrollHandle::new(),
         };
         view.connect(cx);
+        view.reload_finished(cx);
         view.follow_glass(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let mut delay = 500;

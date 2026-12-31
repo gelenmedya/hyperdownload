@@ -5,6 +5,7 @@ mod bars;
 mod client;
 mod detail;
 mod downloads;
+mod finished;
 mod glass;
 mod launch;
 mod limits;
