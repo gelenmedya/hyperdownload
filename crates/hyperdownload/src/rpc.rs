@@ -214,12 +214,21 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             let connections = options.get("split").or_else(|| options.get("max-connection-per-server"))
                 .and_then(|n| n.as_str().and_then(|s| s.parse().ok()).or_else(|| n.as_u64().map(|n| n as usize)))
                 .unwrap_or_else(|| hub.options.connections());
-            let add = destination(hub, options);
-            let mut dir = add.dir.unwrap_or_else(|| hub.downloads.clone());
-            if add.sort_by_kind {
-                let name = opt_str(options, "out").or_else(|| hd_engine::names::from_url(&uri));
-                if let Some(kind) = name.as_deref().and_then(hd_torrent::folders::by_kind) { dir.push(kind); }
-            }
+            let name = opt_str(options, "out").or_else(|| hd_engine::names::from_url(&uri));
+            let dir = if opt_str(options, "dir").is_none()
+                && let Some(rule_dir) = hub.options.match_folder_rule(&uri, name.as_deref())
+            {
+                rule_dir
+            } else {
+                let add = destination(hub, options);
+                let mut dir = add.dir.unwrap_or_else(|| hub.downloads.clone());
+                if add.sort_by_kind
+                    && let Some(kind) = name.as_deref().and_then(hd_torrent::folders::by_kind)
+                {
+                    dir.push(kind);
+                }
+                dir
+            };
             let _ = hub::ensure_dir(&dir);
             // aria2's "checksum=sha-256=<hex>"
             let sha256 = opt_str(options, "checksum").and_then(|c| c.split_once('=').filter(|(k, _)| k.eq_ignore_ascii_case("sha-256")).map(|(_, v)| v.to_string()));
@@ -852,6 +861,16 @@ mod state_tests {
             let job = hub.http_job(gid_of(gid.as_str().unwrap()).unwrap()).unwrap();
             assert_eq!(job.dir, expected);
         }
+        let ruled = data.join("ruled-mods");
+        dispatch(&hub, "aria2.changeGlobalOption", &[json!({
+            "hd-folder-rules": format!("mods.example.org | Archives => {}", ruled.display())
+        })]).await.unwrap();
+        let gid = dispatch(&hub, "aria2.addUri", &[json!(["https://mods.example.org/pack.zip"]), json!({"pause":true})]).await.unwrap();
+        assert_eq!(hub.http_job(gid_of(gid.as_str().unwrap()).unwrap()).unwrap().dir, ruled);
+        let gid = dispatch(&hub, "aria2.addUri", &[json!(["https://mods.example.org/pack.zip"]), json!({"pause":true,"dir":legacy})]).await.unwrap();
+        assert_eq!(hub.http_job(gid_of(gid.as_str().unwrap()).unwrap()).unwrap().dir, legacy);
+        let gid = dispatch(&hub, "aria2.addUri", &[json!(["https://mods.example.org/trailer.mp4"]), json!({"pause":true})]).await.unwrap();
+        assert_eq!(hub.http_job(gid_of(gid.as_str().unwrap()).unwrap()).unwrap().dir, chosen.join("Videos"));
         engine.shutdown().await;
     }
 

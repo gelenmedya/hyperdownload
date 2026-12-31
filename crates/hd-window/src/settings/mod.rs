@@ -25,6 +25,7 @@ const ROWS: &[Row] = &[
     (Heading(I::FolderOpen), "General", ""),
     (Folder, "Download folder", ""),
     (Switch("hd-sort-by-kind", false), "Sort into folders by kind", "Group videos, music, archives, programs and documents. Other files stay in the download folder."),
+    (Edit("hd-folder-rules"), "Folder rules by address", "One rule per line: domains [| kind] => folder (e.g. github.com | Archives => C:\\Downloads\\Code)."),
     (Switch("hd-open-windows-links", true), "Open the window for links from Windows", "Show the Add sheet for magnet links and .torrent files."),
     (Switch("hd-offer-clipboard", false), "Offer links from the clipboard", "Show a suggestion when you return to the window."),
     #[cfg(windows)]
@@ -237,6 +238,14 @@ impl Downloads {
                     ("seed-time", _) => format!("{text} min"),
                     ("seed-ratio", "0" | "0.0") => "Unlimited".into(),
                     ("hd-subtitle-language", _) => text.to_ascii_uppercase(),
+                    ("hd-folder-rules", _) => {
+                        let count = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).count();
+                        match count {
+                            0 => "None".into(),
+                            1 => "1 rule".into(),
+                            n => format!("{n} rules"),
+                        }
+                    }
                     _ => text.to_owned(),
                 };
                 "Edit"

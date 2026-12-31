@@ -19,6 +19,73 @@ const SWITCHES: [(&str, bool); 18] = [
 ];
 const PORT: &str = "listen-port";
 const SPLIT: &str = "split";
+const FOLDER_RULES: &str = "hd-folder-rules";
+const RULE_KINDS: [&str; 6] = ["Videos", "Music", "Archives", "Programs", "Documents", "Other"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderRule {
+    pub domains: Vec<String>,
+    pub kind: Option<String>,
+    pub dir: PathBuf,
+}
+
+pub fn parse_folder_rules(text: &str) -> Result<Vec<FolderRule>, String> {
+    let mut rules = Vec::new();
+    for (idx, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') { continue; }
+        let line_no = idx + 1;
+        let (lhs, rhs) = line.split_once("=>")
+            .ok_or_else(|| format!("Rule {line_no}: use 'domains [| kind] => folder'."))?;
+        let dir_text = rhs.trim();
+        if dir_text.is_empty() || !Path::new(dir_text).is_absolute() || dir_text.contains('\0') {
+            return Err(format!("Rule {line_no}: choose an absolute target folder."));
+        }
+        let (domain_part, kind) = match lhs.split_once('|') {
+            Some((d, k)) => {
+                let k = k.trim();
+                let canonical = RULE_KINDS.iter().find(|v| v.eq_ignore_ascii_case(k))
+                    .ok_or_else(|| format!("Rule {line_no}: unknown file type '{k}'. Use Videos, Music, Archives, Programs, Documents or Other."))?;
+                (d, Some((*canonical).to_string()))
+            }
+            None => (lhs, None),
+        };
+        let mut domains = Vec::new();
+        for pat in domain_part.split(',') {
+            let p = pat.trim().to_ascii_lowercase();
+            if p.is_empty() { continue; }
+            if p.contains(char::is_whitespace) {
+                return Err(format!("Rule {line_no}: domain pattern '{p}' cannot contain spaces."));
+            }
+            domains.push(p);
+        }
+        if domains.is_empty() {
+            return Err(format!("Rule {line_no}: enter at least one domain or URL pattern."));
+        }
+        rules.push(FolderRule { domains, kind, dir: PathBuf::from(dir_text) });
+    }
+    Ok(rules)
+}
+
+pub fn match_folder_rule(rules: &[FolderRule], url: &str, filename: Option<&str>) -> Option<PathBuf> {
+    if rules.is_empty() { return None; }
+    let no_scheme = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let host_and_path = no_scheme.split(['?', '#']).next().unwrap_or(no_scheme).to_ascii_lowercase();
+    let authority = host_and_path.split('/').next().unwrap_or_default();
+    let host_port = authority.rsplit('@').next().unwrap_or(authority);
+    let host = host_port.split(':').next().unwrap_or(host_port);
+    let file_kind = filename.and_then(hd_torrent::folders::by_kind).unwrap_or("Other");
+    for rule in rules {
+        let domain_hit = rule.domains.iter().any(|pat| {
+            if pat.contains('/') { host_and_path.contains(pat.as_str()) }
+            else { host == pat || host.ends_with(&format!(".{pat}")) }
+        });
+        if !domain_hit { continue; }
+        if rule.kind.as_deref().is_some_and(|k| !k.eq_ignore_ascii_case(file_kind)) { continue; }
+        return Some(rule.dir.clone());
+    }
+    None
+}
 const TEXT: [(&str, &str); 2] = [("hd-player", "built-in"), ("hd-subtitle-language", "tr")];
 const COUNT: &str = "max-concurrent-downloads";
 const RATES: [(&str, u32); 4] = [
@@ -116,6 +183,13 @@ impl Options {
         boolean(&self.0.lock().unwrap()["hd-sort-by-kind"]) == Some(true)
     }
 
+    pub fn match_folder_rule(&self, url: &str, filename: Option<&str>) -> Option<PathBuf> {
+        let text = self.0.lock().unwrap()[FOLDER_RULES].as_str().unwrap_or_default().to_owned();
+        if text.trim().is_empty() { return None; }
+        let rules = parse_folder_rules(&text).ok()?;
+        match_folder_rule(&rules, url, filename)
+    }
+
     pub fn apply(&self, engine: &hd_torrent::engine::Engine, seeding: &hd_torrent::seeding::Seeding) {
         let v = self.0.lock().unwrap();
         engine.apply_preferences(boolean(&v["hd-ask-files"]).unwrap_or(true),
@@ -141,6 +215,7 @@ impl Options {
         for (key, default) in TEXT {
             options[key] = json!(values[key].as_str().unwrap_or(default));
         }
+        options[FOLDER_RULES] = json!(values[FOLDER_RULES].as_str().unwrap_or(""));
         if let Some(dir) = values["dir"].as_str().filter(|s| !s.is_empty()) { options["dir"] = json!(dir); }
         options["max-connection-per-server"] = options[SPLIT].clone();
         options
@@ -199,6 +274,11 @@ impl Options {
                 return Err("Enter a two or three letter language code.".into());
             }
             next["hd-subtitle-language"] = json!(code.to_ascii_lowercase());
+        }
+        if let Some(value) = changes.get(FOLDER_RULES) {
+            let text = value.as_str().ok_or("Folder rules must be text.")?.trim();
+            parse_folder_rules(text)?;
+            next[FOLDER_RULES] = json!(text);
         }
         let mut seed = changes.clone();
         if seed.get("seed-time").is_some_and(|v| v.is_null() || v == "") {
@@ -338,5 +418,44 @@ mod tests {
             assert_eq!(exported[key], "false", "persisted for {key}");
             assert!(!restored.flag(key, true), "flag persisted for {key}");
         }
+    }
+
+    #[test]
+    fn folder_rules_parse_match_and_validate() {
+        let base = tempfile::tempdir().unwrap();
+        let code_dir = base.path().join("code");
+        let vid_dir = base.path().join("vids");
+        let path_dir = base.path().join("releases");
+        let text = format!(
+            "# comment\n\ngithub.com/org/repo => {}\ngithub.com, cdn.example.org | Archives => {}\nexample.org | Videos => {}\n",
+            path_dir.display(), code_dir.display(), vid_dir.display(),
+        );
+        let rules = parse_folder_rules(&text).unwrap();
+        assert_eq!(rules.len(), 3);
+        assert_eq!(match_folder_rule(&rules, "https://github.com/org/repo/archive/main.zip", Some("main.zip")), Some(path_dir.clone()));
+        assert_eq!(match_folder_rule(&rules, "https://sub.cdn.example.org/pack.7z?tok=1", Some("pack.7z")), Some(code_dir.clone()));
+        assert_eq!(match_folder_rule(&rules, "https://github.com/other/file.txt", Some("file.txt")), None);
+        assert_eq!(match_folder_rule(&rules, "https://example.org/clip.mp4", Some("clip.mp4")), Some(vid_dir.clone()));
+        assert_eq!(match_folder_rule(&rules, "https://example.org/clip.pdf", Some("clip.pdf")), None);
+        assert_eq!(match_folder_rule(&rules, "https://evilgithub.com/pack.zip", Some("pack.zip")), None);
+
+        let opts = Options::read(base.path());
+        assert_eq!(opts.export(json!({}))[FOLDER_RULES], "");
+        let saved_path = base.path().join("options.json");
+        opts.change(base.path(), &json!({ FOLDER_RULES: text })).unwrap();
+        let before = std::fs::read(&saved_path).unwrap();
+        for bad in [
+            "github.com => relative/dir".to_string(),
+            "no-arrow.com".to_string(),
+            format!("github.com | Bogus => {}", code_dir.display()),
+            format!("bad domain.com => {}", code_dir.display()),
+        ] {
+            assert!(opts.change(base.path(), &json!({ FOLDER_RULES: bad })).is_err(), "should fail: {bad}");
+            assert_eq!(std::fs::read(&saved_path).unwrap(), before);
+        }
+        let reloaded = Options::read(base.path());
+        assert_eq!(reloaded.match_folder_rule("https://github.com/a/b.zip", Some("b.zip")), Some(code_dir));
+        reloaded.change(base.path(), &json!({ FOLDER_RULES: "" })).unwrap();
+        assert_eq!(reloaded.match_folder_rule("https://github.com/a/b.zip", Some("b.zip")), None);
     }
 }

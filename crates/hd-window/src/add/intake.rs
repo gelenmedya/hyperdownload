@@ -162,6 +162,7 @@ impl Downloads {
             if sheet.existing.is_none() {
                 sheet.by_kind = self.state.options["hd-sort-by-kind"] == "true";
                 sheet.ask_files = self.state.options["hd-ask-files"] != "false";
+                sheet.has_rules = self.state.options["hd-folder-rules"].as_str().is_some_and(|s| !s.trim().is_empty());
             }
             sheet
         }));

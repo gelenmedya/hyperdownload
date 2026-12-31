@@ -1,6 +1,6 @@
 use gpui::*;
 use rf_ui::dialog::{Colors, Dialog, Form};
-use rf_ui::input::{Input, InputState};
+use rf_ui::input::{Input, InputState, Textarea};
 use rf_ui::scrollbar::ScrollbarMode;
 use rf_ui::tokens::{radius, space, typography as ty};
 use rf_ui::v_flex;
@@ -27,6 +27,19 @@ fn validate(key: &str, value: &str) -> std::result::Result<(), &'static str> {
             Err("Enter a number of 0 or more."),
         "hd-subtitle-language" if !(2..=3).contains(&value.len()) || !value.bytes().all(|b| b.is_ascii_alphabetic()) =>
             Err("Use a two or three letter language code, such as tr or en."),
+        "hd-folder-rules" => {
+            for raw in value.lines() {
+                let line = raw.trim();
+                if line.is_empty() || line.starts_with('#') { continue; }
+                let Some((lhs, rhs)) = line.split_once("=>") else {
+                    return Err("Use 'domains [| kind] => folder' on each line.");
+                };
+                if lhs.trim().is_empty() || rhs.trim().is_empty() {
+                    return Err("Each rule needs both a domain pattern and a folder.");
+                }
+            }
+            Ok(())
+        }
         _ => Ok(()),
     }
 }
@@ -43,11 +56,18 @@ impl Form for Editor {
     fn body(&self, window: &Window, cx: &mut Context<Dialog<Self>>) -> (Div, Colors) {
         let p = self.palette;
         let focused = self.focus_handle(cx).is_focused(window);
+        let border = if focused { p.accent } else { p.border };
+        let field = if self.key == "hd-folder-rules" {
+            div().flex_none().rounded(radius::SMALL).border(px(2.)).border_color(border)
+                .child(Textarea::dialog(&self.input, |_, _, _, _| {}, p.content, Some(border)))
+        } else {
+            div().flex_none().child(Input::new(&self.input, |_, _, _, _| {}).appearance(false)
+                .rounded(radius::SMALL).bg(p.content).h(rems(2.)).border(px(2.))
+                .border_color(border))
+        };
         let body = v_flex().gap(space::SM)
             .child(ty::CAPTION.apply(div()).flex_none().text_color(p.secondary).child(self.hint))
-            .child(div().flex_none().child(Input::new(&self.input, |_, _, _, _| {}).appearance(false)
-                .rounded(radius::SMALL).bg(p.content).h(rems(2.)).border(px(2.))
-                .border_color(if focused { p.accent } else { p.border })));
+            .child(field);
         (body, Colors {
             card: p.card, text: p.text, border: p.border, danger: p.danger,
             normal: [p.card, p.card.blend(p.hover), p.card.blend(p.pressed)],
@@ -67,10 +87,16 @@ impl Downloads {
         window: &mut Window, cx: &mut Context<Self>) {
         let value = self.state.options[key].as_str().unwrap_or_default().to_owned();
         let input = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder(if key == "seed-time" { "Unlimited" } else { label });
+            let placeholder = match key {
+                "seed-time" => "Unlimited",
+                "hd-folder-rules" => "github.com | Archives => C:\\Downloads\\Code",
+                _ => label,
+            };
+            let mut input = InputState::new(window, cx).placeholder(placeholder);
+            if key == "hd-folder-rules" { input = input.rows(5); }
             input.set_context_menu_enabled(false);
             input.set_value(value, window, cx);
-            input.select_all(window, cx);
+            if key != "hd-folder-rules" { input.select_all(window, cx); }
             input
         });
         let owner = cx.weak_entity();
@@ -91,6 +117,8 @@ mod tests {
         for (key, valid, invalid) in [
             ("seed-time", "", "-1"), ("seed-time", "0", "inf"), ("seed-ratio", "1.25", "NaN"),
             ("listen-port", "65535", "0"), ("split", "0", "17"), ("hd-subtitle-language", "tr", "123"),
+            ("hd-folder-rules", "# comment\ngithub.com => C:\\Code", "github.com"),
+            ("hd-folder-rules", "", "github.com => "),
         ] {
             assert!(validate(key, valid).is_ok());
             assert!(validate(key, invalid).is_err());
