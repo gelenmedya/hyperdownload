@@ -13,8 +13,71 @@ pub(crate) fn read_size(room: usize, global: &crate::Limit, job: &crate::Limit) 
         .fold(room, |n, rate| n.min((rate as usize / 20).max(1)))
 }
 
-pub(crate) fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
+/// Proxy setting for HTTP/HTTPS downloads (does not affect torrents or loopback RPC).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum HttpProxy {
+    /// Use environment variables or Windows system proxy settings (`ureq` default).
+    #[default]
+    System,
+    /// Bypass all proxies explicitly (`.proxy(None)`).
+    Direct,
+    /// Use a configured HTTP, HTTPS, SOCKS4, SOCKS5, or SOCKS5h proxy URL.
+    Manual(String),
+    /// Unrecognized non-empty value in configuration; fails closed without falling back.
+    Invalid(String),
+}
+
+/// Trim whitespace and prepend `http://` when no scheme is provided (`host:port` -> `http://host:port`).
+pub fn normalize_http_proxy_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.contains("://") {
+        trimmed.to_string()
+    } else {
+        format!("http://{trimmed}")
+    }
+}
+
+/// Mask any `user[:pass]@` credentials inside a proxy URL for logs, errors, and UI display.
+pub fn redact_proxy_url(raw: &str) -> String {
+    let Some(scheme_end) = raw.find("://") else {
+        return raw.to_string();
+    };
+    let rest_start = scheme_end + 3;
+    let rest = &raw[rest_start..];
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if let Some(at) = authority.rfind('@') {
+        format!("{}***@{}", &raw[..rest_start], &rest[at + 1..])
+    } else {
+        raw.to_string()
+    }
+}
+
+/// Validate and parse a manual proxy URL into a `ureq::Proxy` without leaking credentials in errors.
+pub fn parse_http_proxy(raw: &str) -> Result<ureq::Proxy, String> {
+    let normalized = normalize_http_proxy_url(raw);
+    if normalized.is_empty() {
+        return Err("Manual HTTP proxy URL is empty.".into());
+    }
+    let candidate = normalized
+        .strip_prefix("socks5h://")
+        .map(|rest| format!("socks5://{rest}"))
+        .unwrap_or_else(|| normalized.clone());
+    let scheme_ok = ["http://", "https://", "socks4://", "socks5://", "socks5h://"]
+        .iter()
+        .any(|p| normalized.len() > p.len() && normalized[..p.len()].eq_ignore_ascii_case(p));
+    if !scheme_ok {
+        return Err(format!("Unsupported HTTP proxy scheme in {}.", redact_proxy_url(&normalized)));
+    }
+    ureq::Proxy::new(&candidate)
+        .map_err(|e| format!("Invalid HTTP proxy URL ({}): {e}", redact_proxy_url(&normalized)))
+}
+
+pub(crate) fn agent(proxy: &HttpProxy) -> Result<ureq::Agent, String> {
+    let mut cfg = ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
@@ -22,9 +85,18 @@ pub(crate) fn agent() -> ureq::Agent {
         // (timeout_per_read restarts on each socket read; timeout_recv_body would kill any stream after 30s total)
         .timeout_per_read(Some(Duration::from_secs(30)))
         .max_redirects(10)
-        .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
-        .build()
-        .into()
+        .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build());
+    cfg = match proxy {
+        HttpProxy::System => cfg,
+        HttpProxy::Direct => cfg.proxy(None),
+        HttpProxy::Manual(raw) => cfg.proxy(Some(parse_http_proxy(raw)?)),
+        HttpProxy::Invalid(raw) => {
+            return Err(format!(
+                "HTTP proxy mode is unrecognized ('{raw}'; expected system, direct, or manual). Download blocked (fail-closed)."
+            ));
+        }
+    };
+    Ok(cfg.build().into())
 }
 
 /// What the first answer told.
@@ -216,5 +288,22 @@ mod tests {
     fn the_size_from_a_content_range() {
         assert_eq!(super::total_of_content_range("bytes 0-0/12345"), Some(12345));
         assert_eq!(super::total_of_content_range("bytes 0-99/*"), None);
+    }
+
+    #[test]
+    fn normalize_redact_and_parse_proxy_urls() {
+        assert_eq!(super::normalize_http_proxy_url("  "), "");
+        assert_eq!(super::normalize_http_proxy_url("127.0.0.1:8080"), "http://127.0.0.1:8080");
+        assert_eq!(super::normalize_http_proxy_url("socks5h://u:p@127.0.0.1:1080"), "socks5h://u:p@127.0.0.1:1080");
+        assert_eq!(super::redact_proxy_url("http://alice:secret@127.0.0.1:8080/path"), "http://***@127.0.0.1:8080/path");
+        assert_eq!(super::redact_proxy_url("socks5h://user@127.0.0.1:1080"), "socks5h://***@127.0.0.1:1080");
+        assert_eq!(super::redact_proxy_url("http://127.0.0.1:8080"), "http://127.0.0.1:8080");
+        assert!(super::parse_http_proxy("").is_err());
+        assert!(super::parse_http_proxy("ftp://127.0.0.1:21").is_err());
+        assert!(super::parse_http_proxy("http://127.0.0.1:8080").is_ok());
+        assert!(super::parse_http_proxy("socks5h://alice:secret@127.0.0.1:1080").is_ok());
+        assert!(super::parse_http_proxy("127.0.0.1:8080").is_ok());
+        let err = super::parse_http_proxy("ftp://alice:secret@127.0.0.1:21").unwrap_err();
+        assert!(!err.contains("secret"), "error leaked password: {err}");
     }
 }

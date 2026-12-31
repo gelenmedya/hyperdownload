@@ -14,6 +14,7 @@ mod net;
 
 pub use limit::Limit;
 pub use job::{Download, Phase, Segment, Status, part_of, state_of};
+pub use net::{HttpProxy, normalize_http_proxy_url, parse_http_proxy, redact_proxy_url};
 
 use std::path::PathBuf;
 
@@ -35,6 +36,8 @@ pub struct Request {
     pub fallback_url: Option<String>,
     /// The file's SHA-256 when the caller knows it (aria2's `checksum=sha-256=…`): a file that differs fails.
     pub sha256: Option<String>,
+    /// Proxy setting for this HTTP/HTTPS download.
+    pub proxy: HttpProxy,
 }
 
 pub const DEFAULT_CONNECTIONS: usize = 8;
