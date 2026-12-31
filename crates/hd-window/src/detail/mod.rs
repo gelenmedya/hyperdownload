@@ -12,7 +12,7 @@ use crate::downloads::Downloads;
 use crate::tree::Tree;
 use model::{Connections, Peer, Peers, Tab};
 
-pub use model::History;
+pub use model::{History, can_redownload, export_links, link};
 
 pub struct Pane {
     gid: String,

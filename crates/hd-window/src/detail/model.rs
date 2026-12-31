@@ -38,6 +38,24 @@ pub fn link(row: &Row) -> String {
     if row.torrent { format!("magnet:?xt=urn:btih:{}", row.source) } else { row.source.clone() }
 }
 
+pub fn can_redownload(row: &Row) -> bool {
+    row.state == Filter::Finished && !row.source.is_empty()
+}
+
+pub fn export_links<'a>(rows: impl IntoIterator<Item = &'a Row>) -> String {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = String::new();
+    for row in rows {
+        if row.source.is_empty() { continue; }
+        let url = link(row);
+        if seen.insert(url.clone()) {
+            out.push_str(&url);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 pub fn source(uri: &str) -> String {
     let rest = uri.split_once("://").map_or(uri, |(_, s)| s).split(['?', '#']).next().unwrap_or_default();
     let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
@@ -241,5 +259,43 @@ mod tests {
         h.record(&s.rows, now);
         assert_eq!(h.minute("b", now + Duration::from_secs(59))[0], 150);
         assert_eq!(h.minute("b", now + Duration::from_secs(60)), [0; 60]);
+    }
+
+    #[test]
+    fn can_redownload_requires_finished_row_with_source() {
+        let mut s = Snapshot::parse(&json!({"downloads":[
+            {"gid":"fin", "status":"complete", "hdKind":"http",
+             "files":[{"uris":[{"uri":"https://example.org/a.zip"}]}]},
+            {"gid":"fin-empty", "status":"complete", "hdKind":"http"},
+            {"gid":"seed", "status":"active", "hdKind":"torrent", "hdSeeding":true, "infoHash":"aaa"},
+            {"gid":"dl", "status":"active", "hdKind":"http",
+             "files":[{"uris":[{"uri":"https://example.org/b.zip"}]}]},
+            {"gid":"paused", "status":"paused", "hdKind":"http",
+             "files":[{"uris":[{"uri":"https://example.org/c.zip"}]}]},
+            {"gid":"err", "status":"error", "hdKind":"http",
+             "files":[{"uris":[{"uri":"https://example.org/d.zip"}]}]}
+        ]})).unwrap();
+        assert!(can_redownload(&s.rows[0]));
+        s.rows[0].deleted = true;
+        assert!(can_redownload(&s.rows[0]));
+        assert!(!can_redownload(&s.rows[1]));
+        assert!(!can_redownload(&s.rows[2]));
+        assert!(!can_redownload(&s.rows[3]));
+        assert!(!can_redownload(&s.rows[4]));
+        assert!(!can_redownload(&s.rows[5]));
+    }
+
+    #[test]
+    fn export_links_formats_http_and_magnet_links_without_duplicates() {
+        let s = Snapshot::parse(&json!({"downloads":[
+            {"gid":"1", "status":"complete", "hdKind":"http",
+             "files":[{"uris":[{"uri":"https://example.org/a.zip?tok=1"}]}]},
+            {"gid":"2", "status":"active", "hdKind":"torrent", "infoHash":"deadbeef"},
+            {"gid":"3", "status":"complete", "hdKind":"http",
+             "files":[{"uris":[{"uri":"https://example.org/a.zip?tok=1"}]}]},
+            {"gid":"4", "status":"complete", "hdKind":"http"}
+        ]})).unwrap();
+        assert_eq!(export_links(&s.rows), "https://example.org/a.zip?tok=1\nmagnet:?xt=urn:btih:deadbeef\n");
+        assert_eq!(export_links(std::iter::empty::<&Row>()), "");
     }
 }

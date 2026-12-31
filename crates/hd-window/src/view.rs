@@ -147,6 +147,15 @@ impl Downloads {
             .border_b(BORDER).border_color(p.divider)
             .child(ty::LABEL.apply(div()).min_w_0().flex_1().truncate().child(label))
             .when(self.busy, |d| d.child(ty::CAPTION.apply(div()).text_color(p.secondary).child("Updating…")))
+            .when(self.has_exportable_links(), |d| {
+                let tip = if self.selected.len() > 1 { "Export selected links to a text file" }
+                    else { "Export links to a text file" };
+                d.child(button("export-links", tip, p)
+                    .px(space::SM).h(rems(2.)).text_color(p.secondary)
+                    .child(Icon::new(I::FileText).size(icon::SM))
+                    .child("Export")
+                    .on_click(cx.listener(|v, _, _, cx| v.export_links(cx))))
+            })
             .when(!self.visible.is_empty(), |d| d.child(button("sort", "Sort downloads", p)
                 .px(space::SM).h(rems(2.)).text_color(p.secondary)
                 .child(Icon::new(I::ArrowDownWideNarrow).size(icon::SM))
@@ -252,6 +261,14 @@ impl Downloads {
             }
             actions = actions.child(action(I::FolderOpen, "Show in folder", p)
                 .on_click(cx.listener(move |v, _, _, cx| { cx.stop_propagation(); v.open(ix, true, cx); })));
+        }
+        if crate::detail::can_redownload(r) {
+            let link = crate::detail::link(r);
+            actions = actions.child(action(I::RotateCw, "Download again", p)
+                .on_click(cx.listener(move |v, _, window, cx| {
+                    cx.stop_propagation();
+                    v.add(link.clone(), window, cx);
+                })));
         }
         if crate::limits::can_limit(r) {
             let gid = r.gid.clone();

@@ -86,6 +86,12 @@ impl Downloads {
                     if let Some(row) = v.state.rows.iter().find(|r| r.gid == gid) { v.open_row(row, false, cx); }
                 })));
         }
+        if model::can_redownload(row) {
+            let link = model::link(row);
+            actions = actions.child(button("redownload", "Download again", p)
+                .h(rems(2.)).px(space::SM).child(Icon::new(I::RotateCw).size(icon::SM)).child("Download again")
+                .on_click(cx.listener(move |v, _, window, cx| v.add(link.clone(), window, cx))));
+        }
         if !row.source.is_empty() {
             let link = model::link(row);
             actions = actions.child(button("copy", if row.torrent { "Copy magnet link" } else { "Copy link" }, p)

@@ -496,6 +496,36 @@ impl Downloads {
             }
         }
     }
+
+    fn export_rows(&self) -> Vec<&Row> {
+        let multi = self.selected.len() > 1;
+        self.visible.iter().map(|&i| &self.state.rows[i])
+            .filter(|r| !multi || self.selected.contains(&r.gid))
+            .collect()
+    }
+
+    pub fn has_exportable_links(&self) -> bool {
+        self.export_rows().into_iter().any(|r| !r.source.is_empty())
+    }
+
+    pub fn export_links(&mut self, cx: &mut Context<Self>) {
+        let text = crate::detail::export_links(self.export_rows());
+        if text.is_empty() { return; }
+        let dir = self.state.options["dir"].as_str().filter(|s| !s.is_empty())
+            .map(PathBuf::from).unwrap_or_else(|| self.places.downloads.clone());
+        let rx = cx.prompt_for_new_path(&dir, Some("hyperdownload-links.txt"));
+        self.error = None;
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = rx.await else { return };
+            let result = cx.background_spawn(async move { std::fs::write(&path, text) }).await;
+            if let Err(e) = result {
+                let _ = this.update(cx, |v, cx| {
+                    v.error = Some(format!("Could not export links. {e}"));
+                    cx.notify();
+                });
+            }
+        }).detach();
+    }
 }
 
 pub enum Remove { One(String), Selection, Finished }
