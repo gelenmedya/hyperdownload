@@ -42,6 +42,7 @@ const ROWS: &[Row] = &[
     (Switch("bt-enable-lpd", true), "Local peer discovery", "Find peers on your local network. Changes take effect when the engine restarts."),
     (Switch("hd-bt-listen", true), "Incoming connections", "Accept incoming peer connections on the listen port. Changes take effect when the engine restarts."),
     (Switch("hd-enable-upnp", true), "UPnP port forwarding", "Ask your router to forward the listen port. Changes take effect when the engine restarts."),
+    (Edit("hd-torrent-bind-interface"), "Network interface", "Bind all torrent traffic to this adapter name (e.g. Ethernet or WireGuard). Leave blank for automatic. Fails closed if missing or down."),
     #[cfg(windows)]
     (Register, "Open .torrent files and magnet links", "Register hyperdownload with Windows. Existing default apps stay in place."),
     (Heading(I::FileVideoCamera), "Watching", ""),
@@ -237,6 +238,25 @@ impl Downloads {
                     ("seed-time", _) => format!("{text} min"),
                     ("seed-ratio", "0" | "0.0") => "Unlimited".into(),
                     ("hd-subtitle-language", _) => text.to_ascii_uppercase(),
+                    ("hd-torrent-bind-interface", "") => {
+                        if state.torrent_bind["restartNeeded"] == true {
+                            description = "Restart the engine to switch back to automatic interface selection.".into();
+                        }
+                        "Automatic".into()
+                    }
+                    ("hd-torrent-bind-interface", _) => {
+                        match state.torrent_bind["state"].as_str() {
+                            Some("bound") => {
+                                description = "Bound: all torrent sockets and tracker requests use this interface.".into();
+                            }
+                            Some("blocked") => {
+                                let err = state.torrent_bind["error"].as_str().unwrap_or("Interface is unavailable.");
+                                description = format!("Blocked (fail-closed): {err}");
+                            }
+                            _ => {}
+                        }
+                        text.to_owned()
+                    }
                     _ => text.to_owned(),
                 };
                 "Edit"

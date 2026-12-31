@@ -173,6 +173,9 @@ pub(crate) async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> 
 }
 
 fn add_torrent(hub: &Hub, source: AddSource, options: &Value) -> Result<Value, Fail> {
+    if let Some(msg) = hub.torrent.bind_blocked_message() {
+        return Err(bad(msg));
+    }
     let seed = Overrides::from_options(options).map_err(bad)?;
     let rate = crate::options::job_rate(options).map_err(bad)?;
     let key = hub.torrent.add_with(source, destination(hub, options));
@@ -341,13 +344,17 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
         "aria2.changeGlobalOption" => {
             let options = params.first().unwrap_or(&empty);
             if !options.is_object() { return Err(bad("Expected an options object.")); }
-            let hub = hub.clone();
+            let bind_changed = options.get("hd-torrent-bind-interface").is_some();
+            let hub_bg = hub.clone();
             let options = options.clone();
             tokio::task::spawn_blocking(move || {
-                hub.options.change(&hub.data, &options)?;
-                hub.options.apply(&hub.torrent, &hub.seeding);
+                hub_bg.options.change(&hub_bg.data, &options)?;
+                hub_bg.options.apply(&hub_bg.torrent, &hub_bg.seeding);
                 Ok::<_, String>(())
             }).await.map_err(|e| bad(e.to_string()))?.map_err(bad)?;
+            if bind_changed {
+                hub.torrent.apply_bind_interface(hub.options.bind_interface()).await;
+            }
             Ok(json!("OK"))
         }
         "aria2.getGlobalOption" => Ok(hub.options.export(global_options(hub.seeding.defaults(), &hub.downloads))),
@@ -386,6 +393,7 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             let mut snapshot = state(downloads(hub, true), options, disk);
             snapshot["version"] = json!(env!("CARGO_PKG_VERSION"));
             snapshot["players"] = json!(players.unwrap_or_default());
+            snapshot["torrentBind"] = json!(hub.torrent.bind_status());
             Ok(snapshot)
         }
         "hd.disk" => {

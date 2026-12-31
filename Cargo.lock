@@ -3253,6 +3253,7 @@ dependencies = [
  "futures",
  "librqbit",
  "librqbit-core",
+ "librqbit-dualstack-sockets",
  "oxideav-dts",
  "rand 0.9.5",
  "serde",
@@ -4332,6 +4333,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

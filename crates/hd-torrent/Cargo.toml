@@ -19,6 +19,7 @@ filmcraft-matroska = "0.9"
 fs4 = { version = "0.13", features = ["sync"] }
 futures = "0.3.34"
 librqbit-core = { version = "9.1.0", default-features = false }
+librqbit-dualstack-sockets = "0.7.0"
 librqbit = { version = "9.1.0", default-features = false, features = ["rust-tls"] }
 oxideav-dts = { version = "0.0.2", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }

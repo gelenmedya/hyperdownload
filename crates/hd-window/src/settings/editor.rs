@@ -27,6 +27,8 @@ fn validate(key: &str, value: &str) -> std::result::Result<(), &'static str> {
             Err("Enter a number of 0 or more."),
         "hd-subtitle-language" if !(2..=3).contains(&value.len()) || !value.bytes().all(|b| b.is_ascii_alphabetic()) =>
             Err("Use a two or three letter language code, such as tr or en."),
+        "hd-torrent-bind-interface" if value.contains('\0') =>
+            Err("Interface name cannot contain NUL characters."),
         _ => Ok(()),
     }
 }
@@ -91,6 +93,7 @@ mod tests {
         for (key, valid, invalid) in [
             ("seed-time", "", "-1"), ("seed-time", "0", "inf"), ("seed-ratio", "1.25", "NaN"),
             ("listen-port", "65535", "0"), ("split", "0", "17"), ("hd-subtitle-language", "tr", "123"),
+            ("hd-torrent-bind-interface", "Ethernet", "bad\0if"),
         ] {
             assert!(validate(key, valid).is_ok());
             assert!(validate(key, invalid).is_err());

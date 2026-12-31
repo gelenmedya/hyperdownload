@@ -132,6 +132,7 @@ fn serve(args: &[String]) {
                 enable_lpd: options.flag("bt-enable-lpd", true),
                 enable_listen: options.flag("hd-bt-listen", true),
                 enable_upnp: options.flag("hd-enable-upnp", true),
+                bind_interface: options.bind_interface(),
             },
             Arc::new(|_| {}),
         )

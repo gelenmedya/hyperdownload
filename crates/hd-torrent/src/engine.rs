@@ -57,6 +57,8 @@ pub struct EngineConfig {
     pub enable_lpd: bool,
     pub enable_listen: bool,
     pub enable_upnp: bool,
+    /// Optional network interface name to bind all torrent sockets and HTTP tracker requests to.
+    pub bind_interface: Option<String>,
 }
 
 impl Default for EngineConfig {
@@ -70,8 +72,20 @@ impl Default for EngineConfig {
             enable_lpd: true,
             enable_listen: true,
             enable_upnp: true,
+            bind_interface: None,
         }
     }
+}
+
+/// Runtime status of torrent network-interface binding.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BindStatus {
+    pub interface: String,
+    /// `"unbound"`, `"bound"`, or `"blocked"`.
+    pub state: &'static str,
+    pub error: Option<String>,
+    pub restart_needed: bool,
 }
 
 /// `/api/state` yanıtına eklenecek platforma özgü alanlar (ör. harici oynatıcılar).
@@ -252,6 +266,12 @@ pub struct Engine {
     user_paused: Mutex<HashSet<String>>,
     /// `adopt_window`un ilk başarısız denemesi (zaman aşımı iletisi için).
     adopt_started: Mutex<HashMap<usize, std::time::Instant>>,
+    /// Interface name the live librqbit Session was started bound to, if any.
+    session_bind_interface: Option<String>,
+    /// True when the live librqbit Session was started offline (fail-closed) due to a missing/down interface.
+    session_bind_blocked: bool,
+    /// Current interface-binding status (updated on live apply).
+    bind_status: RwLock<BindStatus>,
 }
 
 fn load_json_set(path: &Path) -> HashSet<String> {
@@ -348,7 +368,14 @@ impl Engine {
             std::fs::create_dir_all(&root)
                 .with_context(|| format!("pencere klasörü oluşturulamadı: {root:?}"))?;
         }
-        let make_opts = |port: u16| SessionOptions {
+        let bind_interface = cfg
+            .bind_interface
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        let make_opts = |port: u16, bind_name: Option<String>| SessionOptions {
             // Pencere kipinde fastresume KAPALI: pencere silmeleri have-bitfield'ını bayatlatır; geri
             // yüklenen torrent ilk doğrulamadan (parça dosyalarını hash'leyerek) geçer.
             fastresume: !window_mode,
@@ -363,6 +390,7 @@ impl Engine {
                 enable_upnp_port_forwarding: cfg.enable_upnp,
                 ..Default::default()
             }),
+            bind_device_name: bind_name,
             disable_local_service_discovery: !cfg.enable_lpd,
             client_name_and_version: Some(format!("torwatch {}", env!("CARGO_PKG_VERSION"))),
             // the DHT's state in this engine's own data folder: the library's default is one file for every program on the PC, and a
@@ -374,15 +402,122 @@ impl Engine {
             ..Default::default()
         };
 
-        // Sabit port gelen bağlantılar (ve UPnP) için daha iyi; doluysa rastgele port.
-        let session = match Session::new_with_opts(effective_dir.clone(), make_opts(cfg.listen_port)).await
-        {
-            Ok(s) => s,
-            Err(e) => {
-                tracing::warn!("{} portu açılamadı ({e:#}), rastgele port deneniyor", cfg.listen_port);
-                Session::new_with_opts(effective_dir.clone(), make_opts(0)).await?
-            }
+        let make_blocked_opts = || SessionOptions {
+            fastresume: !window_mode,
+            persistence: Some(SessionPersistenceConfig::Json { folder: Some(data_dir.join("session")) }),
+            restore_paused: true,
+            default_storage_factory: window_mode
+                .then(|| WindowStorageFactory::new(window.clone()).boxed()),
+            listen: None,
+            disable_trackers: true,
+            disable_local_service_discovery: true,
+            dht: None,
+            connect: Some(librqbit::ConnectionOptions {
+                enable_tcp: false,
+                proxy_url: Some("socks5h://127.0.0.1:0".to_string()),
+                ..Default::default()
+            }),
+            client_name_and_version: Some(format!("torwatch {}", env!("CARGO_PKG_VERSION"))),
+            ..Default::default()
         };
+
+        // Start bound (or fail-closed offline) if an interface is configured; never fall back to unbound.
+        let (session, session_bind_interface, session_bind_blocked, bind_status) =
+            if let Some(ref iface) = bind_interface {
+                match librqbit_dualstack_sockets::BindDevice::new_from_name(iface) {
+                    Ok(_) => {
+                        let started = match Session::new_with_opts(
+                            effective_dir.clone(),
+                            make_opts(cfg.listen_port, Some(iface.clone())),
+                        )
+                        .await
+                        {
+                            Ok(s) => Ok(s),
+                            Err(e) => {
+                                tracing::warn!(
+                                    "{} portu açılamadı ({e:#}), rastgele port deneniyor",
+                                    cfg.listen_port
+                                );
+                                Session::new_with_opts(
+                                    effective_dir.clone(),
+                                    make_opts(0, Some(iface.clone())),
+                                )
+                                .await
+                            }
+                        };
+                        match started {
+                            Ok(s) => (
+                                s,
+                                Some(iface.clone()),
+                                false,
+                                BindStatus {
+                                    interface: iface.clone(),
+                                    state: "bound",
+                                    error: None,
+                                    restart_needed: false,
+                                },
+                            ),
+                            Err(e) => {
+                                let msg = format!(
+                                    "Could not bind torrent engine to interface '{iface}': {e:#}"
+                                );
+                                tracing::warn!("{msg}; starting torrent engine in fail-closed blocked state");
+                                let s = Session::new_with_opts(effective_dir.clone(), make_blocked_opts()).await?;
+                                (
+                                    s,
+                                    None,
+                                    true,
+                                    BindStatus {
+                                        interface: iface.clone(),
+                                        state: "blocked",
+                                        error: Some(msg),
+                                        restart_needed: false,
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        let msg = format!(
+                            "Torrent network interface '{iface}' is unavailable: {e}"
+                        );
+                        tracing::warn!("{msg}; starting torrent engine in fail-closed blocked state");
+                        let s = Session::new_with_opts(effective_dir.clone(), make_blocked_opts()).await?;
+                        (
+                            s,
+                            None,
+                            true,
+                            BindStatus {
+                                interface: iface.clone(),
+                                state: "blocked",
+                                error: Some(msg),
+                                restart_needed: false,
+                            },
+                        )
+                    }
+                }
+            } else {
+                // Sabit port gelen bağlantılar (ve UPnP) için daha iyi; doluysa rastgele port.
+                let s = match Session::new_with_opts(effective_dir.clone(), make_opts(cfg.listen_port, None)).await
+                {
+                    Ok(s) => s,
+                    Err(e) => {
+                        tracing::warn!("{} portu açılamadı ({e:#}), rastgele port deneniyor", cfg.listen_port);
+                        Session::new_with_opts(effective_dir.clone(), make_opts(0, None)).await?
+                    }
+                };
+                (
+                    s,
+                    None,
+                    false,
+                    BindStatus {
+                        interface: String::new(),
+                        state: "unbound",
+                        error: None,
+                        restart_needed: false,
+                    },
+                )
+            };
 
         // Geri yüklenen torrent'ler: pencere seçimi uygulanana dek tutulur (`add_managed` kuralı) ve
         // oturumda karşılığı olmayan pencere dizinleri silinir.
@@ -432,6 +567,9 @@ impl Engine {
             window_errors: Default::default(),
             adopted: Default::default(),
             settle_locks: Default::default(),
+            session_bind_interface,
+            session_bind_blocked,
+            bind_status: RwLock::new(bind_status),
         });
         if window_mode {
             engine.spawn_window_maintainer();
@@ -732,7 +870,108 @@ impl Engine {
         }
     }
 
+    /// Current status of torrent network-interface binding.
+    pub fn bind_status(&self) -> BindStatus {
+        self.bind_status.read().unwrap().clone()
+    }
+
+    /// Returns an error message when torrents must not run due to interface-binding state.
+    pub fn bind_blocked_message(&self) -> Option<String> {
+        let status = self.bind_status.read().unwrap();
+        if status.state == "blocked" {
+            Some(status.error.clone().unwrap_or_else(|| {
+                format!("Torrent network interface '{}' is blocked.", status.interface)
+            }))
+        } else {
+            None
+        }
+    }
+
+    /// Apply a new `hd-torrent-bind-interface` value at runtime (fail-closed if unavailable or restart needed).
+    pub async fn apply_bind_interface(&self, name: Option<String>) -> BindStatus {
+        let normalized = name
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        let next = match normalized {
+            None => {
+                let restart_needed =
+                    self.session_bind_interface.is_some() || self.session_bind_blocked;
+                if restart_needed {
+                    self.restart_needed.store(true, Ordering::Relaxed);
+                }
+                BindStatus {
+                    interface: String::new(),
+                    state: "unbound",
+                    error: None,
+                    restart_needed,
+                }
+            }
+            Some(iface) => match librqbit_dualstack_sockets::BindDevice::new_from_name(&iface) {
+                Ok(_) => {
+                    let already_bound = !self.session_bind_blocked
+                        && self
+                            .session_bind_interface
+                            .as_deref()
+                            .is_some_and(|s| s.eq_ignore_ascii_case(&iface));
+                    if already_bound {
+                        BindStatus {
+                            interface: iface,
+                            state: "bound",
+                            error: None,
+                            restart_needed: false,
+                        }
+                    } else {
+                        self.pause_all_for_bind_block().await;
+                        self.restart_needed.store(true, Ordering::Relaxed);
+                        BindStatus {
+                            interface: iface.clone(),
+                            state: "blocked",
+                            error: Some(format!(
+                                "Restart required to bind torrents to interface '{iface}'."
+                            )),
+                            restart_needed: true,
+                        }
+                    }
+                }
+                Err(e) => {
+                    self.pause_all_for_bind_block().await;
+                    self.restart_needed.store(true, Ordering::Relaxed);
+                    BindStatus {
+                        interface: iface.clone(),
+                        state: "blocked",
+                        error: Some(format!(
+                            "Torrent network interface '{iface}' is unavailable: {e}"
+                        )),
+                        restart_needed: true,
+                    }
+                }
+            },
+        };
+
+        *self.bind_status.write().unwrap() = next.clone();
+        next
+    }
+
+    async fn pause_all_for_bind_block(&self) {
+        let handles: Vec<Arc<ManagedTorrent>> = self
+            .session
+            .with_torrents(|it| it.map(|(_, h)| h.clone()).collect());
+        for h in handles {
+            if !h.is_paused() {
+                if let Err(e) = self.session.pause(&h).await {
+                    tracing::warn!("could not pause torrent while blocking interface: {e:#}");
+                }
+            }
+        }
+    }
+
     async fn add_inner(&self, key: u64, source: AddSource) -> anyhow::Result<usize> {
+        if let Some(msg) = self.bind_blocked_message() {
+            anyhow::bail!(msg);
+        }
         let listing = self
             .session
             .add_torrent(
@@ -1493,6 +1732,9 @@ impl Engine {
 
     /// Kullanıcı başlatması. Pencere hazırlanırken (tutulan torrent) başlatılamaz.
     pub async fn start_torrent(&self, id: usize) -> anyhow::Result<()> {
+        if let Some(msg) = self.bind_blocked_message() {
+            anyhow::bail!(msg);
+        }
         let h = self.handle(id)?;
         if let Some(msg) = self.window_blocked(id) {
             anyhow::bail!(msg);
