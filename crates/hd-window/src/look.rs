@@ -35,6 +35,7 @@ pub struct Look {
     /// The theme was named (by the file or `--theme`), not left to Windows.
     named: bool,
     font: String,
+    language: Option<String>,
     material: Material,
     /// HyperGlass' frost, tint, refraction and saturation, with `glass`.
     glass: [f32; 4],
@@ -130,6 +131,7 @@ impl Look {
             palette, dark, material, glass,
             named: matches!(theme, "light" | "dark" | "black"),
             font: v["font"].as_str().unwrap_or_default().to_string(),
+            language: v["language"].as_str().map(str::to_owned),
             rem: 16. * v["text_percent"].as_u64().unwrap_or(100).clamp(75, 200) as f32 / 100.,
             animations: v["animations"].as_bool().unwrap_or(v["animations"] != "off"),
         }
@@ -159,6 +161,7 @@ impl Look {
 
     pub fn install(&self, cx: &mut App) {
         MOTION.store(self.animations, Ordering::Relaxed);
+        crate::i18n::set_look_language(self.language.as_deref());
         // Mica's and Acrylic's tint and the caption take the window's light or dark, which is Windows' unless the program sets
         // it: rustyfiles light on a dark Windows (or the other way round) got a material of the wrong tone under its palette.
         cx.set_window_appearance(self.appearance());

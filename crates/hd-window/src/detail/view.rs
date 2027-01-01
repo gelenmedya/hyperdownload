@@ -8,6 +8,7 @@ use rf_ui::tokens::{BORDER, icon, motion, space, typography as ty};
 use super::{Pane, Tab, model};
 use crate::bars;
 use crate::downloads::Downloads;
+use crate::i18n::{is_pt, t};
 use crate::look::Palette;
 use crate::model::{Filter, Row, bytes};
 use crate::view::button;
@@ -43,8 +44,8 @@ impl Downloads {
     fn overview(&self, row: &Row, animate: bool, cx: &Context<Self>) -> Div {
         let p = self.look.palette;
         let mut facts = vec![
-            ("Download", model::speed(Some(row.speed))),
-            ("Time left", row.eta.map_or_else(|| "—".into(), |t| match t {
+            (t("Download"), model::speed(Some(row.speed))),
+            (t("Time left"), row.eta.map_or_else(|| "—".into(), |t| match t {
                 0..=59 => format!("{t} s"),
                 60..=3599 => format!("{} min", t / 60),
                 _ => format!("{} h {} min", t / 3600, t / 60 % 60),
@@ -52,18 +53,18 @@ impl Downloads {
         ];
         if row.torrent && !row.source.is_empty() {
             facts.extend([
-                ("Peers / seen", format!("{} / {}", row.links, row.seen)),
-                ("Upload", model::speed(Some(row.up))),
-                ("Uploaded", bytes(row.uploaded)),
-                ("Ratio", if row.done > 0 { format!("{:.2}", row.uploaded as f64 / row.done as f64) } else { "—".into() }),
+                (t("Peers / seen"), format!("{} / {}", row.links, row.seen)),
+                (t("Upload"), model::speed(Some(row.up))),
+                (t("Uploaded"), bytes(row.uploaded)),
+                (t("Ratio"), if row.done > 0 { format!("{:.2}", row.uploaded as f64 / row.done as f64) } else { "—".into() }),
             ]);
         } else if !row.torrent {
-            facts.push(("Connections", row.links.to_string()));
-            facts.push(("Received", bytes(if row.group() == Filter::Finished { row.total } else { row.done })));
+            facts.push((t("Connections"), row.links.to_string()));
+            facts.push((t("Received"), bytes(if row.group() == Filter::Finished { row.total } else { row.done })));
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
-        if let Some(added) = row.added { facts.push(("Added", model::age(now.saturating_sub(added)))); }
-        if let Some(end) = row.finished { facts.push(("Finished", model::age(now.saturating_sub(end)))); }
+        if let Some(added) = row.added { facts.push((t("Added"), model::age(now.saturating_sub(added)))); }
+        if let Some(end) = row.finished { facts.push((t("Finished"), model::age(now.saturating_sub(end)))); }
         let mut grid = v_flex().gap(space::SM);
         for pair in facts.chunks(2) {
             grid = grid.child(h_flex().gap(space::SM).children(pair.iter().map(|(k, v)| field(*k, v.clone(), p))));
@@ -80,27 +81,27 @@ impl Downloads {
         }
         if row.group() == Filter::Finished && !row.deleted && (row.file.is_some() || !row.folder.is_empty()) {
             let gid = row.gid.clone();
-            actions = actions.child(button("open", "Open · Enter", p).h(rems(2.)).px(space::SM)
-                .child(Icon::new(I::ExternalLink).size(icon::SM)).child("Open")
+            actions = actions.child(button("open", t("Open · Enter"), p).h(rems(2.)).px(space::SM)
+                .child(Icon::new(I::ExternalLink).size(icon::SM)).child(t("Open"))
                 .on_click(cx.listener(move |v, _, _, cx| {
                     if let Some(row) = v.state.rows.iter().find(|r| r.gid == gid) { v.open_row(row, false, cx); }
                 })));
         }
         if !row.source.is_empty() {
             let link = model::link(row);
-            actions = actions.child(button("copy", if row.torrent { "Copy magnet link" } else { "Copy link" }, p)
-                .h(rems(2.)).px(space::SM).child(Icon::new(I::Copy).size(icon::SM)).child("Copy link")
+            actions = actions.child(button("copy", t(if row.torrent { "Copy magnet link" } else { "Copy link" }), p)
+                .h(rems(2.)).px(space::SM).child(Icon::new(I::Copy).size(icon::SM)).child(t("Copy link"))
                 .on_click(cx.listener(move |v, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
-                    if let Some(pane) = &mut v.pane { pane.message = Some("Link copied".into()); }
+                    if let Some(pane) = &mut v.pane { pane.message = Some(t("Link copied").into()); }
                     cx.notify();
                 })));
         }
         if row.choice {
             let name = row.name.clone();
             let gid = row.gid.clone();
-            actions = actions.child(button("choose", "Choose files", p).h(rems(2.)).px(space::SM)
-                .child("Choose files").on_click(cx.listener(move |v, _, window, cx| {
+            actions = actions.child(button("choose", t("Choose files"), p).h(rems(2.)).px(space::SM)
+                .child(t("Choose files")).on_click(cx.listener(move |v, _, window, cx| {
                     v.show_sheet(name.clone(), Some(gid.clone()), window, cx);
                 })));
         }
@@ -110,17 +111,17 @@ impl Downloads {
             .children(bars::sized(row, p.divider, animate, px(self.look.rem * 0.75)))
             .child(v_flex().gap(space::XS)
                 .child(ty::CAPTION.apply(h_flex()).justify_between().text_color(p.secondary)
-                    .child("Last minute").child(div().when(row.speed > 0, |d| d.text_color(bars::ember()))
+                    .child(t("Last minute")).child(div().when(row.speed > 0, |d| d.text_color(bars::ember()))
                         .child(model::speed(Some(row.speed)))))
                 .child(skyline(self.history.minute(&row.gid, Instant::now()), p)))
             .child(grid);
         if !row.source.is_empty() {
-            let (key, value) = if row.torrent { ("Info hash", row.source.clone()) }
-                else { ("Source", model::source(&row.source)) };
+            let (key, value) = if row.torrent { (t("Info hash"), row.source.clone()) }
+                else { (t("Source"), model::source(&row.source)) };
             body = body.child(h_flex().border_t(BORDER).border_color(p.divider).pt(space::SM).child(field(key, value, p)));
         }
         if let Some(hash) = &row.sha256 {
-            body = body.child(h_flex().child(field("Verified SHA-256", hash.clone(), p)));
+            body = body.child(h_flex().child(field(t("Verified SHA-256"), hash.clone(), p)));
         }
         body.child(actions)
     }
@@ -131,18 +132,18 @@ impl Downloads {
         match pane.tab {
             Tab::Overview => return self.overview(row, animate, cx),
             Tab::Files => unreachable!(),
-            Tab::Peers if pane.peers.sample.is_none() => return note("Loading peers…", p),
-            Tab::Peers if pane.peers.rows.is_empty() => return note(if row.state == Filter::Paused {
+            Tab::Peers if pane.peers.sample.is_none() => return note(t("Loading peers…"), p),
+            Tab::Peers if pane.peers.rows.is_empty() => return note(t(if row.state == Filter::Paused {
                 "Resume to connect to peers."
-            } else { "No peers connected." }, p),
+            } else { "No peers connected." }), p),
             Tab::Peers => {
                 for (i, peer) in pane.peers.rows.iter().enumerate() {
                     let mut flags = peer.transport.clone().unwrap_or_default();
-                    if peer.progress == Some(1.) { flags.push_str(" · Seed"); }
-                    if peer.interested { flags.push_str(" · Interested"); }
+                    if peer.progress == Some(1.) { flags.push_str(if is_pt() { " · Semeador" } else { " · Seed" }); }
+                    if peer.interested { flags.push_str(if is_pt() { " · Interessado" } else { " · Interested" }); }
                     let progress = peer.progress.map_or_else(|| "—".into(), |f| format!("{:.1}%", f * 100.));
                     let address = peer.address.clone();
-                    let client = peer.client.clone().unwrap_or_else(|| "Unknown client".into());
+                    let client = peer.client.clone().unwrap_or_else(|| t("Unknown client").into());
                     let tip = format!("{address}\n{client}\n{flags}");
                     body = body.child(ty::CAPTION.apply(v_flex()).id(("peer", i)).py(space::SM).flex_none()
                         .border_b(BORDER).border_color(p.divider)
@@ -155,9 +156,9 @@ impl Downloads {
                 }
             }
             Tab::Trackers => {
-                let Some(urls) = &pane.trackers else { return note("Loading trackers…", p) };
-                if urls.is_empty() { return note("No trackers listed for this torrent.", p); }
-                body = body.child(ty::CAPTION.apply(div()).text_color(p.secondary).child("Configured trackers"));
+                let Some(urls) = &pane.trackers else { return note(t("Loading trackers…"), p) };
+                if urls.is_empty() { return note(t("No trackers listed for this torrent."), p); }
+                body = body.child(ty::CAPTION.apply(div()).text_color(p.secondary).child(t("Configured trackers")));
                 for (i, url) in urls.iter().enumerate() {
                     let scheme = url.split_once("://").map_or("", |(s, _)| s);
                     let label = format!("{scheme}://{}", model::source(url));
@@ -165,7 +166,7 @@ impl Downloads {
                         .child(label.clone()).tooltip(move |_, cx| tooltip::text(label.clone(), cx)));
                 }
             }
-            Tab::Connections if pane.connections.lines.is_empty() => return note("No byte ranges reported.", p),
+            Tab::Connections if pane.connections.lines.is_empty() => return note(t("No byte ranges reported."), p),
             Tab::Connections => {
                 for (range, state, f) in &pane.connections.lines {
                     body = body.child(v_flex().flex_none().py(space::SM).gap(space::XS)
@@ -194,7 +195,7 @@ impl Downloads {
         }
         let tight = f32::from(window.viewport_size().height) < self.look.rem * 16.;
         let can_resize = f32::from(window.viewport_size().width) >= self.look.rem * 47.;
-        let close = || button("close-pane", "Close details · Esc or F9", p).size(rems(1.875))
+        let close = || button("close-pane", t("Close details · Esc or F9"), p).size(rems(1.875))
             .child(Icon::new(I::X).size(icon::MD))
             .on_click(cx.listener(|v, _, window, cx| v.close_detail(window, cx)));
         if tight { tabs = tabs.child(div().flex_1()).child(close()); }
@@ -207,7 +208,7 @@ impl Downloads {
             .when(!tight, |d| d.child(h_flex().flex_none().pl(space::MD).pr(space::XS).gap(space::XS).h(rems(2.375))
                 .child(ty::LABEL.apply(div()).id("detail-name").flex_1().min_w_0().truncate().child(name.clone())
                     .tooltip(move |_, cx| tooltip::text(name.clone(), cx)))
-                .when(can_resize, |d| d.child(button("resize", if self.wide_detail { "Narrow pane" } else { "Widen pane" }, p)
+                .when(can_resize, |d| d.child(button("resize", t(if self.wide_detail { "Narrow pane" } else { "Widen pane" }), p)
                     .size(rems(1.875)).child(Icon::new(I::Columns2).size(icon::MD).text_color(p.secondary))
                     .on_click(cx.listener(|v, _, window, cx| {
                         v.wide_detail = !v.wide_detail;
@@ -221,7 +222,7 @@ impl Downloads {
                 .track_focus(&pane.focus).border(px(2.)).border_color(transparent_black())
                 .focus_visible(|s| s.border_color(p.accent))
                 .child(div().text_color(p.danger).child(error.clone()))
-                .child(button("retry-pane", "Retry", p).h(rems(2.)).child("Retry")
+                .child(button("retry-pane", t("Retry"), p).h(rems(2.)).child(t("Retry"))
                     .on_click(cx.listener(|v, _, _, cx| {
                         if let Some(pane) = &mut v.pane { pane.error = None; }
                         v.fetch_tab(cx);
@@ -237,7 +238,7 @@ impl Downloads {
             if pane.tab == Tab::Overview && !row.folder.is_empty() {
                 let folder = row.folder.clone();
                 let target = row.file.clone().filter(|_| !row.deleted && row.group() == Filter::Finished);
-                area = area.child(button("folder", format!("Show in folder · {folder}"), p)
+                area = area.child(button("folder", format!("{} · {folder}", t("Show in folder")), p)
                     .mt(space::XS).h(rems(2.)).px(space::SM).justify_start()
                     .child(Icon::new(I::FolderOpen).size(icon::MD).text_color(p.secondary))
                     .child(ty::CAPTION.apply(div()).truncate().child(folder.clone()))

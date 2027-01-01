@@ -25,7 +25,7 @@ enum Start { Now, Queue, Paused }
 
 impl Start {
     fn label(self) -> &'static str {
-        match self { Self::Now => "Start now", Self::Queue => "Add to queue", Self::Paused => "Add paused" }
+        crate::i18n::t(match self { Self::Now => "Start now", Self::Queue => "Add to queue", Self::Paused => "Add paused" })
     }
 }
 
@@ -110,13 +110,13 @@ impl Sheet {
     fn new(owner: WeakEntity<Downloads>, text: String, existing: Option<String>, dir: String, limited: bool,
         window: &mut Window, cx: &mut Context<Self>) -> Self {
         let links = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).rows(3).placeholder("Paste links, one per line");
+            let mut input = InputState::new(window, cx).rows(3).placeholder(crate::i18n::t("Paste links, one per line"));
             input.set_context_menu_enabled(false);
             input.set_value(text, window, cx);
             input
         });
         let folder = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder("Download folder");
+            let mut input = InputState::new(window, cx).placeholder(crate::i18n::t("Download folder"));
             input.set_context_menu_enabled(false);
             input.set_value(dir, window, cx);
             input

@@ -6,6 +6,7 @@ use rf_ui::tokens::{BORDER, icon, radius, space, typography as ty};
 use super::{Pane, view::meter};
 use crate::add::view::middle;
 use crate::downloads::Downloads;
+use crate::i18n::{is_pt, t};
 use crate::model::{Filter, bytes};
 use crate::tree::{Check, File, Pick};
 use crate::view::{button, glyph};
@@ -28,7 +29,7 @@ impl Downloads {
         let gid = pane.gid.clone();
         let focus = pane.focus.clone();
         pane.launching = true;
-        pane.message = Some("Opening player…".into());
+        pane.message = Some(t("Opening player…").into());
         cx.spawn(async move |this, cx| {
             let result = cx.background_spawn(async move { client.watch(&gid, index, subtitle) }).await;
             let _ = this.update(cx, |v, cx| {
@@ -51,7 +52,7 @@ impl Downloads {
         let main = self.state.rows.iter().find(|r| r.gid == pane.gid).and_then(|r| r.main_file);
         let p = self.look.palette;
         let state = n.check();
-        let status = match state { Check::All => "Included", Check::Some => "Partly included", Check::None => "Skipped" };
+        let status = t(match state { Check::All => "Included", Check::Some => "Partly included", Check::None => "Skipped" });
         let full = file.map_or_else(|| n.label.clone(), |f| f.path.clone());
         let fraction = file.map_or(0., |f| f.done as f32 / n.bytes.max(1) as f32).min(1.);
         let detail = if n.folder { format!("{status} · {}", bytes(n.bytes)) }
@@ -90,7 +91,8 @@ impl Downloads {
         if let Some(f) = file {
             bottom = bottom.child(div().flex_1().child(meter(fraction, p)))
                 .child(format!("{:.0}%", fraction * 100.));
-            if let Some((label, ..)) = playback(f, main) {
+            if let Some((label_en, ..)) = playback(f, main) {
+                let label = t(label_en);
                 bottom = bottom.child(button("play", format!("{label} · Enter"), p).tab_stop(false)
                     .h(rems(1.625)).px(space::XS).text_color(p.accent).child(label)
                     .on_click(cx.listener(move |v, _, _, cx| {
@@ -123,12 +125,13 @@ impl Downloads {
     pub(super) fn files(&self, pane: &Pane, window: &Window, cx: &Context<Self>) -> Div {
         let p = self.look.palette;
         let Some(tree) = &pane.tree else {
-            return div().track_focus(&pane.focus).p(space::MD).text_color(p.secondary).child("Loading files…");
+            return div().track_focus(&pane.focus).p(space::MD).text_color(p.secondary).child(t("Loading files…"));
         };
         let mut picks = ty::CAPTION.apply(h_flex()).px(space::XS).gap(space::XXS).flex_none().flex_wrap();
-        for (label, pick) in [("Suggested", Pick::Suggested), ("Only videos", Pick::Videos),
+        for (label_en, pick) in [("Suggested", Pick::Suggested), ("Only videos", Pick::Videos),
             ("All", Pick::All), ("None", Pick::None)] {
-            picks = picks.child(button(label, label, p).px(space::XS).h(rems(1.75)).child(label)
+            let label = t(label_en);
+            picks = picks.child(button(label_en, label, p).px(space::XS).h(rems(1.75)).child(label)
                 .on_click(cx.listener(move |v, _, _, cx| {
                     if let Some(pane) = &mut v.pane && !pane.saving && let Some(t) = &mut pane.tree {
                         t.pick(pick);
@@ -144,7 +147,8 @@ impl Downloads {
         let enabled = !pane.saving && tree.selected > 0 && tree.changed();
         let tight = f32::from(window.viewport_size().height) < self.look.rem * 16.;
         let summary = if tight && let Some(msg) = &pane.message { msg.clone() }
-            else if tree.selected == 0 { "Choose at least one file".into() }
+            else if tree.selected == 0 { t("Choose at least one file").into() }
+            else if is_pt() { format!("{} de {} arquivos · {}", tree.selected, tree.len(), bytes(tree.bytes)) }
             else { format!("{} of {} files · {}", tree.selected, tree.len(), bytes(tree.bytes)) };
         let tall = f32::from(window.viewport_size().height) > self.look.rem * 19.;
         v_flex().min_h_0().flex_1().child(picks)
@@ -157,12 +161,12 @@ impl Downloads {
                     .child(div().id("file-summary").truncate().child(summary.clone())
                         .tooltip(move |_, cx| tooltip::text(summary.clone(), cx)))
                     .when(tall, |d| d.children(self.state.disk.clone().map(|disk| div().truncate().child(disk)))))
-                .child(button("apply-files", "Apply selection · Ctrl+Enter", p).px(space::SM).h(rems(1.875))
+                .child(button("apply-files", if is_pt() { "Aplicar seleção · Ctrl+Enter" } else { "Apply selection · Ctrl+Enter" }, p).px(space::SM).h(rems(1.875))
                     .aria_disabled(!enabled)
                     .when_else(enabled, |d| d.bg(p.accent).text_color(p.accent_text)
                         .focus_visible(|s| s.border_color(p.text)).hover(|s| s.bg(p.accent.opacity(0.9))),
                         |d| d.text_color(p.secondary).cursor_default())
-                    .child(if pane.saving { "Saving…" } else { "Apply" })
+                    .child(t(if pane.saving { "Saving…" } else { "Apply" }))
                     .on_click(cx.listener(|v, _, _, cx| v.apply_files(cx)))))
     }
 }

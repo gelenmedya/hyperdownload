@@ -16,7 +16,7 @@ pub const STATES: [Filter; 7] = [All, Downloading, Queued, Paused, Seeding, Fini
 pub const KINDS: [Filter; 6] = [Videos, Music, Archives, Programs, Documents, Other];
 
 impl Filter {
-    pub fn label(self) -> &'static str {
+    fn key(self) -> &'static str {
         match self {
             All => "All", Downloading => "Downloading", Queued => "Queued", Paused => "Paused",
             Seeding => "Seeding", Finished => "Finished", Failed => "Failed", Videos => "Videos",
@@ -25,8 +25,12 @@ impl Filter {
         }
     }
 
+    pub fn label(self) -> &'static str {
+        crate::i18n::t(self.key())
+    }
+
     pub fn kind(name: &str) -> Self {
-        folders::by_kind(name).and_then(|label| KINDS.into_iter().find(|k| k.label() == label)).unwrap_or(Other)
+        folders::by_kind(name).and_then(|label| KINDS.into_iter().find(|k| k.key() == label)).unwrap_or(Other)
     }
 }
 
@@ -38,10 +42,10 @@ pub enum Sort {
 
 impl Sort {
     pub fn label(self) -> &'static str {
-        match self {
+        crate::i18n::t(match self {
             Self::Default => "Default", Self::Name => "Name", Self::Size => "Size",
             Self::Progress => "Progress", Self::Speed => "Speed",
-        }
+        })
     }
 }
 
@@ -180,24 +184,33 @@ impl Row {
     }
 
     pub fn caption(&self) -> String {
+        use crate::i18n::{is_pt, t};
         match self.state {
-            Failed if self.error.is_empty() => return "Failed".into(),
-            Failed => return format!("Failed · {}", self.error),
-            Seeding => return format!("Seeding · {} · ratio {:.2} · {} sent", bytes(self.total),
-                self.uploaded as f64 / self.done.max(1) as f64, bytes(self.uploaded)),
+            Failed if self.error.is_empty() => return t("Failed").into(),
+            Failed => return format!("{} · {}", t("Failed"), self.error),
+            Seeding => {
+                let ratio = self.uploaded as f64 / self.done.max(1) as f64;
+                return if is_pt() {
+                    format!("Enviando · {} · proporção {ratio:.2} · {} enviados", bytes(self.total), bytes(self.uploaded))
+                } else {
+                    format!("Seeding · {} · ratio {ratio:.2} · {} sent", bytes(self.total), bytes(self.uploaded))
+                };
+            }
             Finished => {
-                let mut parts = vec![if self.deleted { "Deleted" } else { "Finished" }.to_string()];
+                let mut parts = vec![t(if self.deleted { "Deleted" } else { "Finished" }).to_string()];
                 if self.total > 0 { parts.push(bytes(self.total)); }
                 if !self.folder.is_empty() { parts.push(leaf(&self.folder).to_string()); }
                 return parts.join(" · ");
             }
-            _ if self.bar == Bar::Searching => return "Looking for peers…".into(),
-            _ if self.choice => return "Choose files".into(),
+            _ if self.bar == Bar::Searching => return t("Looking for peers…").into(),
+            _ if self.choice => return t("Choose files").into(),
             _ => {}
         }
         let mut parts = vec![self.state.label().to_owned()];
-        if let Some(i) = self.position { parts[0] = format!("Queued · #{}", i + 1); }
-        if self.limit > 0 { parts.push(format!("Limit {}/s", bytes(self.limit))); }
+        if let Some(i) = self.position { parts[0] = format!("{} · #{}", t("Queued"), i + 1); }
+        if self.limit > 0 {
+            parts.push(if is_pt() { format!("Limite {}/s", bytes(self.limit)) } else { format!("Limit {}/s", bytes(self.limit)) });
+        }
         if self.total > 0 {
             parts.push(format!("{:.0}% · {} / {}", self.fraction() * 100., bytes(self.done), bytes(self.total)));
         } else if self.done > 0 {
@@ -206,25 +219,41 @@ impl Row {
         if self.state == Downloading {
             parts.push(format!("{}/s", bytes(self.speed)));
             if let Some(t) = self.eta {
-                parts.push(match t {
-                    0..=59 => format!("{t} s left"),
-                    60..=3599 => format!("{} min left", t / 60),
-                    _ => format!("{} h {} min left", t / 3600, t / 60 % 60),
+                parts.push(if is_pt() {
+                    match t {
+                        0..=59 => format!("{t} s restantes"),
+                        60..=3599 => format!("{} min restantes", t / 60),
+                        _ => format!("{} h {} min restantes", t / 3600, t / 60 % 60),
+                    }
+                } else {
+                    match t {
+                        0..=59 => format!("{t} s left"),
+                        60..=3599 => format!("{} min left", t / 60),
+                        _ => format!("{} h {} min left", t / 3600, t / 60 % 60),
+                    }
                 });
             }
-            let unit = if self.torrent { "peer" } else { "connection" };
-            parts.push(format!("{} {unit}{}", self.links, if self.links == 1 { "" } else { "s" }));
+            if is_pt() {
+                let unit = if self.torrent {
+                    if self.links == 1 { "par" } else { "pares" }
+                } else if self.links == 1 { "conexão" } else { "conexões" };
+                parts.push(format!("{} {unit}", self.links));
+            } else {
+                let unit = if self.torrent { "peer" } else { "connection" };
+                parts.push(format!("{} {unit}{}", self.links, if self.links == 1 { "" } else { "s" }));
+            }
         }
         parts.join(" · ")
     }
 
     pub fn toggle(&self) -> Option<(&'static str, &'static str)> {
+        use crate::i18n::t;
         match self.state {
-            Downloading if self.bar != Bar::Searching => Some(("Pause", "aria2.pause")),
-            Seeding => Some(("Stop sharing", "aria2.pause")),
-            Paused => Some(("Resume", "aria2.unpause")),
-            Failed if !self.choice => Some(("Retry", "aria2.unpause")),
-            Queued if self.position.is_some() => Some(("Start now", "aria2.forceStart")),
+            Downloading if self.bar != Bar::Searching => Some((t("Pause"), "aria2.pause")),
+            Seeding => Some((t("Stop sharing"), "aria2.pause")),
+            Paused => Some((t("Resume"), "aria2.unpause")),
+            Failed if !self.choice => Some((t("Retry"), "aria2.unpause")),
+            Queued if self.position.is_some() => Some((t("Start now"), "aria2.forceStart")),
             _ => None,
         }
     }
@@ -263,7 +292,8 @@ impl Snapshot {
     pub fn parse(v: &Value) -> Result<Self, String> {
         let downloads = v["downloads"].as_array().ok_or("The engine returned no download list.")?;
         let disk = v["disk"]["free"].as_u64().map(|free| {
-            format!("{} {} free", v["disk"]["drive"].as_str().unwrap_or_default(), bytes(free))
+            let free_word = if crate::i18n::is_pt() { "livres" } else { "free" };
+            format!("{} {} {free_word}", v["disk"]["drive"].as_str().unwrap_or_default(), bytes(free))
         });
         Ok(Self {
             options: v["options"].clone(),
