@@ -1,0 +1,120 @@
+{
+  "extDescription": {
+    "message": "Envia os downloads do seu navegador para o hyperdownload, o gerenciador de downloads do rustyfiles: várias conexões, pausar e retomar.",
+    "description": "Extension description shown in the browser and add-on stores."
+  },
+  "takeOverDownloads": {
+    "message": "Capturar downloads",
+    "description": "Popup checkbox label to enable or disable automatic download takeover."
+  },
+  "leaveSmallerThanMb": {
+    "message": "Deixar arquivos menores que (MB) para o navegador",
+    "description": "Popup label for the minimum file size threshold in megabytes."
+  },
+  "excludedSitesLabel": {
+    "message": "Sites deixados para o navegador (um por linha)",
+    "description": "Popup label above the excluded hostnames textarea."
+  },
+  "altClickHint": {
+    "message": "Segure Alt ao clicar em um link para deixar o navegador baixar.",
+    "description": "Popup hint explaining the Alt-click bypass."
+  },
+  "lastDownloadsHeading": {
+    "message": "Últimos downloads",
+    "description": "Popup heading above the recent download decisions log."
+  },
+  "nothingYet": {
+    "message": "Nada ainda.",
+    "description": "Placeholder text shown when the recent downloads log is empty."
+  },
+  "stateConnected": {
+    "message": "Conectado · hyperdownload",
+    "description": "Connection status when hyperdownload responds without a version string."
+  },
+  "stateConnectedVersion": {
+    "message": "Conectado · hyperdownload $VERSION$",
+    "description": "Connection status when hyperdownload responds with its version.",
+    "placeholders": {
+      "version": {
+        "content": "$1",
+        "example": "0.2.1"
+      }
+    }
+  },
+  "stateNotConnected": {
+    "message": "Não conectado: instale o hyperdownload no rustyfiles (Configurações › Complementos)",
+    "description": "Connection status when the native host cannot be reached."
+  },
+  "contextMenuDownload": {
+    "message": "Baixar com o hyperdownload",
+    "description": "Right-click context menu item on links, images, video, and audio."
+  },
+  "fallbackDownloadName": {
+    "message": "download",
+    "description": "Fallback label in the log when neither filename nor hostname is known."
+  },
+  "errorNoAnswer": {
+    "message": "sem resposta",
+    "description": "Error shown when the native messaging host closes without replying."
+  },
+  "logTaken": {
+    "message": "capturado pelo hyperdownload",
+    "description": "Log entry status when an automatic download was handed to hyperdownload."
+  },
+  "logTakenFromMenu": {
+    "message": "capturado pelo hyperdownload (pelo menu)",
+    "description": "Log entry status when a download was sent via the right-click menu."
+  },
+  "logNotTakenFromMenu": {
+    "message": "não capturado pelo menu: $ERROR$",
+    "description": "Log entry status when sending from the right-click menu failed.",
+    "placeholders": {
+      "error": {
+        "content": "$1",
+        "example": "not running"
+      }
+    }
+  },
+  "logAlreadyDownloading": {
+    "message": "já está baixando (mesmo link clicado novamente)",
+    "description": "Log entry status when a duplicate click on the same link is ignored."
+  },
+  "logLeftToBrowser": {
+    "message": "deixado para o navegador: $REASON$",
+    "description": "Log entry status when a download was left to the browser.",
+    "placeholders": {
+      "reason": {
+        "content": "$1",
+        "example": "small file"
+      }
+    }
+  },
+  "reasonAltHeld": {
+    "message": "Alt estava pressionado",
+    "description": "Reason a download stayed in the browser because Alt was held."
+  },
+  "reasonSaveAs": {
+    "message": "Salvar como escolhido",
+    "description": "Reason a download stayed in the browser because the user used Save as."
+  },
+  "reasonExcludedSite": {
+    "message": "site deixado para o navegador",
+    "description": "Reason a download stayed in the browser because its site is excluded."
+  },
+  "reasonFormPost": {
+    "message": "respondeu a um formulário",
+    "description": "Reason a download stayed in the browser because it responded to a POST form."
+  },
+  "reasonSmallFile": {
+    "message": "arquivo pequeno",
+    "description": "Reason a download stayed in the browser because it is below the minimum size."
+  },
+  "takeOverMagnets": {
+    "message": "Capturar links magnet",
+    "description": "Popup checkbox label: a magnet link clicked on a page goes to hyperdownload."
+  },
+  "logTakenMagnet": {
+    "message": "capturado pelo hyperdownload (link magnet)",
+    "description": "Log entry status when a clicked magnet link was handed to hyperdownload."
+  }
+}
