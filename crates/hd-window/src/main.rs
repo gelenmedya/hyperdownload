@@ -6,6 +6,7 @@ mod client;
 mod detail;
 mod downloads;
 mod glass;
+mod i18n;
 mod launch;
 mod limits;
 mod look;
@@ -158,6 +159,7 @@ fn main() {
     #[cfg(windows)]
     gpui_platform_windows::dnd_hint::set_virtual_reader(add::read_drop);
     let path = places.data.join("window.json");
+    i18n::load_choice(&places.data);
     let saved = client::read::<Placement>(&path);
     let initial = std::fs::read(look::path(&dir)).ok();
     gpui_platform::application().with_assets(rf_ui::IconAssets).run(move |cx| {

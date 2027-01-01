@@ -12,10 +12,10 @@ pub enum Tab { Overview, Files, Peers, Trackers, Connections }
 
 impl Tab {
     pub fn label(self) -> &'static str {
-        match self {
+        crate::i18n::t(match self {
             Self::Overview => "Overview", Self::Files => "Files", Self::Peers => "Peers",
             Self::Trackers => "Trackers", Self::Connections => "Connections",
-        }
+        })
     }
 
     pub fn for_row(row: &Row) -> &'static [Self] {
@@ -91,12 +91,22 @@ pub fn speed(value: Option<u64>) -> String {
 }
 
 pub fn age(seconds: u64) -> String {
-    match seconds {
-        0..=59 => "Just now".into(),
-        60..=3599 => format!("{} min ago", seconds / 60),
-        3600..=86399 => format!("{} h ago", seconds / 3600),
-        86400..=172799 => "1 day ago".into(),
-        _ => format!("{} days ago", seconds / 86400),
+    if crate::i18n::is_pt() {
+        match seconds {
+            0..=59 => "Agora mesmo".into(),
+            60..=3599 => format!("há {} min", seconds / 60),
+            3600..=86399 => format!("há {} h", seconds / 3600),
+            86400..=172799 => "há 1 dia".into(),
+            _ => format!("há {} dias", seconds / 86400),
+        }
+    } else {
+        match seconds {
+            0..=59 => "Just now".into(),
+            60..=3599 => format!("{} min ago", seconds / 60),
+            3600..=86399 => format!("{} h ago", seconds / 3600),
+            86400..=172799 => "1 day ago".into(),
+            _ => format!("{} days ago", seconds / 86400),
+        }
     }
 }
 
@@ -117,13 +127,13 @@ impl Connections {
             let Some(len) = end.checked_sub(start).filter(|n| *n > 0) else { continue };
             // For streams of unknown length the engine's end is the current write position.
             if row.total == 0 && segments.len() == 1 {
-                self.lines.push(("Open-ended stream".into(),
+                self.lines.push((crate::i18n::t("Open-ended stream").into(),
                     format!("{} · {} · {}", row.state.label(), bytes(done), speed(Some(row.speed))), 0.));
                 continue;
             }
             let fraction = (done as f32 / len as f32).min(1.);
-            let state = if done >= len { "Finished" } else if row.state == Filter::Paused { "Paused" }
-                else if active { "Downloading" } else { "Waiting" };
+            let state = crate::i18n::t(if done >= len { "Finished" } else if row.state == Filter::Paused { "Paused" }
+                else if active { "Downloading" } else { "Waiting" });
             // Splits and merges change both endpoints. Never attribute old bytes to a new range.
             self.ranges.insert((start, end), done);
             let bps = if active && done < len && row.state == Filter::Downloading {

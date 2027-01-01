@@ -8,12 +8,13 @@ use rf_ui::tokens::{BORDER, icon, radius, space, typography as ty};
 use serde_json::json;
 
 use crate::downloads::Downloads;
+use crate::i18n::{self, Choice, is_pt, t};
 use crate::launch::Page;
 use crate::view::button;
 
 #[derive(Clone, Copy)]
 enum SettingAction {
-    Heading(I), Switch(&'static str, bool), Edit(&'static str), Folder, Limits, Player,
+    Heading(I), Switch(&'static str, bool), Edit(&'static str), Folder, Language, Limits, Player,
     Register, Browser, Repository, Licence, TorrentLicence,
 }
 
@@ -23,6 +24,7 @@ type Row = (SettingAction, &'static str, &'static str);
 
 const ROWS: &[Row] = &[
     (Heading(I::FolderOpen), "General", ""),
+    (Language, "Language", "Automatic follows rustyfiles."),
     (Folder, "Download folder", ""),
     (Switch("hd-sort-by-kind", false), "Sort into folders by kind", "Group videos, music, archives, programs and documents. Other files stay in the download folder."),
     (Switch("hd-open-windows-links", true), "Open the window for links from Windows", "Show the Add sheet for magnet links and .torrent files."),
@@ -132,7 +134,7 @@ impl Downloads {
 
     fn choose_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let result = cx.prompt_for_paths(PathPromptOptions {
-            files: false, directories: true, multiple: false, prompt: Some("Select download folder".into()),
+            files: false, directories: true, multiple: false, prompt: Some(t("Select download folder").into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             let result = result.await;
@@ -143,7 +145,7 @@ impl Downloads {
                     }
                 }
                 Ok(Ok(None)) => {}
-                _ => { v.error = Some("Could not open the folder picker.".into()); cx.notify(); }
+                _ => { v.error = Some(t("Could not open the folder picker.").into()); cx.notify(); }
             });
         }).detach();
     }
@@ -157,7 +159,7 @@ impl Downloads {
             let _ = this.update(cx, |v, cx| {
                 v.busy = false;
                 v.settings.registered = status.is_ok_and(|s| s.success());
-                if !v.settings.registered { v.error = Some("Could not register hyperdownload with Windows.".into()); }
+                if !v.settings.registered { v.error = Some(t("Could not register hyperdownload with Windows.").into()); }
                 cx.notify();
             });
         }).detach();
@@ -174,7 +176,7 @@ impl Downloads {
             Browser => {
                 let exe = self.places.rustyfiles.clone();
                 self.run_change(move |_| {
-                    let exe = exe.ok_or("Open Settings → Add-ons in rustyfiles to manage the extension.")?;
+                    let exe = exe.ok_or(t("Open Settings → Add-ons in rustyfiles to manage the extension."))?;
                     Command::new(exe).arg("--settings=addons").spawn().map(|_| ())
                         .map_err(|e| format!("Could not open rustyfiles. {e}"))
                 }, cx);
@@ -186,17 +188,46 @@ impl Downloads {
         }
     }
 
+    fn language_choices(&self, index: usize, cx: &Context<Self>) -> Div {
+        let p = self.look.palette;
+        let current = i18n::choice();
+        let items = [
+            (Choice::Auto, t("Automatic")),
+            (Choice::En, "English"),
+            (Choice::PtBr, "Português (Brasil)"),
+        ];
+        let mut choices = h_flex().flex_wrap().gap(space::XS);
+        for (i, (choice, name)) in items.into_iter().enumerate() {
+            let selected = choice == current;
+            choices = choices.child(button(("lang", i), name, p)
+                .when(i == 0, |d| d.track_focus(&self.settings.controls[index]))
+                .aria_selected(selected).px(space::SM).h(rems(2.))
+                .when(selected, |d| d.bg(p.selection).text_color(p.accent)
+                    .child(Icon::new(I::Check).size(icon::SM)))
+                .child(name).on_click(cx.listener(move |v, _, window, cx| {
+                    if !selected {
+                        i18n::save_choice(&v.places.data, choice);
+                        v.list.remeasure();
+                        window.refresh();
+                        cx.notify();
+                    }
+                })));
+        }
+        v_flex().gap(space::XS).child(choices)
+    }
+
     fn player_choices(&self, index: usize, cx: &Context<Self>) -> Div {
         let p = self.look.palette;
         let current = self.state.options["hd-player"].as_str().unwrap_or("built-in");
-        let mut players = vec![("built-in", "Built in")];
+        let mut players = vec![("built-in", t("Built in"))];
         players.extend(self.state.players.as_array().into_iter().flatten()
             .filter_map(|v| Some((v["id"].as_str()?, v["name"].as_str()?))));
         let mut choices = h_flex().flex_wrap().gap(space::XS);
         for (i, (id, name)) in players.iter().copied().enumerate() {
             let selected = id == current;
             let value = id.to_owned();
-            choices = choices.child(button(("player", i), format!("Play in {name}"), p)
+            let tip = if is_pt() { format!("Reproduzir em {name}") } else { format!("Play in {name}") };
+            choices = choices.child(button(("player", i), tip, p)
                 .when(i == 0, |d| d.track_focus(&self.settings.controls[index]))
                 .aria_selected(selected).px(space::SM).h(rems(2.))
                 .when(selected, |d| d.bg(p.selection).text_color(p.accent)
@@ -206,14 +237,16 @@ impl Downloads {
                 })));
         }
         let note = if !players.iter().any(|(id, _)| *id == current) {
-            "Preferred player unavailable. Watch will use the built-in player."
-        } else if players.len() == 1 { "No external players found." } else { "" };
+            t("Preferred player unavailable. Watch will use the built-in player.")
+        } else if players.len() == 1 { t("No external players found.") } else { "" };
         v_flex().gap(space::XS).child(choices)
             .when(!note.is_empty(), |d| d.child(ty::CAPTION.apply(div()).text_color(p.secondary).child(note)))
     }
 
     fn setting(&self, index: usize, row: Row, compact: bool, cx: &Context<Self>) -> Div {
-        let (action, label, hint) = row;
+        let (action, label_en, hint_en) = row;
+        let label = t(label_en);
+        let hint = t(hint_en);
         let p = self.look.palette;
         let base = div().w_full().max_w(rems(42.)).flex_none();
         if let Heading(symbol) = action {
@@ -227,36 +260,41 @@ impl Downloads {
         let mut description = hint.to_owned();
         let mut value = String::new();
         let word = match action {
-            Folder => { value = options["dir"].as_str().unwrap_or("Downloads").to_owned(); "Choose" }
+            Folder => { value = options["dir"].as_str().unwrap_or("Downloads").to_owned(); t("Choose") }
             Edit(key) => {
                 let text = options[key].as_str().unwrap_or_default();
                 value = match (key, text) {
-                    ("split", "0") => "Automatic".into(),
-                    ("seed-time", "") => "Unlimited".into(),
-                    ("seed-time", "0") => "Off".into(),
+                    ("split", "0") => t("Automatic").into(),
+                    ("seed-time", "") => t("Unlimited").into(),
+                    ("seed-time", "0") => t("Off").into(),
                     ("seed-time", _) => format!("{text} min"),
-                    ("seed-ratio", "0" | "0.0") => "Unlimited".into(),
+                    ("seed-ratio", "0" | "0.0") => t("Unlimited").into(),
                     ("hd-subtitle-language", _) => text.to_ascii_uppercase(),
                     _ => text.to_owned(),
                 };
-                "Edit"
+                t("Edit")
             }
             Limits => {
-                let count = if state.concurrent == 0 { "Unlimited downloads".to_owned() }
+                let count = if state.concurrent == 0 { t("Unlimited downloads").to_owned() }
+                    else if is_pt() { format!("{} simultâneos", state.concurrent) }
                     else { format!("{} at once", state.concurrent) };
                 value = format!("{} · {count}", self.speed_summary());
-                "Edit"
+                t("Edit")
             }
             Register => {
-                if self.settings.registered { description = "Registered. Choose hyperdownload in Windows Default apps.".into(); }
-                "Register"
+                if self.settings.registered { description = t("Registered. Choose hyperdownload in Windows Default apps.").into(); }
+                t("Register")
             }
-            Browser => { description = state.browser.clone(); "Add-ons" }
+            Browser => { description = state.browser.clone(); t("Add-ons") }
             Repository => {
-                description = format!("Window {} · Engine {} · Updates through rustyfiles", env!("CARGO_PKG_VERSION"), state.version);
-                "Repository"
+                description = if is_pt() {
+                    format!("Janela {} · Motor {} · Atualizações pelo rustyfiles", env!("CARGO_PKG_VERSION"), state.version)
+                } else {
+                    format!("Window {} · Engine {} · Updates through rustyfiles", env!("CARGO_PKG_VERSION"), state.version)
+                };
+                t("Repository")
             }
-            Licence | TorrentLicence => "Licence",
+            Licence | TorrentLicence => t("Licence"),
             _ => "",
         };
         let mut text = v_flex().min_w_0().gap(space::XXS)
@@ -268,6 +306,9 @@ impl Downloads {
         }
         let card = base.flex().gap(space::MD).p(space::MD).rounded(radius::MEDIUM)
             .border(BORDER).border_color(p.border).bg(p.card);
+        if matches!(action, Language) {
+            return card.flex_col().child(text).child(self.language_choices(index, cx));
+        }
         if matches!(action, Player) {
             return card.flex_col().child(text).child(self.player_choices(index, cx));
         }
@@ -279,9 +320,9 @@ impl Downloads {
             };
             colors.button(key, label, on, !self.busy, None, cx.listener(move |v, _, _, cx| {
                 v.save_setting(key, (!on).to_string(), cx);
-            })).w(rems(4.)).border(px(2.)).when(!on, |d| d.bg(p.content).border_color(p.border))
+            })).w(rems(4.5)).border(px(2.)).when(!on, |d| d.bg(p.content).border_color(p.border))
                 .focus_visible(|s| s.border_color(p.accent))
-                .when(!self.busy, |d| d.cursor_pointer()).child(if on { "On" } else { "Off" })
+                .when(!self.busy, |d| d.cursor_pointer()).child(t(if on { "On" } else { "Off" }))
         } else {
             button(("setting", index), format!("{word} · {label}"), p).px(space::SM)
                 .bg(p.content).aria_disabled(self.busy).child(word)
@@ -298,9 +339,11 @@ impl Downloads {
         let p = self.look.palette;
         let mut links = v_flex().id("sections").flex_1().min_h_0().overflow_y_scroll()
             .track_scroll(&self.settings.sections).p(space::SM).gap(space::XXS);
-        for (index, &(action, label, _)) in ROWS.iter().enumerate() {
+        for (index, &(action, label_en, _)) in ROWS.iter().enumerate() {
             let Heading(symbol) = action else { continue };
-            links = links.child(button(("jump", index), format!("Go to {label}"), p)
+            let label = t(label_en);
+            let tip = if is_pt() { format!("Ir para {label}") } else { format!("Go to {label}") };
+            links = links.child(button(("jump", index), tip, p)
                 .track_focus(&self.settings.controls[index]).w_full().h(rems(2.125))
                 .px(space::SM).gap(space::SM).justify_start()
                 .child(Icon::new(symbol).size(icon::MD).text_color(p.secondary)).child(label)
@@ -318,8 +361,8 @@ impl Downloads {
         let page = v_flex().flex_1().min_h_0().relative().bg(p.content)
             .child(h_flex().flex_none().px(pad).h(rems(3.25)).gap(space::MD)
                 .border_b(BORDER).border_color(p.divider)
-                .child(ty::TITLE.apply(div()).child("Settings"))
-                .when(self.busy, |d| d.child(ty::CAPTION.apply(div()).text_color(p.secondary).child("Updating…"))))
+                .child(ty::TITLE.apply(div()).child(t("Settings")))
+                .when(self.busy, |d| d.child(ty::CAPTION.apply(div()).text_color(p.secondary).child(t("Updating…")))))
             .children(self.error_banner(cx));
         if self.loading || self.offline.is_some() { return page.child(self.empty(cx)); }
         let rows = v_flex().id("settings").flex_1().min_h_0().overflow_y_scroll()
