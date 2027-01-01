@@ -66,6 +66,26 @@ async fn close_prunes_sources_json_but_history_keeps_source() {
     assert!(!data.path().join("sources.json.tmp").exists());
 }
 
+/// A percent sign that is not escaped, right before a letter of several bytes: the name is shown as written, and the list of
+/// waiting torrents goes on working.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_magnet_name_may_hold_a_bare_percent_sign() {
+    let _g = engine_lock().await;
+    let sw = Swarm::start(&SINGLE_LAYOUT).await;
+    let data = tempfile::tempdir().unwrap();
+    let engine = sw.window_engine(data.path()).await;
+    for (dn, name) in [
+        ("100%日本", "100%日本"),
+        ("100%1é", "100%1é"),
+        ("a+%E6%97%A5%20b", "a 日 b"),
+        ("50%", "50%"),
+        ("50%2", "50%2"),
+    ] {
+        let key = engine.add(hd_torrent::engine::AddSource::Url(format!("magnet:?xt=urn:btih:{:040x}&dn={dn}", 1)));
+        assert_eq!(engine.pending().iter().find(|p| p.key == key).map(|p| p.name.as_str()), Some(name));
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn startup_removes_orphans_when_session_is_empty() {
     let _g = engine_lock().await;
