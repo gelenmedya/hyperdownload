@@ -94,6 +94,15 @@ impl Downloads {
             .child(rate(I::ArrowUp, self.state.up, p.secondary))
     }
 
+    fn kind_label(&self, f: Filter) -> String {
+        if KINDS.contains(&f) {
+            let rules = crate::model::folders::SortRules::from_json(self.state.options.get("hd-sort-rules"));
+            rules.name_of(f.label()).map(str::to_owned).unwrap_or_else(|| f.label().to_owned())
+        } else {
+            f.label().to_owned()
+        }
+    }
+
     fn sidebar(&self, compact: bool, cx: &Context<Self>) -> Div {
         let p = self.look.palette;
         let mut filters = v_flex().id("filters").flex_1().min_h_0().overflow_y_scroll()
@@ -107,14 +116,15 @@ impl Downloads {
                         .text_color(p.secondary).child("File types")));
             }
             if count == 0 && !selected && ix > 0 && ix < STATES.len() { continue; }
-            let mut label = format!("{} · {count}", f.label());
+            let name = self.kind_label(f);
+            let mut label = format!("{name} · {count}");
             if ix < STATES.len() { label.push_str(&format!("   Ctrl+{}", ix + 1)); }
             filters = filters.child(button(("filter", ix), label, p).aria_selected(selected)
                 .w_full().h(rems(2.125)).relative()
                 .when(selected, |d| d.bg(p.selection).child(div().absolute().left_0().w(px(2.)).h(rems(1.)).rounded_full().bg(p.accent)))
                 .when(!compact, |d| d.px(space::SM).gap(space::SM).justify_start())
                 .child(Icon::new(glyph(f)).size(icon::MD).text_color(if selected { p.accent } else { p.secondary }))
-                .when(!compact, |d| d.child(div().flex_1().min_w_0().truncate().child(f.label()))
+                .when(!compact, |d| d.child(div().flex_1().min_w_0().truncate().child(name.clone()))
                     .child(ty::CAPTION.apply(div()).text_color(p.secondary).child(count.to_string())))
                 .on_click(cx.listener(move |v, _, window, cx| {
                     v.set_filter(f, cx);
@@ -142,7 +152,7 @@ impl Downloads {
         let p = self.look.palette;
         let label = if self.selected.len() > 1 { format!("{} selected", self.selected.len()) }
             else if self.filter == Filter::All { format!("Downloads · {}", self.visible.len()) }
-            else { format!("{} · {}", self.filter.label(), self.visible.len()) };
+            else { format!("{} · {}", self.kind_label(self.filter), self.visible.len()) };
         h_flex().id("toolbar").flex_shrink_0().px(space::LG).h(rems(3.25)).gap(space::SM)
             .border_b(BORDER).border_color(p.divider)
             .child(ty::LABEL.apply(div()).min_w_0().flex_1().truncate().child(label))
@@ -201,11 +211,45 @@ impl Downloads {
                 .on_click(cx.listener(|v, _, _, cx| v.retry_failed(cx)))))
     }
 
+    fn section_heading(&self, finished: bool, cx: &Context<Self>) -> Div {
+        let p = self.look.palette;
+        let mut count = 0;
+        let mut total = 0u64;
+        let mut clearable = false;
+        let mut retryable = false;
+        for row in self.visible.iter().map(|i| &self.state.rows[*i])
+            .filter(|r| (r.group() == Filter::Finished) == finished) {
+            count += 1;
+            total = total.saturating_add(row.total);
+            clearable |= row.state == Filter::Finished;
+            retryable |= row.state == Filter::Failed && row.toggle().is_some();
+        }
+        let label = if finished { "Finished" } else { "Downloading" };
+        let mut text = format!("{label} · {count}");
+        if finished && total > 0 { text.push_str(&format!(" · {}", bytes(total))); }
+        ty::CAPTION.apply(h_flex()).h(rems(2.5)).px(space::SM).gap(space::SM).text_color(p.secondary)
+            .child(div().truncate().child(text)).child(div().h(BORDER).flex_1().bg(p.divider))
+            .when(clearable, |d| d.child(button("clear", "Remove finished entries and keep files", p)
+                .h(rems(1.75)).px(space::XS).child("Clear list")
+                .on_click(cx.listener(|v, _, window, cx| v.confirm(Remove::Finished, window, cx)))))
+            .when(retryable, |d| d.child(button("retry-all", "Retry failed downloads", p)
+                .h(rems(1.75)).px(space::XS).child("Retry all")
+                .on_click(cx.listener(|v, _, _, cx| v.retry_failed(cx)))))
+    }
+
     fn row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = self.look.palette;
         let r = &self.state.rows[self.visible[ix]];
-        let first = ix == 0 || self.state.rows[self.visible[ix - 1]].group() != r.group();
-        let show_header = first && matches!(self.filter, Filter::All | Filter::Finished | Filter::Failed);
+        let finished = r.group() == Filter::Finished;
+        let first = ix == 0 || (self.state.rows[self.visible[ix - 1]].group() == Filter::Finished) != finished;
+        let sections = self.filter == Filter::All || KINDS.contains(&self.filter);
+        let header = if sections && finished && first {
+            Some(self.section_heading(true, cx))
+        } else if matches!(self.filter, Filter::Finished | Filter::Failed) && ix == 0 {
+            Some(self.heading(r.group(), cx))
+        } else {
+            None
+        };
         let selected = self.selected.contains(&r.gid);
         let cursor = self.cursor.as_ref() == Some(&r.gid) && self.focus.is_focused(window);
         let caption = r.caption();
@@ -302,7 +346,7 @@ impl Downloads {
                 .child(ty::CAPTION.apply(div()).text_color(tint).truncate().child(caption))
                 .children(bars::progress(r, p.divider, self.look.animations && !cx.reduce_motion())));
         v_flex().w_full().px(space::SM).pb(space::XXS)
-            .when(show_header, |d| d.child(self.heading(r.group(), cx))).child(body).into_any_element()
+            .when_some(header, |d, h| d.child(h)).child(body).into_any_element()
     }
 
     pub fn empty(&self, cx: &Context<Self>) -> Stateful<Div> {
@@ -356,9 +400,11 @@ impl Downloads {
         let height = self.list.viewport_bounds().size.height;
         let indicator = scrollbar::vertical_indicator(height, height + self.list.max_offset_for_scrollbar().y,
             -self.list.scroll_px_offset_for_scrollbar().y, tokens::scroll::MIN_LENGTH, p.secondary);
+        let sections = self.filter == Filter::All || KINDS.contains(&self.filter);
         let panel = v_flex().relative().h_full().min_w_0().flex_1().bg(p.content)
             .child(self.toolbar(cx))
             .children(self.error_banner(cx))
+            .when(sections, |d| d.child(self.section_heading(false, cx)))
             .child(v_flex().id("downloads").track_focus(&self.focus).role(Role::List).aria_label("Downloads")
                 .relative().flex_1().min_h_0().overflow_hidden().border(px(2.)).border_color(transparent_black())
                 .when(self.cursor.is_none(), |d| d.focus_visible(|s| s.border_color(p.accent)))

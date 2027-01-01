@@ -2,7 +2,7 @@ use serde_json::Value;
 use std::path::PathBuf;
 
 #[path = "../../hd-torrent/src/folders.rs"]
-mod folders;
+pub(crate) mod folders;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Filter {
@@ -27,6 +27,10 @@ impl Filter {
 
     pub fn kind(name: &str) -> Self {
         folders::by_kind(name).and_then(|label| KINDS.into_iter().find(|k| k.label() == label)).unwrap_or(Other)
+    }
+
+    fn kind_with(name: &str, rules: &folders::SortRules) -> Self {
+        rules.by_kind(name).and_then(|(label, _)| KINDS.into_iter().find(|k| k.label() == label)).unwrap_or(Other)
     }
 }
 
@@ -105,7 +109,12 @@ fn leaf(s: &str) -> &str {
 }
 
 impl Row {
+    #[cfg(test)]
     fn parse(v: &Value) -> Option<Self> {
+        Self::parse_with(v, &folders::SortRules::defaults())
+    }
+
+    fn parse_with(v: &Value, rules: &folders::SortRules) -> Option<Self> {
         let gid = v["gid"].as_str()?.to_owned();
         let torrent = v["hdKind"] == "torrent";
         let total = num(&v["totalLength"]);
@@ -140,7 +149,7 @@ impl Row {
         let name = if name.is_empty() { if torrent { "Torrent" } else { "Download" } } else { name };
         let folder = v["dir"].as_str().unwrap_or_default().to_owned();
         let search = format!("{name}\n{raw}\n{host}\n{folder}").to_lowercase();
-        let kind = if torrent && num(&v["hdMainFile"]) > 0 { Videos } else { Filter::kind(raw) };
+        let kind = if torrent && num(&v["hdMainFile"]) > 0 { Videos } else { Filter::kind_with(raw, rules) };
         let bar = match state {
             Finished | Seeding | Failed => Bar::None,
             Downloading if v["status"] == "waiting" => Bar::Searching,
@@ -257,6 +266,20 @@ pub struct Snapshot {
     pub notify_finished: bool,
     pub torrents_only: bool,
     pub show_tray: bool,
+    pub prompts: Vec<DownloadPrompt>,
+}
+
+/// A browser download waiting for the user's confirmation in the dialog.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DownloadPrompt {
+    pub id: u64,
+    pub url: String,
+    pub final_url: Option<String>,
+    pub name: Option<String>,
+    pub referer: Option<String>,
+    pub cookie: Option<String>,
+    pub user_agent: Option<String>,
+    pub size: Option<u64>,
 }
 
 impl Snapshot {
@@ -265,6 +288,7 @@ impl Snapshot {
         let disk = v["disk"]["free"].as_u64().map(|free| {
             format!("{} {} free", v["disk"]["drive"].as_str().unwrap_or_default(), bytes(free))
         });
+        let rules = folders::SortRules::from_json(v["options"].get("hd-sort-rules"));
         Ok(Self {
             options: v["options"].clone(),
             players: v["players"].clone(),
@@ -273,7 +297,7 @@ impl Snapshot {
             slow: v["options"]["hd-slow-mode"] == "true",
             concurrent: num(&v["options"]["max-concurrent-downloads"]),
             rates: crate::limits::RATES.map(|(key, _, default)| v["options"].get(key).map_or(default, num)),
-            rows: downloads.iter().filter_map(Row::parse).collect(),
+            rows: downloads.iter().filter_map(|d| Row::parse_with(d, &rules)).collect(),
             open_links: v["options"]["hd-open-windows-links"] != "false",
             offer_clipboard: v["options"]["hd-offer-clipboard"] == "true",
             notify_started: v["options"]["hd-notify-started"] != "false",
@@ -281,6 +305,20 @@ impl Snapshot {
             torrents_only: v["options"]["hd-notify-torrents-only"] == "true",
             show_tray: v["options"]["hd-show-tray"] == "true",
             down: num(&v["stat"]["downloadSpeed"]), up: num(&v["stat"]["uploadSpeed"]), disk,
+            prompts: v["prompts"].as_array().into_iter().flatten().filter_map(|p| {
+                let id = p["id"].as_u64()?;
+                let url = p["url"].as_str().filter(|s| !s.is_empty())?.to_owned();
+                let text = |key: &str| p[key].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
+                Some(DownloadPrompt {
+                    id, url,
+                    final_url: text("finalUrl"),
+                    name: text("name"),
+                    referer: text("referer"),
+                    cookie: text("cookie"),
+                    user_agent: text("userAgent"),
+                    size: p["size"].as_u64(),
+                })
+            }).collect(),
         })
     }
 
@@ -293,7 +331,11 @@ impl Snapshot {
             let group = |r: &Row| match r.group() {
                 Downloading => 0, Queued => 1, Paused => 2, Failed => 3, _ => 4,
             };
-            let section = if filter == All { group(a).cmp(&group(b)) } else { std::cmp::Ordering::Equal };
+            let section = if filter == All || KINDS.contains(&filter) {
+                group(a).cmp(&group(b))
+            } else {
+                std::cmp::Ordering::Equal
+            };
             if matches!(filter, All | Queued) && a.state == Queued && b.state == Queued {
                 return a.position.unwrap_or(u64::MAX).cmp(&b.position.unwrap_or(u64::MAX));
             }
@@ -417,7 +459,7 @@ mod tests {
     }
 
     #[test]
-    fn sorting_keeps_sections_and_a_kind_filter_is_flat() {
+    fn sorting_groups_sections_in_all_and_kind_filters() {
         let s = Snapshot::parse(&json!({"downloads":[
             {"gid":"1", "status":"complete", "hdKind":"torrent", "hdMainFile":"1", "hdTitle":"A"},
             {"gid":"2", "status":"active", "hdKind":"torrent", "hdMainFile":"2", "hdTitle":"C",
@@ -426,7 +468,7 @@ mod tests {
              "totalLength":"100", "completedLength":"90", "downloadSpeed":"3"}
         ]})).unwrap();
         assert_eq!(s.visible(All, "", Sort::Name), vec![2, 1, 0]);
-        assert_eq!(s.visible(Videos, "", Sort::Name), vec![0, 2, 1]);
+        assert_eq!(s.visible(Videos, "", Sort::Name), vec![2, 1, 0]);
         assert_eq!(s.visible(Downloading, "", Sort::Progress), vec![2, 1]);
         assert_eq!(s.visible(Downloading, "", Sort::Speed), vec![1, 2]);
         assert_eq!(s.visible(Downloading, "", Sort::Size), vec![1, 2]);

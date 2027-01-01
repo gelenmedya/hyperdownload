@@ -16,6 +16,7 @@ pub enum Request {
     Add(Vec<String>),
     Choose(String),
     Watch(Watch),
+    Confirm(Option<u64>),
 }
 
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<(Request, String), &'static str> {
@@ -42,6 +43,10 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<(Request, String)
                 request = Request::Watch(Watch { gid, file, subtitle: None });
             }
             "--subtitle" => subtitle = args.next().and_then(index),
+            "--confirm" => {
+                let id = args.next().and_then(|s| s.parse::<u64>().ok());
+                request = Request::Confirm(id);
+            }
             _ => {}
         }
     }
@@ -89,5 +94,12 @@ mod tests {
     fn add_items_cannot_redirect_the_launch() {
         assert_eq!(launch(&["--add", "film.torrent", "--watch", "--settings"]).unwrap().0,
             Request::Add(vec!["film.torrent".into(), "--watch".into(), "--settings".into()]));
+    }
+
+    #[test]
+    fn confirm_parses_with_or_without_a_prompt_id() {
+        assert_eq!(launch(&["--confirm"]).unwrap().0, Request::Confirm(None));
+        assert_eq!(launch(&["--confirm", "42"]).unwrap().0, Request::Confirm(Some(42)));
+        assert_eq!(launch(&["--what"]).unwrap().0, Request::Show(Page::Downloads));
     }
 }

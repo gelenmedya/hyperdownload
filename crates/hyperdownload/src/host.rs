@@ -183,6 +183,9 @@ fn add(p: &Places, msg: &Value) -> Value {
         Ok(r) => r,
         Err(e) => return json!({ "ok": false, "error": e }),
     };
+    if crate::options::Options::read(&p.data).confirm_downloads() {
+        return prompt(port, &token, url, msg);
+    }
     let mut headers = Vec::new();
     if let Some(c) = msg.get("cookie").and_then(Value::as_str).filter(|c| !c.is_empty()) {
         headers.push(json!(format!("Cookie: {c}")));
@@ -201,15 +204,64 @@ fn add(p: &Places, msg: &Value) -> Value {
     if let Some(f) = msg.get("finalUrl").and_then(Value::as_str).filter(|f| *f != url) {
         options["hd-fallback-uri"] = json!(f);
     }
+    // (browser downloads stay in the window's own list; not handed to rustyfiles' Status Center,
+    // which clears a finished download from the shared engine, so it would vanish from here too)
     match call(port, &token, "aria2.addUri", vec![json!([url]), options]) {
-        Ok(gid) => {
-            if let Some(g) = gid.as_str() {
-                show_in_rustyfiles(p, g);
-            }
-            json!({ "ok": true, "gid": gid })
+        Ok(gid) => json!({ "ok": true, "gid": gid }),
+        Err(e) => json!({ "ok": false, "error": e }),
+    }
+}
+
+/// Hands the download to the window to confirm first, and brings the window up.
+fn prompt(port: u16, token: &str, url: &str, msg: &Value) -> Value {
+    let mut options = json!({ "url": url });
+    if let Some(n) = msg.get("name").and_then(Value::as_str).filter(|n| !n.is_empty()) {
+        options["name"] = json!(n);
+    } else if let Some(n) = hd_engine::names::from_url(url) {
+        options["name"] = json!(n);
+    }
+    if let Some(f) = msg.get("finalUrl").and_then(Value::as_str).filter(|f| !f.is_empty() && *f != url) {
+        options["finalUrl"] = json!(f);
+    }
+    if let Some(r) = msg.get("referer").and_then(Value::as_str).filter(|r| !r.is_empty()) {
+        options["referer"] = json!(r);
+    }
+    if let Some(c) = msg.get("cookie").and_then(Value::as_str).filter(|c| !c.is_empty()) {
+        options["cookie"] = json!(c);
+    }
+    if let Some(ua) = msg.get("userAgent").and_then(Value::as_str).filter(|u| !u.is_empty()) {
+        options["userAgent"] = json!(ua);
+    }
+    if let Some(size) = msg.get("size").and_then(Value::as_u64).filter(|s| *s > 0) {
+        options["size"] = json!(size);
+    }
+    match call(port, token, "hd.promptDownload", vec![options]) {
+        Ok(id) => {
+            show_confirm(id.as_u64());
+            json!({ "ok": true, "prompt": id })
         }
         Err(e) => json!({ "ok": false, "error": e }),
     }
+}
+
+/// Opens the standalone confirmation dialog window (its own floating window, no main window behind it).
+fn show_confirm(id: Option<u64>) {
+    let Ok(exe) = std::env::current_exe() else { return };
+    let window = exe.with_file_name("hyperdownload-window.exe");
+    if !window.is_file() { return; }
+    let mut cmd = std::process::Command::new(window);
+    cmd.arg("--confirm");
+    if let Some(id) = id { cmd.arg(id.to_string()); }
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED: u32 = 0x0800_0000 | 0x0000_0008;
+        const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+        if cmd.creation_flags(DETACHED | CREATE_BREAKAWAY_FROM_JOB).spawn().is_ok() { return; }
+        cmd.creation_flags(DETACHED);
+    }
+    let _ = cmd.spawn();
 }
 
 /// Answers the browser's messages until it closes the pipe.

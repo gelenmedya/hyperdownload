@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use hd_engine::{Download, Phase, Request, state_of};
 use hd_torrent::engine::Engine;
@@ -93,9 +94,29 @@ pub struct Hub {
     /// HTTP downloads that ended in an earlier run (they have no `Download` any more): shown until cleared.
     ended: Mutex<Vec<EndedJob>>,
     next: AtomicU64,
+    /// Browser downloads waiting for the user to confirm them in the window's dialog.
+    prompts: Mutex<Vec<(Instant, DownloadPrompt)>>,
+    next_prompt: AtomicU64,
     /// What `jobs.json` was last written with: the same list is not written again (see [`Hub::save`]).
     saved: Mutex<Vec<u8>>,
 }
+
+/// A browser download waiting for confirmation (the extension caught it while `hd-confirm-downloads` is on).
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadPrompt {
+    pub id: u64,
+    pub url: String,
+    pub final_url: Option<String>,
+    pub name: Option<String>,
+    pub referer: Option<String>,
+    pub cookie: Option<String>,
+    pub user_agent: Option<String>,
+    pub size: Option<u64>,
+}
+
+/// Stale prompts are dropped after this long in case the window never answered.
+const PROMPT_TTL: Duration = Duration::from_secs(600);
 
 /// Whether the list has to be written: it differs from what the file was last written with. Pure.
 fn needs_writing(last: &[u8], now: &[u8]) -> bool {
@@ -128,7 +149,9 @@ impl Hub {
             notices: Default::default(),
             admission: Default::default(), queue: Mutex::new(Queue::read(&data)), bandwidth: hd_engine::Limit::new(traffic.down),
             options, token, links: Default::default(), data, downloads, torrent, seeding, http: Mutex::new(Vec::new()),
-            ended: Mutex::new(Vec::new()), next: AtomicU64::new(1), saved: Mutex::new(Vec::new())
+            ended: Mutex::new(Vec::new()), next: AtomicU64::new(1),
+            prompts: Mutex::new(Vec::new()), next_prompt: AtomicU64::new(1),
+            saved: Mutex::new(Vec::new())
         };
         hub.restore();
         hub.restore_queue();
@@ -285,6 +308,28 @@ impl Hub {
 
     pub fn ended(&self) -> Vec<EndedJob> {
         self.ended.lock().unwrap().clone()
+    }
+
+    pub fn add_prompt(&self, mut prompt: DownloadPrompt) -> u64 {
+        let id = self.next_prompt.fetch_add(1, Ordering::SeqCst);
+        prompt.id = id;
+        let mut list = self.prompts.lock().unwrap();
+        list.retain(|(at, _)| at.elapsed() < PROMPT_TTL);
+        list.push((Instant::now(), prompt));
+        id
+    }
+
+    pub fn prompts(&self) -> Vec<DownloadPrompt> {
+        let mut list = self.prompts.lock().unwrap();
+        list.retain(|(at, _)| at.elapsed() < PROMPT_TTL);
+        list.iter().map(|(_, prompt)| prompt.clone()).collect()
+    }
+
+    pub fn dismiss_prompt(&self, id: u64) -> bool {
+        let mut list = self.prompts.lock().unwrap();
+        let before = list.len();
+        list.retain(|(_, prompt)| prompt.id != id);
+        list.len() != before
     }
 
     /// Forgets a download that has ended (aria2's removeDownloadResult). False when it is still going.

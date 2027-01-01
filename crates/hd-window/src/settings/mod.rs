@@ -1,4 +1,5 @@
 mod editor;
+mod sort;
 
 use std::process::Command;
 use gpui::*;
@@ -13,7 +14,7 @@ use crate::view::button;
 
 #[derive(Clone, Copy)]
 enum SettingAction {
-    Heading(I), Switch(&'static str, bool), Edit(&'static str), Folder, Limits, Player,
+    Heading(I), Switch(&'static str, bool), Edit(&'static str), Folder, Folders, Limits, Player,
     Register, Browser, Repository, Licence, TorrentLicence,
 }
 
@@ -25,8 +26,10 @@ const ROWS: &[Row] = &[
     (Heading(I::FolderOpen), "General", ""),
     (Folder, "Download folder", ""),
     (Switch("hd-sort-by-kind", false), "Sort into folders by kind", "Group videos, music, archives, programs and documents. Other files stay in the download folder."),
+    (Folders, "Folders by file type", "Choose which file endings go to which folder and rename the folders."),
     (Switch("hd-open-windows-links", true), "Open the window for links from Windows", "Show the Add sheet for magnet links and .torrent files."),
     (Switch("hd-offer-clipboard", false), "Offer links from the clipboard", "Show a suggestion when you return to the window."),
+    (Switch("hd-confirm-downloads", false), "Open download dialog before downloading", "Show the file name and folder dialog when the browser extension catches a download."),
     #[cfg(windows)]
     (Switch("hd-start-with-windows", false), "Start with Windows", "Start the engine in the background when you sign in."),
     (Heading(I::Gauge), "Connections", ""),
@@ -34,6 +37,7 @@ const ROWS: &[Row] = &[
     (Limits, "Speed and queue", "Set downloads at once, download and upload limits, and slow mode speeds."),
     (Switch("hd-slow-mode", false), "Slow mode", "Use the slower pair of limits. Press Ctrl+L to switch."),
     (Heading(I::Magnet), "Torrents", ""),
+    (Switch("hd-torrents", true), "Torrents", "Download torrents and magnet links. Turn off to use only web downloads."),
     (Switch("hd-ask-files", true), "Ask which files to download", "Show the file list before downloading. When off, use the suggested files."),
     (Edit("seed-ratio"), "Seeding ratio", "Stop sharing at this upload-to-download ratio. Use 0 for no ratio limit."),
     (Edit("seed-time"), "Seeding time", "Minutes after completion. Leave blank for no time limit or enter 0 to stop immediately."),
@@ -170,6 +174,7 @@ impl Downloads {
             Edit(key) => self.edit_setting(key, label, hint, window, cx),
             Limits => self.edit_limits(None, window, cx),
             Folder => self.choose_folder(window, cx),
+            Folders => self.edit_sort_rules(window, cx),
             Register => self.register_handlers(cx),
             Browser => {
                 let exe = self.places.rustyfiles.clone();
@@ -228,6 +233,7 @@ impl Downloads {
         let mut value = String::new();
         let word = match action {
             Folder => { value = options["dir"].as_str().unwrap_or("Downloads").to_owned(); "Choose" }
+            Folders => "Edit",
             Edit(key) => {
                 let text = options[key].as_str().unwrap_or_default();
                 value = match (key, text) {

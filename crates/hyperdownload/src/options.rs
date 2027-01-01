@@ -7,11 +7,12 @@ const OPEN: &str = "hd-open-windows-links";
 const OFFER: &str = "hd-offer-clipboard";
 const SLOW: &str = "hd-slow-mode";
 const START: &str = "hd-start-with-windows";
-const SWITCHES: [(&str, bool); 18] = [
+const SWITCHES: [(&str, bool); 20] = [
     (OPEN, true), (OFFER, false), (SLOW, false),
     ("hd-notify-started", true), ("hd-notify-finished", true),
     ("hd-notify-torrents-only", false), ("hd-show-tray", false),
-    (START, false), ("hd-sort-by-kind", false), ("hd-ask-files", true),
+    (START, false), ("hd-sort-by-kind", false), ("hd-ask-files", true), ("hd-torrents", true),
+    ("hd-confirm-downloads", false),
     ("hd-passthrough", false), ("hd-remember-position", true),
     ("hd-directlook", false), ("hd-video-sites", false),
     ("enable-dht", true), ("bt-enable-lpd", true),
@@ -116,6 +117,18 @@ impl Options {
         boolean(&self.0.lock().unwrap()["hd-sort-by-kind"]) == Some(true)
     }
 
+    pub fn sort_rules(&self) -> hd_torrent::folders::SortRules {
+        hd_torrent::folders::SortRules::from_json(self.0.lock().unwrap().get("hd-sort-rules"))
+    }
+
+    pub fn torrents_enabled(&self) -> bool {
+        boolean(&self.0.lock().unwrap()["hd-torrents"]).unwrap_or(true)
+    }
+
+    pub fn confirm_downloads(&self) -> bool {
+        boolean(&self.0.lock().unwrap()["hd-confirm-downloads"]) == Some(true)
+    }
+
     pub fn apply(&self, engine: &hd_torrent::engine::Engine, seeding: &hd_torrent::seeding::Seeding) {
         let v = self.0.lock().unwrap();
         engine.apply_preferences(boolean(&v["hd-ask-files"]).unwrap_or(true),
@@ -142,6 +155,7 @@ impl Options {
             options[key] = json!(values[key].as_str().unwrap_or(default));
         }
         if let Some(dir) = values["dir"].as_str().filter(|s| !s.is_empty()) { options["dir"] = json!(dir); }
+        options["hd-sort-rules"] = hd_torrent::folders::SortRules::from_json(values.get("hd-sort-rules")).to_json();
         options["max-connection-per-server"] = options[SPLIT].clone();
         options
     }
@@ -199,6 +213,9 @@ impl Options {
                 return Err("Enter a two or three letter language code.".into());
             }
             next["hd-subtitle-language"] = json!(code.to_ascii_lowercase());
+        }
+        if let Some(value) = changes.get("hd-sort-rules") {
+            next["hd-sort-rules"] = hd_torrent::folders::SortRules::from_json(Some(value)).to_json();
         }
         let mut seed = changes.clone();
         if seed.get("seed-time").is_some_and(|v| v.is_null() || v == "") {
@@ -338,5 +355,73 @@ mod tests {
             assert_eq!(exported[key], "false", "persisted for {key}");
             assert!(!restored.flag(key, true), "flag persisted for {key}");
         }
+    }
+
+    #[test]
+    fn torrents_can_be_turned_off_globally() {
+        let dir = tempfile::tempdir().unwrap();
+        let defaults = Options::read(dir.path());
+        assert!(defaults.torrents_enabled());
+        assert_eq!(defaults.export(json!({}))["hd-torrents"], "true");
+
+        defaults.change(dir.path(), &json!({"hd-torrents": false})).unwrap();
+        let restored = Options::read(dir.path());
+        assert!(!restored.torrents_enabled());
+        assert_eq!(restored.export(json!({}))["hd-torrents"], "false");
+    }
+
+    #[test]
+    fn confirm_downloads_defaults_off_and_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let defaults = Options::read(dir.path());
+        assert!(!defaults.confirm_downloads());
+        assert_eq!(defaults.export(json!({}))["hd-confirm-downloads"], "false");
+        defaults.change(dir.path(), &json!({"hd-confirm-downloads": true})).unwrap();
+        let restored = Options::read(dir.path());
+        assert!(restored.confirm_downloads());
+        assert_eq!(restored.export(json!({}))["hd-confirm-downloads"], "true");
+    }
+
+    #[test]
+    fn sort_rules_round_trip_and_fall_back_to_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = Options::read(dir.path());
+        let defaults = options.sort_rules();
+        assert_eq!(defaults.by_kind("clip.mp4"), Some(("Videos", "Videos".to_owned())));
+        assert_eq!(defaults.by_kind("photo.png"), None);
+
+        let custom = json!({
+            "Videos": { "folder": "Movies", "extensions": ["mp4", "divx"] },
+            "Documents": { "folder": "Docs/PDF", "extensions": ["pdf", "odt"] },
+        });
+        options.change(dir.path(), &json!({"hd-sort-rules": custom})).unwrap();
+        let restored = Options::read(dir.path());
+        let rules = restored.sort_rules();
+        assert_eq!(rules.by_kind("film.DIVX"), Some(("Videos", "Movies".to_owned())));
+        assert_eq!(rules.by_kind("scan.pdf"), Some(("Documents", "Docs/PDF".to_owned())));
+        // An extension removed from its category no longer sorts at all.
+        assert_eq!(rules.by_kind("song.mkv"), None);
+        // The display name follows the chosen folder, and an explicit name is kept.
+        assert_eq!(rules.name_of("Videos"), Some("Movies"));
+        assert_eq!(rules.name_of("Documents"), Some("PDF"));
+        assert_eq!(rules.name_of("Music"), Some("Music"));
+        assert!(restored.export(json!({})).get("hd-sort-rules").is_some());
+
+        // Malformed values fall back to the defaults.
+        std::fs::write(dir.path().join("options.json"), json!({"hd-sort-rules": "nope"}).to_string()).unwrap();
+        let malformed = Options::read(dir.path());
+        assert_eq!(malformed.sort_rules().by_kind("a.mp4"), Some(("Videos", "Videos".to_owned())));
+    }
+
+    #[test]
+    fn sort_rules_carry_an_explicit_display_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let options = Options::read(dir.path());
+        options.change(dir.path(), &json!({"hd-sort-rules": {
+            "Videos": { "name": "Films", "folder": "Videos", "extensions": ["mp4"] }
+        }})).unwrap();
+        let rules = Options::read(dir.path()).sort_rules();
+        assert_eq!(rules.name_of("Videos"), Some("Films"));
+        assert_eq!(rules.by_kind("a.mp4"), Some(("Videos", "Videos".to_owned())));
     }
 }

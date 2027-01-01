@@ -130,6 +130,7 @@ pub struct Pending {
 pub struct AddOptions {
     pub dir: Option<PathBuf>,
     pub sort_by_kind: bool,
+    pub sort_rules: Option<std::sync::Arc<crate::folders::SortRules>>,
     pub use_suggested: bool,
     pub paused: bool,
     /// A preview always waits, even for one file. It is private until Download.
@@ -785,8 +786,11 @@ impl Engine {
                     Some(ids) => ids.iter().filter_map(|&i| files.get(i)).max_by_key(|f| f.1),
                     None => files.iter().max_by_key(|f| f.1),
                 };
-                if let Some((path, _)) = main && let Some(kind) = crate::folders::by_kind(path) {
-                    root.push(kind);
+                if let Some((path, _)) = main {
+                    let folder = opts.sort_rules.as_deref()
+                        .and_then(|rules| rules.by_kind(path).map(|(_, folder)| folder))
+                        .or_else(|| crate::folders::by_kind(path).map(str::to_owned));
+                    if let Some(folder) = folder { root.push(folder); }
                 }
             }
             root.join(output_folder.strip_prefix(&s.download_dir).unwrap_or(Path::new("")))

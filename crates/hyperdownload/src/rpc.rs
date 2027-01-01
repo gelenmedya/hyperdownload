@@ -103,6 +103,8 @@ const METHODS: &[&str] = &[
     "hd.choose",
     "hd.streamUrl",
     "hd.setUrl",
+    "hd.promptDownload",
+    "hd.dismissPrompt",
 ];
 
 fn param_gid(params: &[Value], i: usize) -> Result<u64, Fail> {
@@ -127,6 +129,7 @@ fn add_options(options: &Value) -> AddOptions {
     AddOptions {
         dir: opt_str(options, "dir").map(PathBuf::from),
         sort_by_kind: flag(options, "hd-sort-by-kind"),
+        sort_rules: None,
         use_suggested: false,
         paused: flag(options, "pause"),
         preview: flag(options, "hd-preview"),
@@ -146,6 +149,9 @@ fn destination(hub: &Hub, options: &Value) -> AddOptions {
     if add.dir.is_none() {
         add.dir = Some(hub.options.folder(&hub.downloads));
         if options.get("hd-sort-by-kind").is_none() { add.sort_by_kind = hub.options.sort_by_kind(); }
+    }
+    if add.sort_by_kind {
+        add.sort_rules = Some(Arc::new(hub.options.sort_rules()));
     }
     add
 }
@@ -173,6 +179,9 @@ pub(crate) async fn dispatch(hub: &Arc<Hub>, method: &str, params: &[Value]) -> 
 }
 
 fn add_torrent(hub: &Hub, source: AddSource, options: &Value) -> Result<Value, Fail> {
+    if !hub.options.torrents_enabled() {
+        return Err(bad("Torrents are turned off in Settings."));
+    }
     let seed = Overrides::from_options(options).map_err(bad)?;
     let rate = crate::options::job_rate(options).map_err(bad)?;
     let key = hub.torrent.add_with(source, destination(hub, options));
@@ -218,7 +227,7 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             let mut dir = add.dir.unwrap_or_else(|| hub.downloads.clone());
             if add.sort_by_kind {
                 let name = opt_str(options, "out").or_else(|| hd_engine::names::from_url(&uri));
-                if let Some(kind) = name.as_deref().and_then(hd_torrent::folders::by_kind) { dir.push(kind); }
+                if let Some((_, folder)) = name.as_deref().and_then(|n| hub.options.sort_rules().by_kind(n)) { dir.push(folder); }
             }
             let _ = hub::ensure_dir(&dir);
             // aria2's "checksum=sha-256=<hex>"
@@ -386,6 +395,7 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             let mut snapshot = state(downloads(hub, true), options, disk);
             snapshot["version"] = json!(env!("CARGO_PKG_VERSION"));
             snapshot["players"] = json!(players.unwrap_or_default());
+            snapshot["prompts"] = json!(hub.prompts());
             Ok(snapshot)
         }
         "hd.disk" => {
@@ -466,6 +476,32 @@ async fn call_method(hub: &Arc<Hub>, method: &str, params: &[Value]) -> Result<V
             } else {
                 Err(bad("pause or stop the download before changing its URL"))
             }
+        }
+        // A browser download the user should confirm in the window before it starts (`hd-confirm-downloads`).
+        "hd.promptDownload" => {
+            let options = params.first().unwrap_or(&empty);
+            let url = opt_str(options, "url").ok_or_else(|| bad("a URL is needed"))?;
+            let magnet = url.get(..7).is_some_and(|p| p.eq_ignore_ascii_case("magnet:"));
+            if !magnet && !crate::host::is_web(&url) {
+                return Err(bad("only http, https and magnet links"));
+            }
+            let derived = hd_engine::names::from_url(&url);
+            let id = hub.add_prompt(hub::DownloadPrompt {
+                id: 0,
+                url,
+                final_url: opt_str(options, "finalUrl"),
+                name: opt_str(options, "name").or(derived),
+                referer: opt_str(options, "referer"),
+                cookie: opt_str(options, "cookie"),
+                user_agent: opt_str(options, "userAgent"),
+                size: options.get("size").and_then(Value::as_u64),
+            });
+            Ok(json!(id))
+        }
+        "hd.dismissPrompt" => {
+            let id = params.first().and_then(|v| v.as_u64().or_else(|| v.as_str()?.parse().ok())).ok_or_else(|| bad("a prompt id is needed"))?;
+            hub.dismiss_prompt(id);
+            Ok(json!("OK"))
         }
         _ => Err((1, format!("No such method: {method}"))),
     }
@@ -889,6 +925,69 @@ mod state_tests {
         assert_eq!(dispatch(&hub, "aria2.unpause", std::slice::from_ref(&id)).await.unwrap(), id);
         assert!(swarm::wait_for(10, failed).await);
         assert_eq!(hub.limit(gid), 64 << 10);
+        engine.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn turning_torrents_off_refuses_new_torrents_and_magnets() {
+        use hd_torrent::engine::{Engine, EngineConfig, StorageMode};
+        let _lock = swarm::engine_lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().to_path_buf();
+        let downloads = data.join("downloads");
+        let engine = Engine::start(EngineConfig {
+            data_dir: data.clone(), default_download_dir: downloads.clone(), storage: StorageMode::Disk, listen_port: 0,
+            ..Default::default()
+        }, Arc::new(|_| {})).await.unwrap();
+        let hub = Arc::new(Hub::new("test".into(), data.clone(), downloads, engine.clone()));
+        assert!(hub.options.torrents_enabled());
+        hub.options.change(&data, &json!({"hd-torrents": false})).unwrap();
+        assert!(!hub.options.torrents_enabled());
+        assert!(add_torrent(&hub, AddSource::Url("magnet:?xt=urn:btih:00".into()), &json!({})).is_err());
+        let reply = handle(&hub, json!({"id":1,"method":"aria2.addTorrent","params":["token:test","AA=="]})).await;
+        assert_eq!(reply["error"]["message"], "Torrents are turned off in Settings.");
+        // Web downloads keep working while torrents are off.
+        let gid = dispatch(&hub, "aria2.addUri", &[json!(["https://example.org/file.bin"]), json!({"pause":true})]).await.unwrap();
+        assert!(gid.as_str().is_some());
+        engine.shutdown().await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn download_prompts_are_queued_listed_and_dismissed() {
+        use hd_torrent::engine::{Engine, EngineConfig, StorageMode};
+        let _lock = swarm::engine_lock().await;
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().to_path_buf();
+        let downloads = data.join("downloads");
+        let engine = Engine::start(EngineConfig {
+            data_dir: data.clone(), default_download_dir: downloads.clone(), storage: StorageMode::Disk, listen_port: 0,
+            ..Default::default()
+        }, Arc::new(|_| {})).await.unwrap();
+        let hub = Arc::new(Hub::new("test".into(), data.clone(), downloads, engine.clone()));
+        let reply = handle(&hub, json!({"id":1, "method":"hd.promptDownload", "params":["token:test", {
+            "url":"https://example.org/setup.exe", "name":"setup.exe", "cookie":"a=b", "userAgent":"UA/1", "size":2048
+        }]})).await;
+        let id = reply["result"].as_u64().expect("a prompt id");
+        let state = dispatch(&hub, "hd.state", &[]).await.unwrap();
+        let prompts = state["prompts"].as_array().unwrap();
+        assert_eq!(prompts.len(), 1);
+        assert_eq!(prompts[0]["id"], json!(id));
+        assert_eq!(prompts[0]["url"], "https://example.org/setup.exe");
+        assert_eq!(prompts[0]["cookie"], "a=b");
+        assert_eq!(prompts[0]["userAgent"], "UA/1");
+        assert_eq!(prompts[0]["size"], 2048);
+        // Without a name the file name is taken from the URL.
+        let second = handle(&hub, json!({"id":2, "method":"hd.promptDownload", "params":["token:test", {"url":"https://example.org/files/manual.pdf?x=1"}]})).await;
+        assert!(second["result"].as_u64().is_some());
+        let state = dispatch(&hub, "hd.state", &[]).await.unwrap();
+        assert_eq!(state["prompts"][1]["name"], "manual.pdf");
+        let gone = handle(&hub, json!({"id":3, "method":"hd.dismissPrompt", "params":["token:test", id]})).await;
+        assert_eq!(gone["result"], "OK");
+        let state = dispatch(&hub, "hd.state", &[]).await.unwrap();
+        assert_eq!(state["prompts"].as_array().unwrap().len(), 1);
+        assert_ne!(state["prompts"][0]["id"], json!(id));
+        let bad = handle(&hub, json!({"id":4, "method":"hd.promptDownload", "params":["token:test", {"url":"file:///c:/a.exe"}]})).await;
+        assert!(bad.get("error").is_some());
         engine.shutdown().await;
     }
 

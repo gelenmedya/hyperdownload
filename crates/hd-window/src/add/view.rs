@@ -17,7 +17,7 @@ pub(crate) fn middle(name: &str, limit: usize) -> String {
     format!("{head}…{}", tail.chars().rev().collect::<String>())
 }
 
-fn control(id: impl Into<ElementId>, label: &'static str, p: Palette, selected: bool) -> Stateful<Div> {
+pub(crate) fn control(id: impl Into<ElementId>, label: &'static str, p: Palette, selected: bool) -> Stateful<Div> {
     button(id, label, p).px(space::SM).h(rems(2.))
         .when(selected, |d| d.bg(p.selection).child(Icon::new(I::Check).size(icon::SM).text_color(p.accent)))
         .child(label)

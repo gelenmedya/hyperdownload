@@ -3,6 +3,7 @@
 mod add;
 mod bars;
 mod client;
+mod confirm;
 mod detail;
 mod downloads;
 mod glass;
@@ -120,6 +121,34 @@ fn launch_error(message: &str) {
     eprintln!("{message}");
 }
 
+/// Opens the standalone, draggable confirmation dialog window (no main window behind it).
+fn run_confirm(dir: PathBuf, places: client::Places, fallback: String, prompt_id: Option<u64>) {
+    let initial = std::fs::read(look::path(&dir)).ok();
+    gpui_platform::application().with_assets(rf_ui::IconAssets).run(move |cx| {
+        rf_ui::init(cx, rf_ui::Interface::Workspace);
+        let dark = rf_ui::theme::dark(cx.window_appearance());
+        let look = look::Look::resolve(initial.as_deref(), &fallback, dark, None);
+        look.install(cx);
+        let bounds = WindowBounds::Windowed(Bounds::centered(None, size(px(600.), px(320.)), cx));
+        let options = WindowOptions {
+            window_bounds: Some(bounds),
+            window_min_size: Some(size(px(560.), px(300.))),
+            window_background: look.background(false),
+            is_resizable: false,
+            is_minimizable: false,
+            ..rf_ui::title_bar::window_options()
+        };
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        let opened = rf_ui::root::open(options, cx, move |window, cx| {
+            window.set_window_title("hyperdownload · Add download");
+            let places = places.clone();
+            let look = look.clone();
+            cx.new(|cx| confirm::ConfirmWindow::new(places, look, prompt_id, window, cx))
+        });
+        if opened.is_err() { cx.quit(); }
+    });
+}
+
 fn main() {
     let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)) else { return };
     let places = client::Places::read(&dir);
@@ -133,6 +162,10 @@ fn main() {
         Request::Watch(watch) => return player::run(places, watch, fallback),
         #[cfg(not(windows))]
         Request::Watch(_) => return launch_error("Playback requires Windows."),
+        Request::Confirm(id) => {
+            run_confirm(dir, places, fallback, id);
+            return;
+        }
         Request::Show(page) => Some(page),
         Request::Choose(gid) => {
             if let Err(error) = add::deliver(&places.data, add::Inbox::Choose { gid }) {
