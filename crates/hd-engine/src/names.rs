@@ -24,7 +24,11 @@ pub fn from_disposition(header: &str) -> Option<String> {
                     };
                 }
             }
-            "filename" => plain = Some(unquote(value.trim())),
+            "filename" => {
+                let name = unquote(value.trim());
+                // (many servers percent-encode the plain name too, and browsers decode it)
+                plain = Some(String::from_utf8(percent_decode(&name)).unwrap_or(name));
+            }
             _ => {}
         }
     }
@@ -170,6 +174,14 @@ mod tests {
         assert_eq!(from_disposition(r#"attachment; filename="a;b.txt""#).as_deref(), Some("a;b.txt"), "a semicolon inside quotes");
         assert_eq!(from_disposition(r#"attachment; filename="say \"hi\".txt""#).as_deref(), Some(r#"say "hi".txt"#));
         assert_eq!(from_disposition("inline"), None);
+    }
+
+    #[test]
+    fn a_percent_encoded_plain_name_is_decoded() {
+        assert_eq!(from_disposition(r#"attachment; filename="%E6%8A%A5%E5%91%8A%202026.pdf""#).as_deref(), Some("报告 2026.pdf"));
+        assert_eq!(from_disposition("attachment; filename=%C3%B6zet.txt").as_deref(), Some("özet.txt"));
+        assert_eq!(from_disposition(r#"attachment; filename="100% cotton.txt""#).as_deref(), Some("100% cotton.txt"), "a percent sign of its own");
+        assert_eq!(from_disposition(r#"attachment; filename="caf%E9.txt""#).as_deref(), Some("caf%E9.txt"), "not UTF-8: as it came");
     }
 
     #[test]
