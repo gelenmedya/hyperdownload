@@ -116,7 +116,9 @@ pub fn from_url(url: &str) -> Option<String> {
     let no_query = no_frag.split('?').next().unwrap_or(no_frag);
     let path = no_query.split_once("://").map_or(no_query, |(_, rest)| rest.split_once('/').map_or("", |(_, p)| p));
     let last = path.rsplit('/').find(|s| !s.is_empty())?;
-    String::from_utf8(percent_decode(last)).ok().filter(|n| !n.trim().is_empty())
+    // (an old link can be in another encoding than UTF-8: read as Latin-1, as the headers are, so that it keeps its name and extension)
+    let name = String::from_utf8(percent_decode(last)).unwrap_or_else(|e| e.as_bytes().iter().map(|&b| char::from(b)).collect());
+    (!name.trim().is_empty()).then_some(name)
 }
 
 /// A name Windows takes: no `<>:"/\|?*` or control characters, no trailing dots or spaces, not a device name (`CON`, `NUL`, `COM1`…),
@@ -178,6 +180,7 @@ mod tests {
         assert_eq!(from_url("https://example.com/dir/").as_deref(), Some("dir"));
         assert_eq!(from_url("https://example.com/"), None);
         assert_eq!(from_url("https://example.com"), None);
+        assert_eq!(from_url("https://example.com/caf%E9.pdf").as_deref(), Some("café.pdf"), "a link that is not UTF-8 keeps its name");
     }
 
     #[test]
